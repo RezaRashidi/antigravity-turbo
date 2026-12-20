@@ -171,9 +171,16 @@ func writeProxyConfigFile(mode, rawURL string) error {
 	if raw, err := paths.ReadProxyConfigBytes(); err == nil {
 		_ = json.Unmarshal(raw, &cur)
 	}
-	cur["mode"] = strings.ToLower(strings.TrimSpace(mode))
-	if rawURL != "" || mode == "direct" || mode == "auto" || mode == "tun" {
-		cur["url"] = strings.TrimSpace(rawURL)
+	m := strings.ToLower(strings.TrimSpace(mode))
+	if m == "" {
+		m = "auto"
+	}
+	cur["mode"] = m
+	cur["enabled"] = m != "direct" && m != "tun"
+	if m == "direct" || m == "auto" || m == "tun" {
+		cur["url"] = ""
+	} else if trimmed := strings.TrimSpace(rawURL); trimmed != "" {
+		cur["url"] = trimmed
 	}
 	if err := writeConfigJSONFile(p, cur); err != nil {
 		return err

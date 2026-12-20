@@ -350,7 +350,12 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 	}
 	if s.netScanBtn.Clicked(gtx) {
 		s.runAsync("Scanning proxy ports & TUN interfaces", func() (string, error) {
-			return "Scanned proxy ports & TUN interfaces", nil
+			netprobe.ResetCache()
+			rep := netprobe.Discover()
+			if rep.TunActive {
+				return fmt.Sprintf("TUN active (%s), %d local candidate(s)", strings.Join(rep.TunNames, ", "), len(rep.Candidates)), nil
+			}
+			return fmt.Sprintf("No TUN, found %d local proxy candidate(s)", len(rep.Candidates)), nil
 		})
 	}
 	if s.benchGoBtn.Clicked(gtx) {

@@ -383,11 +383,9 @@ func (d *DaemonServer) buildProxyStatusPayload(rep netprobe.Report) map[string]a
 	var checked []proxyCheckResult
 	if snap != nil {
 		vpnStatus = snap.VPNStatus
-		if snap.ActiveProxy != "" {
+		// Only apply cached activeProxy in auto mode so explicit mode switches reflect saved config immediately.
+		if mode == "auto" && snap.ActiveProxy != "" {
 			activeProxy = snap.ActiveProxy
-		}
-		if snap.ViaTun {
-			viaTun = true
 		}
 		lastCode = snap.LastStatusCode
 		lastErr = snap.LastError

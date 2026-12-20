@@ -64,10 +64,14 @@ func loopbackTLSClient(timeout time.Duration) *http.Client {
 func readProxyModeAndURL() (mode, proxyStr string) {
 	if raw, err := paths.ReadProxyConfigBytes(); err == nil {
 		var cfg struct {
-			Mode string `json:"mode"`
-			URL  string `json:"url"`
+			Enabled *bool  `json:"enabled"`
+			Mode    string `json:"mode"`
+			URL     string `json:"url"`
 		}
 		if json.Unmarshal(raw, &cfg) == nil {
+			if cfg.Enabled != nil && !*cfg.Enabled {
+				return "direct", ""
+			}
 			mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
 			proxyStr = strings.TrimSpace(cfg.URL)
 		}

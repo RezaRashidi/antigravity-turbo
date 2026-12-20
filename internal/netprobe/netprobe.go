@@ -292,6 +292,38 @@ func envProxyFunc(req *http.Request) (*url.URL, error) {
 	return httpproxy.FromEnvironment().ProxyFunc()(req.URL)
 }
 
+func isLoopbackEnvProxyAlive(pFn func(*http.Request) (*url.URL, error)) bool {
+	req, err := http.NewRequest(http.MethodGet, "https://daily-cloudcode-pa.googleapis.com", nil)
+	if err != nil || pFn == nil {
+		return false
+	}
+	u, err := pFn(req)
+	if err != nil || u == nil || u.Host == "" {
+		return false
+	}
+	host := strings.Trim(strings.ToLower(u.Hostname()), "[]")
+	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+		return true
+	}
+	port := u.Port()
+	if port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "https":
+			port = "443"
+		case "socks5", "socks5h", "socks":
+			port = "1080"
+		default:
+			port = "80"
+		}
+	}
+	conn, dErr := net.DialTimeout("tcp", net.JoinHostPort(host, port), 120*time.Millisecond)
+	if dErr != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
 // ResolveProxyFunc resolves an active proxy function from proxy.json, env vars, or live port discovery,
 // preserving socks5h:// schemes for callers that configure a SOCKS5 DialContext directly.
 func ResolveProxyFunc() func(*http.Request) (*url.URL, error) {
@@ -305,10 +337,11 @@ func ResolveProxyFunc() func(*http.Request) (*url.URL, error) {
 		}
 	}
 	if mode == "auto" || mode == "" {
-		if hasExplicitEnvProxy() {
+		inTest := os.Getenv("ANTIGRAVITY_TEST") == "1" || isGoTestBinary()
+		if hasExplicitEnvProxy() && (inTest || isLoopbackEnvProxyAlive(envProxyFunc)) {
 			return envProxyFunc
 		}
-		if os.Getenv("ANTIGRAVITY_TEST") != "1" && !isGoTestBinary() {
+		if !inTest {
 			rep := Discover()
 			if !rep.TunActive && len(rep.Candidates) > 0 {
 				for _, c := range rep.Candidates {

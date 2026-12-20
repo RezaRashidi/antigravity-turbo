@@ -38,6 +38,14 @@ func invalidateProxyConfigCache() {
 func readCachedProxyConfig() (mode string, enabled bool, rawURL string) {
 	fp := paths.ProxyConfigPath()
 	fi, statErr := os.Stat(fp)
+	if statErr != nil {
+		legacy := paths.LegacyProxyConfigPath()
+		if lfi, lErr := os.Stat(legacy); lErr == nil {
+			fp = legacy
+			fi = lfi
+			statErr = nil
+		}
+	}
 	var mtime, size int64
 	exists := statErr == nil
 	if exists {

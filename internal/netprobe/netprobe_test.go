@@ -185,3 +185,24 @@ func TestCommonLocalPortsAndSOCKS5Sniff(t *testing.T) {
 		t.Fatalf("expected socks5/no-auth sniff, got scheme=%q auth=%v", scheme, needsAuth)
 	}
 }
+
+func TestIsLoopbackEnvProxyAlive(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliveURL := "http://" + ln.Addr().String()
+	t.Setenv("HTTPS_PROXY", aliveURL)
+	if !isLoopbackEnvProxyAlive(envProxyFunc) {
+		_ = ln.Close()
+		t.Fatalf("expected live loopback env proxy %s to report alive", aliveURL)
+	}
+	_ = ln.Close()
+	if isLoopbackEnvProxyAlive(envProxyFunc) {
+		t.Fatalf("expected closed loopback env proxy %s to report dead", aliveURL)
+	}
+	t.Setenv("HTTPS_PROXY", "http://proxy.example.org:8080")
+	if !isLoopbackEnvProxyAlive(envProxyFunc) {
+		t.Fatalf("expected remote env proxy to stay allowed without local dial")
+	}
+}

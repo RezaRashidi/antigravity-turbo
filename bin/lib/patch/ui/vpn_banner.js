@@ -429,9 +429,14 @@
         if (lastStatus?.checkedCandidates?.length) renderScanResults(lastStatus.checkedCandidates);
 
         const buildPayload = () => {
+            const m = modeSel.value;
+            if (m === 'auto' || m === 'direct') {
+                return { mode: m, url: '' };
+            }
+            const proto = m === 'socks5' ? 'socks5' : (cfg.protocol === 'https' ? 'https' : 'http');
             const p = {
-                mode: modeSel.value,
-                protocol: modeSel.value === 'socks5' ? 'socks5' : 'http',
+                mode: m,
+                protocol: proto,
                 host: hostIn.value.trim() || '127.0.0.1',
                 port: Number(portIn.value) || 1080,
                 username: userIn.value.trim(),

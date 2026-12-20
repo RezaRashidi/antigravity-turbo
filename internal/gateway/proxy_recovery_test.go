@@ -14,6 +14,7 @@ import (
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 )
 
 func TestForwardGoogleRaw_EdgeHTML403TriggersVPNDisconnectedAndDoesNotPoisonAccount(t *testing.T) {
@@ -168,5 +169,68 @@ func TestScanProxyCandidates_TunProbedFirstEvenWithLocalCandidates(t *testing.T)
 	}
 	if winning == nil || winning.Source != "tun:Mihomo" {
 		t.Fatalf("expected winning candidate to be tun:Mihomo, got %+v", winning)
+	}
+}
+
+func TestHandleProxyConfig_ModeSwitchAndEmptyManualRejected(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, ".config", "antigravity")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("HOME", tmp)
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, ".config"))
+
+	d := NewDaemonServer(DaemonOptions{})
+	tok := d.SessionToken()
+
+	// 1. Seed socks5 proxy
+	rr1 := doDaemonReq(t, d.Handler(), http.MethodPost, "/api/multi-account/proxy-config", tok, map[string]any{
+		"mode": "socks5", "url": "socks5://127.0.0.1:1080",
+	}, nil)
+	if rr1.Code != http.StatusOK {
+		t.Fatalf("expected 200 saving socks5, got %d body=%s", rr1.Code, rr1.Body.String())
+	}
+
+	// 2. Switching to http with stale socks5:// URL must rewrite scheme to http://
+	rr2 := doDaemonReq(t, d.Handler(), http.MethodPost, "/api/multi-account/proxy-config", tok, map[string]any{
+		"mode": "http", "url": "socks5://127.0.0.1:1080",
+	}, nil)
+	if rr2.Code != http.StatusOK {
+		t.Fatalf("expected 200 switching to http, got %d body=%s", rr2.Code, rr2.Body.String())
+	}
+	m2 := decodeJSONMap(t, rr2)
+	st2, _ := m2["status"].(map[string]any)
+	if st2["activeUrl"] != "http://127.0.0.1:1080" || st2["mode"] != "http" {
+		t.Fatalf("expected scheme rewritten to http://127.0.0.1:1080, got status=%v", st2)
+	}
+
+	// 3. Switching to http with empty url and host must fail 400 (never silently keep old URL)
+	rr3 := doDaemonReq(t, d.Handler(), http.MethodPost, "/api/multi-account/proxy-config", tok, map[string]any{
+		"mode": "http", "url": "", "host": "",
+	}, nil)
+	if rr3.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty manual proxy, got %d body=%s", rr3.Code, rr3.Body.String())
+	}
+
+	// 4. Switching to direct disables enabled flag, clears url, and clears stale viaTun
+	d.proxyMu.Lock()
+	d.lastProxyState = &proxyProbeSnapshot{VPNStatus: "ok", ActiveProxy: "http://127.0.0.1:1080", ViaTun: true}
+	d.proxyMu.Unlock()
+	rr4 := doDaemonReq(t, d.Handler(), http.MethodPost, "/api/multi-account/proxy-config", tok, map[string]any{
+		"mode": "direct",
+	}, nil)
+	if rr4.Code != http.StatusOK {
+		t.Fatalf("expected 200 switching to direct, got %d body=%s", rr4.Code, rr4.Body.String())
+	}
+	ps := d.buildProxyStatusPayload(netprobe.Report{TunActive: false})
+	if ps["viaTun"] != false || ps["activeProxy"] != "direct" {
+		t.Fatalf("expected direct with viaTun=false when TUN inactive, got %v", ps)
+	}
+	rawCfg, _ := os.ReadFile(paths.ProxyConfigPath())
+	if !strings.Contains(string(rawCfg), `"enabled": false`) || strings.Contains(string(rawCfg), "127.0.0.1:1080") {
+		t.Fatalf("expected enabled:false and cleared url on direct mode, got %s", string(rawCfg))
 	}
 }

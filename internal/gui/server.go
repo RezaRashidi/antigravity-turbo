@@ -323,6 +323,7 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 		cfg := readProxyCfg()
 		oldURL, _ := cfg["url"].(string)
 		oldPass, _ := cfg["password"].(string)
+		modeChanged := false
 		for k, v := range req {
 			if k == "url" {
 				if inURL, ok := v.(string); ok {
@@ -342,6 +343,7 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 					switch lm {
 					case "auto", "direct", "tun", "manual", "http", "socks5":
 						cfg["mode"] = lm
+						modeChanged = true
 					default:
 						writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid proxy mode"})
 						return
@@ -350,6 +352,15 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 				}
 			}
 			cfg[k] = v
+		}
+		if modeChanged {
+			lm, _ := cfg["mode"].(string)
+			cfg["enabled"] = lm != "direct" && lm != "tun"
+			if lm == "direct" || lm == "tun" || lm == "auto" {
+				if _, hasURL := req["url"]; !hasURL {
+					cfg["url"] = ""
+				}
+			}
 		}
 		if err := writeConfigJSONFile(paths.ProxyConfigPath(), cfg); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})

@@ -217,4 +217,10 @@ func TestAccountsFixesSetChatBindingNoopRemoveValidationAndDiskMutator(t *testin
 	if !empty {
 		t.Fatalf("expected ResetProxyTransportPools to empty pools")
 	}
+
+	// enabled:false must override mode:socks5 and force direct routing.
+	_ = os.WriteFile(filepath.Join(cfgDir, "proxy.json"), []byte(`{"mode":"socks5","enabled":false,"url":"socks5://127.0.0.1:1080"}`), 0o600)
+	if m, u := readProxyModeAndURL(); m != "direct" || u != "" {
+		t.Fatalf("expected enabled:false to return direct/empty, got mode=%q url=%q", m, u)
+	}
 }

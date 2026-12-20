@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -309,8 +310,23 @@ func (d *DaemonServer) handleProxyConfig(w http.ResponseWriter, r *http.Request)
 		if rawInURL != "" {
 			nextURL = redact.PreserveMasked(rawInURL, oldURL)
 			if parsed, err := url.Parse(nextURL); err == nil && parsed.Host != "" {
+				// Respect explicit mode/protocol switch (e.g. HTTP <-> SOCKS5) over a stale URL scheme.
+				curScheme := strings.ToLower(parsed.Scheme)
+				if inProto != "" && inProto != curScheme {
+					parsed.Scheme = inProto
+					curScheme = inProto
+					nextURL = parsed.String()
+				} else if mode == "socks5" && !strings.HasPrefix(curScheme, "socks") {
+					parsed.Scheme = "socks5"
+					curScheme = "socks5"
+					nextURL = parsed.String()
+				} else if mode == "http" && strings.HasPrefix(curScheme, "socks") {
+					parsed.Scheme = "http"
+					curScheme = "http"
+					nextURL = parsed.String()
+				}
 				if inProto == "" {
-					inProto = strings.ToLower(parsed.Scheme)
+					inProto = curScheme
 				}
 				if inHost == "" {
 					inHost = strings.Trim(parsed.Hostname(), "[]")
@@ -353,8 +369,8 @@ func (d *DaemonServer) handleProxyConfig(w http.ResponseWriter, r *http.Request)
 				return
 			}
 		} else {
-			nextURL = oldURL
-			nextPass = redact.PreserveMasked(inPass, oldPass)
+			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "proxy URL or host required for " + mode + " mode"})
+			return
 		}
 	}
 	if nextURL != "" {
@@ -395,8 +411,10 @@ func (d *DaemonServer) handleProxyConfig(w http.ResponseWriter, r *http.Request)
 		}
 		probeRes = proxyCheckResult{URL: red, RedactedProxy: red, Source: "saved", OK: true, StatusCode: 200}
 	} else {
+		pCtx, pCancel := context.WithTimeout(r.Context(), 3*time.Second)
 		pOpts := readActiveProxyClientOptions(false)
-		probeRes = d.probeProxyTarget(r.Context(), pOpts, "saved", "Configured")
+		probeRes = d.probeProxyTarget(pCtx, pOpts, "saved", "Configured")
+		pCancel()
 	}
 
 	vpnStat := "ok"

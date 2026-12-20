@@ -582,33 +582,88 @@ function renderNetworkTab(turboState, nodes) {
     const modesRow = domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' });
     const urlIn = domEl('input', { className: 'tb-input', style: 'flex:1 1 200px;min-width:0;max-width:100%;', value: proxyUrlDraft !== null ? proxyUrlDraft : (cfg.url || ''), placeholder: 'http://127.0.0.1:2070 or socks5://127.0.0.1:1080', attrs: { 'data-tb-focus': 'proxy-url-in' } });
     urlIn.addEventListener('input', () => { proxyUrlDraft = urlIn.value; });
+    const rewriteSchemeForMode = (raw, mode) => {
+        const s = String(raw || '').trim();
+        if (!s || mode === 'auto' || mode === 'direct') return '';
+        const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(s);
+        if (!hasScheme) return `${mode === 'socks5' ? 'socks5' : 'http'}://${s}`;
+        if (mode === 'socks5') return s.replace(/^[a-z][a-z0-9+.-]*:\/\//i, 'socks5://');
+        if (mode === 'http' && /^socks[45]?h?:\/\//i.test(s)) return s.replace(/^[a-z][a-z0-9+.-]*:\/\//i, 'http://');
+        return s;
+    };
+    const modeBtns = [];
+    const setNetBusy = (busy) => {
+        for (const mb of modeBtns) mb.disabled = busy;
+        saveBtn.disabled = busy;
+        scanBtn.disabled = busy;
+    };
+    const handleProxyResult = async (r, okMsg) => {
+        if (!r || !r.ok) {
+            showToast(r?.error || 'Failed to update proxy', 'err');
+            await fetchCheck(false);
+            return;
+        }
+        if (r.probeResult && r.probeResult.ok === false) {
+            showToast(`${okMsg} (probe failed: ${r.probeResult.error || 'unreachable'})`, 'warn', 4500);
+        } else {
+            showToast(okMsg, 'ok');
+        }
+        await fetchCheck(false);
+    };
     for (const m of ['auto', 'direct', 'http', 'socks5']) {
         const isActive = m === 'direct' ? (cfg.mode === 'direct' || cfg.mode === 'tun') : (cfg.mode === m);
         const label = m === 'direct' ? 'DIRECT (INC. TUN)' : m.toUpperCase();
         const b = domEl('button', { className: isActive ? 'tb-btn' : 'tb-btn sec', type: 'button', text: label });
+        modeBtns.push(b);
         b.addEventListener('click', async () => {
+            const sendUrl = rewriteSchemeForMode(urlIn.value, m);
+            if ((m === 'http' || m === 'socks5') && !sendUrl) {
+                showToast(`Enter a ${m.toUpperCase()} proxy URL first`, 'warn');
+                urlIn.focus();
+                return;
+            }
             proxyUrlDraft = null;
-            const sendUrl = (m === 'auto' || m === 'direct') ? '' : urlIn.value.trim();
-            await postTurbo('proxy', { mode: m, url: sendUrl });
-            showToast(`Proxy mode set to ${label}`, 'ok');
-            await fetchCheck(false);
+            urlIn.value = sendUrl;
+            setNetBusy(true);
+            try {
+                const r = await postTurbo('proxy', { mode: m, protocol: m === 'socks5' ? 'socks5' : (m === 'http' ? 'http' : ''), url: sendUrl });
+                await handleProxyResult(r, `Proxy mode set to ${label}`);
+            } finally {
+                setNetBusy(false);
+            }
         });
         modesRow.appendChild(b);
     }
     const saveBtn = domEl('button', { className: 'tb-btn', type: 'button', text: 'Save URL' });
     saveBtn.addEventListener('click', async () => {
+        const raw = urlIn.value.trim();
+        if (!raw) {
+            showToast('Enter a proxy URL or switch to DIRECT / AUTO', 'warn');
+            urlIn.focus();
+            return;
+        }
+        const nextMode = /^socks/i.test(raw)
+            ? 'socks5'
+            : ((cfg.mode === 'direct' || cfg.mode === 'tun' || cfg.mode === 'auto') ? 'http' : cfg.mode);
         proxyUrlDraft = null;
-        await postTurbo('proxy', { mode: (cfg.mode === 'direct' || cfg.mode === 'tun') ? 'http' : cfg.mode, url: urlIn.value.trim() });
-        showToast('Saved proxy URL', 'ok');
-        await fetchCheck(false);
+        setNetBusy(true);
+        try {
+            const r = await postTurbo('proxy', { mode: nextMode, url: raw });
+            await handleProxyResult(r, 'Saved proxy URL');
+        } finally {
+            setNetBusy(false);
+        }
     });
     const scanBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Scan Ports' });
     scanBtn.addEventListener('click', async () => {
-        scanBtn.disabled = true;
-        await postTurbo('cli-action', { action: 'net-probe' });
-        scanBtn.disabled = false;
-        await fetchCheck(false);
-        showToast('Scanned local VPN/proxy ports', 'ok');
+        setNetBusy(true);
+        try {
+            const r = await postTurbo('cli-action', { action: 'net-probe' });
+            await fetchCheck(false);
+            showToast(r?.ok ? 'Scanned local VPN/proxy ports' : (r?.error || 'Port scan failed'), r?.ok ? 'ok' : 'err');
+        } finally {
+            setNetBusy(false);
+        }
     });
     card.appendChild(modesRow);
     card.appendChild(domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [urlIn, saveBtn, scanBtn]));

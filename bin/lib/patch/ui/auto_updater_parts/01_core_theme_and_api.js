@@ -383,7 +383,7 @@ function ensureStyles() {
         '.tb-sidebar::-webkit-scrollbar{display:none;}',
         '.tb-side-top{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:2px 8px 10px;}',
         '.tb-side-brand{font-size:13px;font-weight:500;color:var(--tb-muted);}',
-        '.tb-nav-sec{font-size:12px;font-weight:500;color:var(--tb-muted);padding:10px 10px 3px;}',
+        '.tb-nav-sec{font-size:14px;font-weight:600;color:var(--tb-fg);padding:14px 10px 4px;letter-spacing:-0.01em;}',
         '.tb-nav-btn{border:none;background:transparent;color:var(--tb-muted);padding:5px 10px;border-radius:8px;font-size:13px;font-weight:400;cursor:pointer;text-align:left;white-space:nowrap;transition:background .12s,color .12s;touch-action:manipulation;}',
         '.tb-nav-btn:hover{color:var(--tb-fg);background:var(--tb-track);}',
         '.tb-nav-btn.active{background:var(--tb-sel-bg);color:var(--tb-sel-fg);font-weight:500;}',

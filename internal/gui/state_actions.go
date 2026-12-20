@@ -128,7 +128,7 @@ func (s *AppState) syncOrApplyPatches(scope string, force bool) (string, error) 
 				return "", fmt.Errorf("App patch failed: %w", err)
 			}
 			if len(applied) > 0 {
-				s.setTargetRestartPending("app", fmt.Sprintf("App updated (%d patches) — restart Antigravity App to load changes.", len(applied)))
+				s.setTargetRestartPendingIfRunning("app", fmt.Sprintf("App updated (%d patches) — restart Antigravity App to load changes.", len(applied)))
 			}
 			msgs = append(msgs, fmt.Sprintf("App (%d patches)", len(applied)))
 		}
@@ -154,7 +154,7 @@ func (s *AppState) syncOrApplyPatches(scope string, force bool) (string, error) 
 			}
 			msgs = append(msgs, fmt.Sprintf("IDE (%d patches, %s)", len(applied), checksums.FormatSyncSummary(u, tot)))
 			if len(applied) > 0 {
-				s.setTargetRestartPending("ide", fmt.Sprintf("IDE updated (%d patches) — restart Antigravity IDE to load changes.", len(applied)))
+				s.setTargetRestartPendingIfRunning("ide", fmt.Sprintf("IDE updated (%d patches) — restart Antigravity IDE to load changes.", len(applied)))
 			}
 		}
 	}
@@ -362,9 +362,16 @@ func (s *AppState) InstallTargetVersion(target, verOrURL string, forceDownload b
 			return "", fmt.Errorf("installed %s v%s, but shortcut failed: %w", strings.ToUpper(target), rel.Version, sErr)
 		}
 		doneMsg := fmt.Sprintf("Installed & patched %s v%s", strings.ToUpper(target), rel.Version)
-		s.setTargetRestartPending(target, doneMsg+" — restart to use the updated version.")
+		s.setTargetRestartPendingIfRunning(target, doneMsg+" — restart to use the updated version.")
 		return doneMsg, nil
 	})
+}
+
+func (s *AppState) setTargetRestartPendingIfRunning(target, msg string) {
+	if !proc.IsAntigravityRunning(target) {
+		return
+	}
+	s.setTargetRestartPending(target, msg)
 }
 
 func (s *AppState) setTargetRestartPending(target, msg string) {
