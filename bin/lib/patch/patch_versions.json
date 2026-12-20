@@ -5,7 +5,7 @@
       "label": "RTL Typography",
       "description": "Adds Persian/Arabic right-to-left (RTL) direction, clean Vazirmatn/Tahoma typography, and readable code block alignment in chats and artifacts.",
       "dataLabel": "RTL settings (rtl_config.json)",
-      "version": "2.1.10",
+      "version": "2.1.11",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],

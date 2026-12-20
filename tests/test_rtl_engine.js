@@ -649,6 +649,17 @@ test('direction detection, table/alert/bubble RTL, font CSS, streaming, and runt
             const withB64BaseCss = styles.buildBaseFontCSS('AAAA');
             assert.ok(!withB64BaseCss.includes('fonts.googleapis.com'), 'Embedded fontBase64 CSS must not emit remote Google Fonts @import');
 
+            // Cached URL font mode emits url('/_suite/...') without base64, and buildDynamicCSS must not duplicate base @font-face
+            const urlBaseCss = styles.buildBaseFontCSS('/_suite/Vazirmatn-Variable.woff2');
+            assert.ok(urlBaseCss.includes("url('/_suite/Vazirmatn-Variable.woff2') format('woff2')"), 'Base font CSS must accept cached /_suite/ font URL');
+            assert.ok(!urlBaseCss.includes('data:font/woff2;base64'), 'Cached font URL must not be base64-encoded');
+            const dynWithB64 = styles.buildDynamicCSS({ faFont: '', lh: '1.6', fs: '16' }, 'AAAA');
+            assert.ok(!dynWithB64.includes('@font-face'), 'buildDynamicCSS must not duplicate base PersianOnlyFont @font-face when fontBase64/URL is already mounted');
+            assert.ok(!dynWithB64.includes('data:font/woff2;base64'), 'buildDynamicCSS must not embed base64 font data');
+            const dynVazirUrl = styles.buildDynamicCSS({ faFont: 'Vazirmatn', lh: '1.6', fs: '16' }, '/_suite/Vazirmatn-Variable.woff2');
+            assert.ok(dynVazirUrl.includes("url('/_suite/Vazirmatn-Variable.woff2') format('woff2')"), 'buildUserFontRules must reuse cached /_suite/ font URL for Vazirmatn');
+            assert.ok(!dynVazirUrl.includes('data:font/woff2;base64'), 'buildUserFontRules must not emit base64 for cached font URL');
+
             // Hidden tab optimization: chat block mutations when hidden are deferred until visibilitychange -> !hidden
             rtDoc.hidden = true;
             const hidMsg = makeUiNode('div');

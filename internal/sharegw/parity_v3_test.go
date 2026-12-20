@@ -187,11 +187,16 @@ func TestShareOneTimeDeviceLockSuiteAssetsAndWSFirewall(t *testing.T) {
 		t.Fatalf("expected second visitor blocked (403/410), got %d", r2.StatusCode)
 	}
 
-	// /_suite/rtl.js served cleanly on guest share, while /_suite/multi_account.js blocked 403
+	// /_suite/rtl.js served cleanly on guest share using cached font URL (no inline base64), while /_suite/multi_account.js blocked 403
 	sRtl, _ := cli1.Get(gw.URL + "/_suite/rtl.js")
+	rtlBody, _ := io.ReadAll(sRtl.Body)
 	_ = sRtl.Body.Close()
 	if sRtl.StatusCode != http.StatusOK {
 		t.Fatalf("expected /_suite/rtl.js 200, got %d", sRtl.StatusCode)
+	}
+	rtlStr := string(rtlBody)
+	if !strings.Contains(rtlStr, `window.__antigravityMountAppRtl("/_suite/Vazirmatn-Variable.woff2"`) || len(rtlBody) > 100*1024 {
+		t.Fatalf("expected /_suite/rtl.js to boot with cached font URL without base64 embed (size=%d)", len(rtlBody))
 	}
 	sMa, _ := cli1.Get(gw.URL + "/_suite/multi_account.js")
 	_ = sMa.Body.Close()

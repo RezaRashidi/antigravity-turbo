@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -224,13 +223,10 @@ func (s *Server) ServeSuiteAsset(w http.ResponseWriter, r *http.Request, entry S
 			if len(parts) == 0 {
 				return []byte("// RTL bundle absent"), true
 			}
-			fontB64 := ""
-			if fBuf, err := suiteassets.PatchFS.ReadFile("bin/lib/patch/rtl/Vazirmatn-Variable.woff2"); err == nil {
-				fontB64 = base64.StdEncoding.EncodeToString(fBuf)
-			}
+			fontURL := "/_suite/Vazirmatn-Variable.woff2"
 			sysFonts, _ := json.Marshal(map[string]any{"all": []string{"Vazirmatn"}, "fa": []string{"Vazirmatn"}, "en": []string{}, "code": []string{}, "weights": map[string]any{}})
 			cfgJSON, _ := json.Marshal(cfgMap)
-			fJSON, _ := json.Marshal(fontB64)
+			fJSON, _ := json.Marshal(fontURL)
 			boot := strings.Join(parts, "\n;\n") + "\n;\n" +
 				"window.__AGY_RTL_FONTS__ = " + string(sysFonts) + ";\n" +
 				"if (window.__antigravityMountAppRtl) { window.__antigravityMountAppRtl(" + string(fJSON) + ", " + string(cfgJSON) + ", " + string(sysFonts) + ", " + isGuest + ", \"\"); }\n"

@@ -45,6 +45,16 @@
         return best ? `, url('${best.dataUri}') format('${best.format || 'truetype'}')` : '';
     }
 
+    const SAFE_FONT_URL_RE = /^(?:\/_suite\/|https?:\/\/)[\w./?&=:%-]+$/i;
+
+    function buildEmbeddedFontUrl(fontSource) {
+        if (!fontSource) return '';
+        if (SAFE_FONT_URL_RE.test(fontSource)) {
+            return `, url('${fontSource}') format('woff2')`;
+        }
+        return `, url('data:font/woff2;base64,${fontSource}') format('woff2')`;
+    }
+
     function buildUserFontRules(faFont, fontBase64 = '', userFaAssets = null) {
         if (!faFont) return '';
         const base = faFont.replace(/[-\s]?(?:Variable|Regular|Bold|Medium|SemiBold|Light|Thin|Black)$/i, '').trim() || faFont;
@@ -52,7 +62,7 @@
         const baseCap = cap(base);
         const rawCap = cap(faFont);
         const isVazirFamily = /^(?:vazirmatn(?:\s+(?:variable|regular))?|vazir)$/i.test(faFont.trim());
-        const b64Suffix = (isVazirFamily && fontBase64) ? `, url('data:font/woff2;base64,${fontBase64}') format('woff2')` : '';
+        const b64Suffix = isVazirFamily ? buildEmbeddedFontUrl(fontBase64) : '';
         const dataFor = (w) => pickAssetDataSuffix(userFaAssets, w) || b64Suffix;
 
         const thinSrc = uniqLocals([
@@ -143,9 +153,7 @@
     }
 
     function buildBaseFontCSS(fontBase64) {
-        const embeddedSrc = fontBase64
-            ? `local('Vazirmatn'), local('Vazirmatn Variable'), local('Vazirmatn-Regular'), local('Vazir'), url('data:font/woff2;base64,${fontBase64}') format('woff2')`
-            : `local('Vazirmatn'), local('Vazirmatn Variable'), local('Vazirmatn-Regular'), local('Vazir')`;
+        const embeddedSrc = `local('Vazirmatn'), local('Vazirmatn Variable'), local('Vazirmatn-Regular'), local('Vazir')${buildEmbeddedFontUrl(fontBase64)}`;
         const importRule = fontBase64 ? '' : `@import url('${VAZIRMATN_GOOGLE_FONTS_URL}');\n`;
         return `${importRule}
             @font-face {
@@ -208,7 +216,8 @@
         const enFontRule = buildDirectUserFaces('UserEnglishFont', enFont, assetsObj.en);
         const codeFontRule = buildDirectUserFaces('UserCodeFont', codeFont, assetsObj.code);
         const faFontName = faFont ? "'UserPersianFont', 'PersianOnlyFont', 'Vazirmatn'" : "'PersianOnlyFont', 'Vazirmatn'";
-        const inlineFontFace = fontBase64 ? buildBaseFontCSS(fontBase64) : `@import url('${VAZIRMATN_GOOGLE_FONTS_URL}');\n`;
+        // Base @font-face lives in #antigravity-rtl-base-font; avoid duplicating it inside the dynamic stylesheet.
+        const inlineFontFace = fontBase64 ? '' : `@import url('${VAZIRMATN_GOOGLE_FONTS_URL}');\n`;
 
         const enFontStr = enFont
             ? (enFontRule ? `'UserEnglishFont', '${enFont}', ui-sans-serif, system-ui, sans-serif` : `'${enFont}', ui-sans-serif, system-ui, sans-serif`)

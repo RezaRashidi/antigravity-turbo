@@ -55,8 +55,11 @@ func buildTitleGuardJS(defaultTitle string, isGuest bool) string {
   var IS_GUEST = ` + guestFlag + `;
   function cleanTitle(raw) {
     var t = String(raw || '').trim();
+    t = t.replace(/(?:\s*·\s*(?:Antigravity|Shared))+$/gi, '').trim();
+    t = t.replace(/\s*-\s*Antigravity$/i, '').trim();
     if (!t || /^antigravity(?:\s+agent\s+manager)?$/i.test(t) || /antigravity\s*\(\d+\)/i.test(t) || /^local_/.test(t)) return DEF;
     t = t.replace(/^local_[a-z0-9_]+[:\s-]*/i, '').trim();
+    if (!t) return DEF;
     if (t.length > 72) t = t.slice(0, 72) + '...';
     return IS_GUEST ? (t + ' · Shared') : (t + ' · Antigravity');
   }
