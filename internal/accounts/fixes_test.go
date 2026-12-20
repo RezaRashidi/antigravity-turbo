@@ -433,6 +433,88 @@ func TestFiveClientIDPriorityAndVerifiedCredPersistence(t *testing.T) {
 	}
 }
 
+func TestSecondaryOAuthClientFallbackAndRefreshErrorPersist(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	cfgDir := filepath.Join(tmp, ".config", "antigravity")
+	accDir := filepath.Join(cfgDir, "accounts")
+	_ = os.MkdirAll(accDir, 0o700)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", accDir)
+	t.Setenv("ANTIGRAVITY_GOOGLE_CLIENT_ID", "")
+	t.Setenv("ANTIGRAVITY_GOOGLE_CLIENT_SECRET", "")
+
+	consumerCID := "1071006060591-cons01." + "apps.googleusercontent.com"
+	consumerSec := "GOCSPX-" + "ConsumerSecret00000000000000"
+	unifiedCID := "884354919052-unif02." + "apps.googleusercontent.com"
+	unifiedSec := "GOCSPX-" + "UnifiedSecret111111111111111"
+	writeGoogleCredsFile(accDir, filepath.Join(accDir, "oauth_credentials.json"), GoogleOAuthCred{ClientID: consumerCID, ClientSecret: consumerSec})
+
+	binPath := filepath.Join(tmp, "mock_ls_secondary")
+	rawBin := consumerCID + "\x00" + unifiedCID + "\x00" + consumerSec + "\x00" + unifiedSec + "\x00"
+	if err := os.WriteFile(binPath, []byte(rawBin), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTIGRAVITY_LS_BINARY", binPath)
+
+	em := "secondary-client@example.com"
+	accPath := filepath.Join(accDir, sanitizeAccountFilename(em)+".json")
+	_ = os.WriteFile(accPath, []byte(`{"email":"`+em+`","provider":"google_oauth","license_status":"ok"}`), 0o600)
+	rec := &RawAccountRecord{Email: em, Provider: "google_oauth", RefreshToken: redact.Secret("1//rt-unified")}
+
+	var calls []string
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		b, _ := io.ReadAll(r.Body)
+		q, _ := url.ParseQuery(string(b))
+		cid, sec := q.Get("client_id"), q.Get("client_secret")
+		calls = append(calls, cid)
+		if cid == consumerCID {
+			return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader(`{"error":"unauthorized_client"}`))}, nil
+		}
+		if cid == unifiedCID && sec == unifiedSec {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"access_token":"ya29.unif","expires_in":3600}`))}, nil
+		}
+		return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_client"}`))}, nil
+	})}
+
+	tok, err := RefreshGoogleTokenSingleflight(context.Background(), client, rec, true)
+	if err != nil || tok != "ya29.unif" {
+		t.Fatalf("expected secondary client fallback to succeed, got tok=%q err=%v calls=%v", tok, err, calls)
+	}
+	// Consumer client must only be tried once (short-circuit after unauthorized_client).
+	consumerTries := 0
+	for _, c := range calls {
+		if c == consumerCID {
+			consumerTries++
+		}
+	}
+	if consumerTries != 1 {
+		t.Fatalf("expected consumer client tried once then skipped, got %d tries (%v)", consumerTries, calls)
+	}
+	// Account JSON must store unifiedCID; oauth_credentials.json must remain consumerCID.
+	accRaw, _ := os.ReadFile(accPath)
+	if !strings.Contains(string(accRaw), unifiedCID) {
+		t.Fatalf("expected account JSON updated with secondary client_id, got %s", string(accRaw))
+	}
+	credRaw, _ := os.ReadFile(filepath.Join(accDir, "oauth_credentials.json"))
+	if !strings.Contains(string(credRaw), consumerCID) {
+		t.Fatalf("expected oauth_credentials.json kept as consumer client, got %s", string(credRaw))
+	}
+
+	// RefreshGoogleQuota must persist refresh_error on token failure instead of silently returning stale data.
+	failClient := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_grant"}`))}, nil
+	})}
+	if err := RefreshGoogleQuota(context.Background(), failClient, rec, true); err == nil {
+		t.Fatalf("expected RefreshGoogleQuota to return error on invalid_grant")
+	}
+	accRaw2, _ := os.ReadFile(accPath)
+	if !strings.Contains(string(accRaw2), "invalid_grant") {
+		t.Fatalf("expected refresh_error persisted in account JSON, got %s", string(accRaw2))
+	}
+}
+
 func TestRodataConcatenatedClientIDExtractionAndOAuthScope(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("REAL_HOME", tmp)

@@ -2,13 +2,18 @@ package accounts
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
@@ -34,6 +39,16 @@ type GoogleOAuthCred struct {
 // DiscoverGoogleOAuthCreds finds Google OAuth client pairs from env, oauth_credentials.json,
 // or installed Antigravity language_server binaries without hardcoding static secrets in repo code.
 func DiscoverGoogleOAuthCreds(preferredClientID string) []GoogleOAuthCred {
+	return discoverGoogleOAuthCreds(preferredClientID, false)
+}
+
+// DiscoverAllGoogleOAuthCreds includes binary-scanned client pairs even when oauth_credentials.json exists,
+// so refresh tokens issued under a secondary OAuth client (e.g. UnifiedOAuthConfig) can be refreshed.
+func DiscoverAllGoogleOAuthCreds(preferredClientID string) []GoogleOAuthCred {
+	return discoverGoogleOAuthCreds(preferredClientID, true)
+}
+
+func discoverGoogleOAuthCreds(preferredClientID string, forceBinary bool) []GoogleOAuthCred {
 	var out []GoogleOAuthCred
 	seenPair := map[string]bool{}
 	seenCID := map[string]bool{}
@@ -59,7 +74,7 @@ func DiscoverGoogleOAuthCreds(preferredClientID string) []GoogleOAuthCred {
 			}
 		}
 	}
-	if len(out) == 0 || (preferredClientID != "" && !seenCID[preferredClientID]) {
+	if forceBinary || len(out) == 0 || (preferredClientID != "" && !seenCID[preferredClientID]) {
 		for _, binPath := range candidateLSBinaries() {
 			if isTestProcess() && os.Getenv("ANTIGRAVITY_LS_BINARY") == "" {
 				continue
@@ -283,8 +298,15 @@ func persistVerifiedGoogleCreds(cred GoogleOAuthCred) {
 			ClientID     string `json:"client_id"`
 			ClientSecret string `json:"client_secret"`
 		}
-		if json.Unmarshal(raw, &cur) == nil && cur.ClientID == cred.ClientID && cur.ClientSecret == cred.ClientSecret {
-			return
+		if json.Unmarshal(raw, &cur) == nil {
+			if cur.ClientID == cred.ClientID && cur.ClientSecret == cred.ClientSecret {
+				return
+			}
+			// Never overwrite an existing consumer oauth_credentials.json with a secondary client
+			// (e.g. UnifiedOAuthConfig); per-account client_id is persisted inside each account JSON.
+			if strings.HasPrefix(cur.ClientID, consumerGoogleClientIDPrefix) && !strings.HasPrefix(cred.ClientID, consumerGoogleClientIDPrefix) {
+				return
+			}
 		}
 	}
 	writeGoogleCredsFile(accDir, fp, cred)
@@ -299,6 +321,50 @@ func writeGoogleCredsFile(accDir, fp string, cred GoogleOAuthCred) {
 		return
 	}
 	_ = safefs.WriteFileAtomic(fp, append(raw, '\n'), 0o600)
+}
+
+type verifiedGoogleCred struct {
+	GoogleOAuthCred
+	expiry time.Time
+}
+
+func tryRefreshGoogleCreds(ctx context.Context, client *http.Client, rt string, creds []GoogleOAuthCred, triedPair, rejectedCID map[string]bool) (string, verifiedGoogleCred, error, string) {
+	var lastErr error
+	var lastCode string
+	for _, cred := range creds {
+		key := cred.ClientID + "\x00" + cred.ClientSecret
+		if triedPair[key] || rejectedCID[cred.ClientID] {
+			continue
+		}
+		triedPair[key] = true
+		form := url.Values{"client_id": {cred.ClientID}, "client_secret": {cred.ClientSecret}, "refresh_token": {rt}, "grant_type": {"refresh_token"}}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, googleTokenEndpoint, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr, lastCode = err, ""
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+		_ = resp.Body.Close()
+		var parsed struct {
+			AccessToken string `json:"access_token"`
+			ExpiresIn   int64  `json:"expires_in"`
+			Error       string `json:"error"`
+		}
+		if json.Unmarshal(body, &parsed) == nil && parsed.AccessToken != "" {
+			exp := time.Now().Add(time.Duration(max(parsed.ExpiresIn, 300)) * time.Second)
+			return parsed.AccessToken, verifiedGoogleCred{GoogleOAuthCred: cred, expiry: exp}, nil, ""
+		}
+		lastCode = parsed.Error
+		lastErr = fmt.Errorf("oauth refresh HTTP %d: %s", resp.StatusCode, parsed.Error)
+		if parsed.Error == "unauthorized_client" {
+			rejectedCID[cred.ClientID] = true
+		} else if parsed.Error == "invalid_grant" {
+			break
+		}
+	}
+	return "", verifiedGoogleCred{}, lastErr, lastCode
 }
 
 func candidateLSBinaries() []string {

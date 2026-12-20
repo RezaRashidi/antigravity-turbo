@@ -112,36 +112,16 @@ func RefreshGoogleTokenSingleflight(ctx context.Context, client *http.Client, re
 		call.tok, call.err = curTok, fmt.Errorf("no Google OAuth client credentials available")
 		return call.tok, call.err
 	}
-	var lastErr error
-	for _, cred := range creds {
-		form := url.Values{
-			"client_id":     {cred.ClientID},
-			"client_secret": {cred.ClientSecret},
-			"refresh_token": {rt},
-			"grant_type":    {"refresh_token"},
-		}
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, googleTokenEndpoint, strings.NewReader(form.Encode()))
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		resp, err := client.Do(req)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
-		_ = resp.Body.Close()
-		var parsed struct {
-			AccessToken string `json:"access_token"`
-			ExpiresIn   int64  `json:"expires_in"`
-			Error       string `json:"error"`
-		}
-		if json.Unmarshal(body, &parsed) == nil && parsed.AccessToken != "" {
-			exp := time.Now().Add(time.Duration(max(parsed.ExpiresIn, 300)) * time.Second)
-			_ = PersistUpdatedToken(rec.Email, parsed.AccessToken, "", cred.ClientID, exp)
-			persistVerifiedGoogleCreds(cred)
-			call.tok = parsed.AccessToken
-			return call.tok, nil
-		}
-		lastErr = fmt.Errorf("oauth refresh HTTP %d: %s", resp.StatusCode, parsed.Error)
+	triedPair, rejectedCID := map[string]bool{}, map[string]bool{}
+	tok, winCred, lastErr, lastCode := tryRefreshGoogleCreds(ctx, client, rt, creds, triedPair, rejectedCID)
+	if tok == "" && (lastCode == "unauthorized_client" || lastCode == "invalid_client") {
+		tok, winCred, lastErr, _ = tryRefreshGoogleCreds(ctx, client, rt, DiscoverAllGoogleOAuthCreds(rec.ClientID), triedPair, rejectedCID)
+	}
+	if tok != "" {
+		_ = PersistUpdatedToken(rec.Email, tok, "", winCred.ClientID, winCred.expiry)
+		persistVerifiedGoogleCreds(winCred.GoogleOAuthCred)
+		call.tok = tok
+		return call.tok, nil
 	}
 	call.tok, call.err = curTok, lastErr
 	return call.tok, call.err

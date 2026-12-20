@@ -123,6 +123,13 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 		}
 		tok, tErr := RefreshGoogleTokenSingleflight(ctx, client, rec, false)
 		if tErr != nil || tok == "" {
+			if tErr != nil {
+				msg := tErr.Error()
+				mutateAccountDoc(rec.Email, func(doc map[string]any) bool {
+					doc["refresh_error"] = msg
+					return true
+				})
+			}
 			return nil, tErr
 		}
 		doOnce := func(path string, body []byte, accessTok string) (int, []byte, error) {
