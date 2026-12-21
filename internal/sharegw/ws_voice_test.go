@@ -24,6 +24,9 @@ func TestServerModeVoiceWebSocketSubprotocolAndCSP(t *testing.T) {
 	if !strings.Contains(serverHTMLCSP, "worker-src 'self' blob: data:;") {
 		t.Fatalf("serverHTMLCSP worker-src must allow data: for AudioWorklet: %s", serverHTMLCSP)
 	}
+	if !strings.Contains(serverHTMLCSP, "connect-src 'self' blob: ws: wss:;") || !strings.Contains(gatewayHTMLCSP, "connect-src 'self' blob: ws: wss:;") {
+		t.Fatalf("HTML CSP connect-src must allow blob: for file downloads: server=%s guest=%s", serverHTMLCSP, gatewayHTMLCSP)
+	}
 	if strings.Contains(gatewayHTMLCSP, "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data:") ||
 		strings.Contains(gatewayHTMLCSP, "worker-src 'self' blob: data:") {
 		t.Fatalf("guest gatewayHTMLCSP must keep data: blocked in script-src/worker-src: %s", gatewayHTMLCSP)
