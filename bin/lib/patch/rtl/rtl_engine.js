@@ -93,6 +93,7 @@
     const blockMemo = new WeakMap();
     const stepMemo = new WeakMap();
     const tableMemo = new WeakMap();
+    const inlineCodeMemo = new WeakMap();
     const lastAppliedInputDir = new WeakMap();
 
     function setDir(el, dir) {
@@ -561,6 +562,23 @@
         }
     }
 
+    function updateInlineCodeDirs(scopeEl, isRTL) {
+        if (!scopeEl || !scopeEl.querySelectorAll) return;
+        const nodes = scopeEl.querySelectorAll('code, kbd, samp');
+        for (let i = 0; i < nodes.length; i++) {
+            const el = nodes[i];
+            if (!el || isOwnUiNode(el)) continue;
+            if (el.closest && el.closest('pre, .monaco-editor, .monaco-diff-editor, .part.terminal, .terminal-wrapper, .xterm, .katex')) continue;
+            const txt = String(el.textContent || '');
+            const sig = `${isRTL ? 1 : 0}:${txt.length}:${txt.slice(0, 24)}`;
+            const prev = inlineCodeMemo.get(el);
+            if (prev && prev.sig === sig && (el.getAttribute('dir') || '') === prev.dir) continue;
+            const nextDir = (isRTL && classifyText(txt) === 'rtl') ? 'rtl' : null;
+            setDir(el, nextDir);
+            inlineCodeMemo.set(el, { sig, dir: nextDir || '' });
+        }
+    }
+
     function updateScope(doc, scopeEl, opts) {
         const isRTL = opts && opts.isRTL !== false;
         const forceRTL = Boolean(opts && opts.forceRTL);
@@ -590,6 +608,7 @@
                 if (!(rootEl.closest && rootEl.closest('table'))) {
                     detectWithMemo(rootEl, isRTL, forceRTL, 'auto');
                 }
+                updateInlineCodeDirs(rootEl, isRTL);
                 const parentList = rootEl.tagName === 'LI' && rootEl.parentElement;
                 if (parentList && (parentList.tagName === 'UL' || parentList.tagName === 'OL')) {
                     orientList(parentList, forceRTL, isRTL);
@@ -629,6 +648,7 @@
                 if (isExcluded(el)) continue;
                 if (el.closest && el.closest('table')) continue;
                 detectWithMemo(el, isRTL, forceRTL, 'auto');
+                updateInlineCodeDirs(el, isRTL);
             }
 
             const lists = queryWithinScope(doc, container, LIST_SEL);

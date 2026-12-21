@@ -350,6 +350,36 @@ test('direction detection, table/alert/bubble RTL, font CSS, streaming, and runt
     assert.match(danaNoEnCss, /\[data-testid="breadcrumb-segment"\][\s\S]*\[data-testid="commentable-content"\]/, 'Breadcrumb chat header & commentable-content must get Persian font-family');
     assert.match(danaNoEnCss, /\.artifact-card \[dir="rtl"\]/, 'Artifact card summary must enforce RTL');
     assert.match(danaNoEnCss, /\[data-testid="artifact-view"\] \[dir="rtl"\]/, 'Artifact-view must enforce RTL');
+    // Code blocks keep LTR monospace for Latin while using unicode-range-scoped Persian fallback (no bare Vazirmatn)
+    const codeBlockMatch = css.match(/\.xterm \* \{[\s\S]*?font-family:\s*([^;]+)\s*!important;/);
+    assert.ok(codeBlockMatch, 'Code block font-family rule must exist');
+    assert.match(codeBlockMatch[1], /^'UserPersianFont', 'PersianOnlyFont', ui-monospace/, 'Code font stack must prepend unicode-range-scoped Persian fallback');
+    assert.ok(!/'Vazirmatn'/.test(codeBlockMatch[1]), 'Code font stack must never include bare un-scoped Vazirmatn');
+    const defaultCodeCss = styles.buildDynamicCSS({ faFont: '', codeFont: 'Fira Code', lh: '1.6', fs: '16' }, '');
+    assert.match(defaultCodeCss, /\.xterm \* \{[\s\S]*?font-family:\s*'PersianOnlyFont', 'Fira Code', ui-monospace/, 'Default faFont code stack must prepend PersianOnlyFont before user codeFont');
+    assert.ok(css.indexOf('.codicon, [class*="codicon-"]') > css.indexOf('.monaco-editor, .monaco-editor *'), 'Icon font protection must come after Monaco/terminal rules');
+    assert.ok(/U\+200C-200D/.test(css), 'UNICODE_RANGE_FA must include ZWNJ/ZWJ (U+200C-200D) so half-space words keep Persian font run');
+    assert.ok(css.indexOf('code[dir="rtl"]') > css.indexOf('.xterm * {'), 'Persian inline code[dir="rtl"] rule must override default LTR code rule');
+
+    // Inline Persian <code> gets dir="rtl", English inline <code> stays un-flipped, pre > code stays untouched
+    const icDoc = makeEl('body');
+    icDoc.body = icDoc;
+    const icContainer = makeEl('div', { className: 'leading-relaxed' });
+    const faInline1 = makeEl('code', { children: ['نسخه‌ی جدید: 2.1.12'] });
+    const faInline2 = makeEl('code', { children: ['خطا: اتصال قطع شد!'] });
+    const faInline3 = makeEl('code', { children: ['وضعیت = "فعال"'] });
+    const enInline = makeEl('code', { children: ['config.json'] });
+    const preCode = makeEl('code', { children: ['// کامنت فارسی در بلوک کد'] });
+    const preWrap = makeEl('pre', { children: [preCode] });
+    const icPara = makeEl('p', { children: ['تست: ', faInline1, ' ', faInline2, ' ', faInline3, ' ', enInline] });
+    icContainer.append(icPara, preWrap);
+    icDoc.append(icContainer);
+    engine.updateScope(icDoc, icContainer, { isRTL: true, forceRTL: false, skipInputs: true });
+    assert.strictEqual(faInline1.getAttribute('dir'), 'rtl');
+    assert.strictEqual(faInline2.getAttribute('dir'), 'rtl');
+    assert.strictEqual(faInline3.getAttribute('dir'), 'rtl');
+    assert.strictEqual(enInline.getAttribute('dir'), null);
+    assert.strictEqual(preCode.getAttribute('dir'), null);
 
     // 3b. Chat lists, Breadcrumb Chat Header, For Turn chip, Artifact Card summary, Thought block, and clicked Artifact Viewer
     const uiDoc = makeEl('body');

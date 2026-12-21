@@ -6,7 +6,7 @@
     'use strict';
 
     const SAFE_VAL_RE = /^[\p{L}\p{N} ._-]{0,64}$/u;
-    const UNICODE_RANGE_FA = 'U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF';
+    const UNICODE_RANGE_FA = 'U+0600-06FF, U+0750-077F, U+08A0-08FF, U+200C-200D, U+FB50-FDFF, U+FE70-FEFF';
     const VAZIRMATN_GOOGLE_FONTS_URL = 'https://fonts.googleapis.com/css2?family=Vazirmatn:wght@100..900&display=swap';
 
     function sanitizeFontOrMetric(val, fallback) {
@@ -223,9 +223,10 @@
             ? (enFontRule ? `'UserEnglishFont', '${enFont}', ui-sans-serif, system-ui, sans-serif` : `'${enFont}', ui-sans-serif, system-ui, sans-serif`)
             : 'ui-sans-serif, system-ui, sans-serif';
         const fontStack = `${faFontName}, ${enFontStr}, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"`;
+        const codeFaFallback = faFont ? "'UserPersianFont', 'PersianOnlyFont'" : "'PersianOnlyFont'";
         const codeFontStr = codeFont
-            ? (codeFontRule ? `'UserCodeFont', '${codeFont}', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace` : `'${codeFont}', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace`)
-            : 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace';
+            ? (codeFontRule ? `${codeFaFallback}, 'UserCodeFont', '${codeFont}', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace` : `${codeFaFallback}, '${codeFont}', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace`)
+            : `${codeFaFallback}, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace`;
 
         const forceRule = forceRTL ? `
             .leading-relaxed p:not([dir="ltr"]),
@@ -617,14 +618,6 @@
                 unicode-bidi: isolate !important;
             }
 
-            /* Protect Icon Fonts */
-            .codicon, [class*="codicon-"] {
-                font-family: codicon !important;
-            }
-            .google-symbols {
-                font-family: "Google Symbols" !important;
-            }
-
             /* Protect KaTeX Math Rendering (LTR + preserve KaTeX fonts/sizing) */
             .katex,
             .katex-display,
@@ -639,7 +632,7 @@
                 direction: ltr !important;
             }
 
-            /* Inline Code & Code Blocks Stay Strictly LTR */
+            /* Inline Code & Code Blocks Stay Strictly LTR with Persian-only fallback (unicode-range scoped) */
             pre, code, kbd, samp,
             pre *, code *,
             .monaco-editor, .monaco-editor *,
@@ -651,6 +644,22 @@
                 text-align: left !important;
                 unicode-bidi: isolate !important;
                 font-family: ${codeFontStr} !important;
+            }
+            /* Persian inline code spans keep proper RTL word order & punctuation while pre/code blocks stay LTR */
+            code[dir="rtl"],
+            kbd[dir="rtl"],
+            samp[dir="rtl"] {
+                direction: rtl !important;
+                text-align: right !important;
+                unicode-bidi: isolate !important;
+            }
+
+            /* Protect Icon Fonts (placed after Monaco/terminal rules so icons keep their glyph fonts) */
+            .codicon, [class*="codicon-"] {
+                font-family: codicon !important;
+            }
+            .google-symbols {
+                font-family: "Google Symbols" !important;
             }
         `;
     }
