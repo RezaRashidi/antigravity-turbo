@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -369,4 +370,25 @@ func isFreeTierPaidModelLicenseMismatch(cand *accounts.RawAccountRecord, model, 
 		return true
 	}
 	return !accountSupportsModel(cand, model)
+}
+
+// shouldPersistRuntimeUnhealthy prevents transient 401 token-refresh errors or native
+// fallback Authorization header 401s from falsely flagging a healthy account as LOGGED OUT.
+func shouldPersistRuntimeUnhealthy(statusCode int, accReason string, usingOrigAuth, refreshedOn401 bool, refreshErr error) bool {
+	if accReason == "" || accReason == "http_error" || statusCode >= 500 {
+		return false
+	}
+	if statusCode != http.StatusUnauthorized {
+		return true
+	}
+	if usingOrigAuth {
+		return false
+	}
+	if refreshedOn401 {
+		return true
+	}
+	if refreshErr != nil {
+		return strings.Contains(strings.ToLower(refreshErr.Error()), "invalid_grant")
+	}
+	return false
 }

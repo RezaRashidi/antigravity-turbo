@@ -83,6 +83,7 @@ func PersistUpdatedToken(email, accessToken, refreshToken, clientID string, expi
 	}
 	if !expiry.IsZero() {
 		tok["expiry"] = expiry.UTC().Format(time.RFC3339)
+		tok["expiry_timestamp"] = expiry.Unix()
 		doc["expiry_timestamp"] = expiry.Unix()
 	}
 	doc["token"] = tok

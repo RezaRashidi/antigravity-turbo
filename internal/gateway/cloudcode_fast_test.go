@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -177,5 +178,26 @@ func TestGeminiNativeZeroCopyPassthroughPreservesExtraFields(t *testing.T) {
 	}
 	if string(gotBody) != payload {
 		t.Fatalf("expected exact zero-copy passthrough body, got %s", string(gotBody))
+	}
+}
+
+func TestShouldPersistRuntimeUnhealthyOn401(t *testing.T) {
+	if shouldPersistRuntimeUnhealthy(http.StatusUnauthorized, "auth_failed", true, true, nil) {
+		t.Fatal("401 from native origAuthHeader fallback must never mark candidate account LOGGED OUT")
+	}
+	if shouldPersistRuntimeUnhealthy(http.StatusUnauthorized, "auth_failed", false, false, io.ErrUnexpectedEOF) {
+		t.Fatal("401 with transient refresh EOF error must not mark account LOGGED OUT")
+	}
+	if !shouldPersistRuntimeUnhealthy(http.StatusUnauthorized, "auth_failed", false, false, errors.New("oauth refresh HTTP 400: invalid_grant")) {
+		t.Fatal("401 with invalid_grant refresh error must mark account auth_failed")
+	}
+	if !shouldPersistRuntimeUnhealthy(http.StatusUnauthorized, "auth_failed", false, true, nil) {
+		t.Fatal("401 after successful forced token refresh must mark account auth_failed")
+	}
+	if !shouldPersistRuntimeUnhealthy(http.StatusForbidden, "tos_violation", false, false, nil) {
+		t.Fatal("403 tos_violation must always persist")
+	}
+	if shouldPersistRuntimeUnhealthy(http.StatusServiceUnavailable, "server_error", false, false, nil) {
+		t.Fatal("5xx must never persist unhealthy status")
 	}
 }

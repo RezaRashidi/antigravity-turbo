@@ -497,6 +497,14 @@ func TestSecondaryOAuthClientFallbackAndRefreshErrorPersist(t *testing.T) {
 	if !strings.Contains(string(accRaw), unifiedCID) {
 		t.Fatalf("expected account JSON updated with secondary client_id, got %s", string(accRaw))
 	}
+	var persistedDoc map[string]any
+	if err := json.Unmarshal(accRaw, &persistedDoc); err != nil {
+		t.Fatal(err)
+	}
+	tokMap, _ := persistedDoc["token"].(map[string]any)
+	if tokMap["expiry_timestamp"] != persistedDoc["expiry_timestamp"] || persistedDoc["expiry_timestamp"] == nil {
+		t.Fatalf("expected token.expiry_timestamp synced with top-level expiry_timestamp, got tok=%v top=%v", tokMap["expiry_timestamp"], persistedDoc["expiry_timestamp"])
+	}
 	credRaw, _ := os.ReadFile(filepath.Join(accDir, "oauth_credentials.json"))
 	if !strings.Contains(string(credRaw), consumerCID) {
 		t.Fatalf("expected oauth_credentials.json kept as consumer client, got %s", string(credRaw))

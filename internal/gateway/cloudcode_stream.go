@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/dlog"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/errlog"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/sharegw"
@@ -86,8 +87,8 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			gzipPayload = gz
 		}
 	}
-	resetRetried := false
-	origAuthRetried := false
+	resetRetried, origAuthRetried, usingOrigAuth, refreshedOn401 := false, false, authHeader == origAuthHeader && origAuthHeader != "" && cand == nil, false
+	var lastRefreshErr error
 	transient5xxTries := 0
 	d.syncNetworkTopology(netprobe.Discover())
 	for attempt := 0; attempt < 4; attempt++ {
@@ -103,18 +104,13 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			reqCtx := r.Context()
 			var cancelReq context.CancelFunc
 			if !isSSE {
-				// Control RPCs (loadCodeAssist, fetchAvailableModels) fail fast on dead post-sleep sockets so retry recovers promptly.
 				to := 35 * time.Second
 				if !isGenRPC {
 					to = 15 * time.Second
 				}
 				reqCtx, cancelReq = context.WithTimeout(r.Context(), to)
+				defer cancelReq()
 			}
-			defer func() {
-				if cancelReq != nil {
-					cancelReq()
-				}
-			}()
 			useGzipReq := !gzipRejected && len(gzipPayload) > 0
 			var bodyReader io.Reader
 			if useGzipReq {
@@ -182,16 +178,20 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			}
 			if resp.StatusCode == http.StatusUnauthorized && attempt <= 1 {
 				if cand != nil && attempt == 0 {
-					if fresh, rErr := accounts.RefreshGoogleTokenSingleflight(r.Context(), d.googleRefreshHTTPClient(), cand, true); rErr == nil && fresh != "" && "Bearer "+fresh != authHeader {
+					fresh, rErr := accounts.RefreshGoogleTokenSingleflight(r.Context(), d.googleRefreshHTTPClient(), cand, true)
+					lastRefreshErr = rErr
+					if rErr == nil && fresh != "" && "Bearer "+fresh != authHeader {
 						_ = resp.Body.Close()
-						authHeader = "Bearer " + fresh
+						authHeader, usingOrigAuth, refreshedOn401 = "Bearer "+fresh, false, true
 						return true, false, nil
+					}
+					if rErr != nil {
+						dlog.Warnf("runtime 401 refresh failed account=%s path=%s err=%v", acctEmail, r.URL.Path, rErr)
 					}
 				}
 				if !origAuthRetried && origAuthHeader != "" && origAuthHeader != authHeader {
-					origAuthRetried = true
+					origAuthRetried, usingOrigAuth, authHeader = true, true, origAuthHeader
 					_ = resp.Body.Close()
-					authHeader = origAuthHeader
 					return true, false, nil
 				}
 			}
@@ -250,7 +250,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 					decision.Retryable = false
 				} else if cand != nil && cand.Email != "" && resp.StatusCode < 500 {
 					accDec := accounts.ClassifyGoogleHTTPStatus(resp.StatusCode, errRaw)
-					if accDec.Reason != "http_error" && !isFreeTierPaidModelLicenseMismatch(cand, meta.Model, accDec.Reason) {
+					if shouldPersistRuntimeUnhealthy(resp.StatusCode, accDec.Reason, usingOrigAuth, refreshedOn401, lastRefreshErr) && !isFreeTierPaidModelLicenseMismatch(cand, meta.Model, accDec.Reason) {
 						accounts.MarkAccountUnhealthyDisk(cand.Email, accDec, "runtime_proxy")
 					}
 				}
