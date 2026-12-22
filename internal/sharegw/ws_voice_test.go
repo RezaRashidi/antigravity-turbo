@@ -46,6 +46,14 @@ func TestServerModeVoiceWebSocketSubprotocolAndCSP(t *testing.T) {
 			http.Error(w, "missing csrf header", http.StatusForbidden)
 			return
 		}
+		if got := r.Header.Get("Accept-Language"); got != "fa-IR,fa;q=0.9,en-US;q=0.8" {
+			http.Error(w, "unexpected Accept-Language: "+got, http.StatusBadRequest)
+			return
+		}
+		if got := r.Header.Get("User-Agent"); got != "MobileVoiceBrowser/1.0" {
+			http.Error(w, "unexpected User-Agent: "+got, http.StatusBadRequest)
+			return
+		}
 		c, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			return
@@ -99,9 +107,11 @@ func TestServerModeVoiceWebSocketSubprotocolAndCSP(t *testing.T) {
 		HandshakeTimeout: 5 * time.Second,
 	}
 	hdr := http.Header{
-		"Host":   []string{dom},
-		"Origin": []string{"https://" + dom},
-		"Cookie": []string{serverSessionCookieName + "=" + rawSID},
+		"Host":            []string{dom},
+		"Origin":          []string{"https://" + dom},
+		"Cookie":          []string{serverSessionCookieName + "=" + rawSID},
+		"Accept-Language": []string{"fa-IR,fa;q=0.9,en-US;q=0.8"},
+		"User-Agent":      []string{"MobileVoiceBrowser/1.0"},
 	}
 	conn, resp, err := dialer.Dial(wsURL, hdr)
 	if err != nil {
@@ -133,5 +143,30 @@ func TestServerModeVoiceWebSocketSubprotocolAndCSP(t *testing.T) {
 	}
 	if mt != websocket.BinaryMessage || !bytes.Equal(echoed, pcmFrame) {
 		t.Fatalf("PCM echo mismatch: mt=%d got=%v want=%v", mt, echoed, pcmFrame)
+	}
+}
+
+func TestBuildUpstreamWSHeadersSanitization(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "https://voice.example.org/voice/ws", nil)
+	req.Header.Set("Accept-Language", "  fa-IR,fa;q=0.9\r\nX-Evil: 1\x00  ")
+	req.Header.Set("User-Agent", "Browser/1.0\r\nInjected: 1")
+	req.Header.Set("Cookie", "secret=should-not-forward")
+	req.Header.Set("Authorization", "Bearer should-not-forward")
+
+	hdr := buildUpstreamWSHeaders(req, "http", LSAuthInfo{Port: 43210, CSRFToken: "tok-1"})
+	if got := hdr.Get("Origin"); got != "http://127.0.0.1:43210" {
+		t.Fatalf("Origin = %q", got)
+	}
+	if got := hdr.Get("x-codeium-csrf-token"); got != "tok-1" {
+		t.Fatalf("CSRF = %q", got)
+	}
+	if got := hdr.Get("Accept-Language"); got != "fa-IR,fa;q=0.9X-Evil: 1" {
+		t.Fatalf("Accept-Language = %q", got)
+	}
+	if got := hdr.Get("User-Agent"); got != "Browser/1.0Injected: 1" {
+		t.Fatalf("User-Agent = %q", got)
+	}
+	if hdr.Get("Cookie") != "" || hdr.Get("Authorization") != "" {
+		t.Fatalf("sensitive headers leaked: %+v", hdr)
 	}
 }

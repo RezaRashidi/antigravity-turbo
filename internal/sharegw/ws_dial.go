@@ -3,11 +3,40 @@ package sharegw
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
 )
+
+func sanitizeWSForwardHeader(val string, maxLen int) string {
+	val = strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(strings.TrimSpace(val))
+	if maxLen > 0 && len(val) > maxLen {
+		val = val[:maxLen]
+	}
+	return val
+}
+
+func buildUpstreamWSHeaders(r *http.Request, httpOrig string, ls LSAuthInfo) http.Header {
+	hdr := http.Header{}
+	hdr.Set("Origin", fmt.Sprintf("%s://127.0.0.1:%d", httpOrig, ls.Port))
+	if ls.CSRFToken != "" {
+		hdr.Set("x-codeium-csrf-token", ls.CSRFToken)
+	}
+	if r != nil {
+		// language_server's /voice/ws handler parses Accept-Language via
+		// parseAcceptLanguage -> withPredictedLanguageHint to pick reply language.
+		if lang := sanitizeWSForwardHeader(r.Header.Get("Accept-Language"), 256); lang != "" {
+			hdr.Set("Accept-Language", lang)
+		}
+		if ua := sanitizeWSForwardHeader(r.Header.Get("User-Agent"), 512); ua != "" {
+			hdr.Set("User-Agent", ua)
+		}
+	}
+	return hdr
+}
 
 func negotiatedSubprotocolHeader(r *http.Request, upConn *websocket.Conn) http.Header {
 	if r == nil || upConn == nil {

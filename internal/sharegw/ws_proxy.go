@@ -195,11 +195,7 @@ func dialLSWebSocket(r *http.Request, ls LSAuthInfo, upPath string) (*websocket.
 			HandshakeTimeout: 8 * time.Second,
 			Subprotocols:     subprotos,
 		}
-		hdr := http.Header{}
-		hdr.Set("Origin", fmt.Sprintf("%s://127.0.0.1:%d", httpOrig, ls.Port))
-		if ls.CSRFToken != "" {
-			hdr.Set("x-codeium-csrf-token", ls.CSRFToken)
-		}
+		hdr := buildUpstreamWSHeaders(r, httpOrig, ls)
 		u := fmt.Sprintf("%s://127.0.0.1:%d%s", wsScheme, ls.Port, upPath)
 		upConn, _, err := dialer.DialContext(r.Context(), u, hdr)
 		if err == nil {
