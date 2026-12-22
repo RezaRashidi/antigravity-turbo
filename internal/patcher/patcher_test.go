@@ -160,8 +160,8 @@ func TestPatchIDEAndUnpatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PatchIDE failed: %v", err)
 	}
-	if len(applied) != 14 {
-		t.Fatalf("expected 14 IDE patches (models, rtl, selector, codex, gemini_key, experiments, telemetry, response_export, stall_guard, chat_tools, fork, context_cost, share, auto_updater), got %v", applied)
+	if len(applied) != 15 {
+		t.Fatalf("expected 15 IDE patches (models, rtl, selector, codex, gemini_key, experiments, telemetry, response_export, stall_guard, chat_tools, fork, context_cost, share, auto_updater, media_voice), got %v", applied)
 	}
 	mainRaw, _ := os.ReadFile(filepath.Join(outDir, "main.js"))
 	if !strings.Contains(string(mainRaw), "antigravity-rtl-main.js") || !strings.Contains(string(mainRaw), "antigravity-auto-updater-main.js") || !strings.Contains(string(mainRaw), "antigravity-share-main.js") {

@@ -110,6 +110,7 @@ func (d *DaemonServer) buildGinHandler() http.Handler {
 	d.registerShareAndUpdaterRoutes(mux)
 	d.registerTurboRoutes(mux)
 	d.registerTurboModelRoutes(mux)
+	d.registerMediaRoutes(mux)
 	mux.HandleFunc("/v1/chat/completions", d.handleOpenAICompatStream)
 	mux.HandleFunc("/v1/responses", d.handleOpenAICompatStream)
 	mux.HandleFunc("/v1/messages", d.handleAnthropicCompatStream)

@@ -405,7 +405,7 @@
       "label": "Antigravity Turbo UI",
       "description": "Integrates the in-app Turbo Control Center panel, live usage analytics modal, and automatic App/IDE/patch update checker.",
       "dataLabel": "Updater cache & check state",
-      "version": "2.0.22",
+      "version": "2.0.25",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -422,6 +422,36 @@
         "agy_turbo_client.js"
       ],
       "dataPaths": ["cache/updater_state*"],
+      "anchors": {
+        "app": ["utils.js:win.loadURL("],
+        "ide": ["main.js"]
+      }
+    },
+    "media_voice": {
+      "label": "Media & Voice Studio (TTS / Music / Image)",
+      "description": "Standalone add-on exposing Gemini TTS, Lyria Music (v1beta), and Image models directly to Antigravity agents & chats with its own multi-key load balancer (sticky_session / round_robin / least_used), per-section & per-model toggles, and 4-layer quota/tier tracking.",
+      "dataLabel": "Media keys, settings & usage (media_voice.json, media_usage.json)",
+      "role": "addon",
+      "requires": [],
+      "version": "1.0.2",
+      "platforms": ["linux", "windows"],
+      "testedVersions": { "app": "2.42.0", "ide": "2.10.0" },
+      "targets": ["app", "ide"],
+      "appMarker": "ANTIGRAVITY_SUITE_MEDIA_VOICE_PATCH_V1",
+      "ideMarkerFile": "antigravity_ide_media_voice_patch.marker",
+      "ownedFiles": [
+        "media_voice",
+        "media_voice_ui.js",
+        "antigravity-media-voice-main.js",
+        "antigravity_media_voice_patch.marker",
+        "antigravity_ide_media_voice_patch.marker"
+      ],
+      "sharedFiles": [
+        "agy_turbo_client.js",
+        "ui/suite_ui_common.js",
+        "ui/suite_hook_shared.cjs"
+      ],
+      "dataPaths": ["media_voice.json", "media_usage.json", "media_outputs"],
       "anchors": {
         "app": ["utils.js:win.loadURL("],
         "ide": ["main.js"]

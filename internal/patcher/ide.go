@@ -114,10 +114,15 @@ func PatchIDE(ideDir string, only []string, force bool) ([]string, error) {
 		}
 		applied = append(applied, "experiments")
 	}
-	for _, modID := range []string{"telemetry", "response_export", "stall_guard", "chat_tools"} {
+	for _, modID := range []string{"telemetry", "response_export", "stall_guard", "chat_tools", "media_voice"} {
 		if selected[modID] {
 			if err := patchIdeSuiteModule(outDir, modID, reg[modID].Version); err != nil {
 				return fail(modID, err)
+			}
+			if modID == "media_voice" {
+				if err := InstallMediaVoiceIntegration(); err != nil {
+					return fail("media_voice integration", err)
+				}
 			}
 			applied = append(applied, modID)
 		}
@@ -206,9 +211,12 @@ func UnpatchIDEOnly(ideDir string, only []string) error {
 	if selected["experiments"] {
 		unpatchIdeExperiments(outDir)
 	}
-	for _, modID := range []string{"telemetry", "response_export", "stall_guard", "chat_tools"} {
+	for _, modID := range []string{"telemetry", "response_export", "stall_guard", "chat_tools", "media_voice"} {
 		if selected[modID] {
 			unpatchIdeSuiteModule(outDir, modID)
+			if modID == "media_voice" {
+				RemoveMediaVoiceIntegration()
+			}
 		}
 	}
 	if selected["fork"] {

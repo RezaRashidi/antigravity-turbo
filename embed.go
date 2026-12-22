@@ -36,4 +36,5 @@ var PatchRegistryJSON []byte
 //go:embed bin/lib/patch/stall_guard/*
 //go:embed bin/lib/patch/chat_tools/*
 //go:embed bin/lib/patch/context_cost/*
+//go:embed bin/lib/patch/media_voice/*
 var PatchFS embed.FS

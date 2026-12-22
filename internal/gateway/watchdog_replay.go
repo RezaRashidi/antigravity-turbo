@@ -66,6 +66,18 @@ func readSubagentPolicyDoc() subagentPolicyDoc {
 	return out
 }
 
+func isMediaModelID(lowMod string) bool {
+	if lowMod == "" {
+		return false
+	}
+	for _, tok := range []string{"-tts", "-image", "imagen", "lyria", "nano-banana", "live-translate", "transcribe"} {
+		if strings.Contains(lowMod, tok) {
+			return true
+		}
+	}
+	return false
+}
+
 // isUtilityBackgroundRequest classifies background utility turns (titles, summaries, commit msgs, tab autocomplete, flash-lite).
 func isUtilityBackgroundRequest(r *http.Request, req GenerateRequest) bool {
 	if r != nil {
@@ -78,6 +90,9 @@ func isUtilityBackgroundRequest(r *http.Request, req GenerateRequest) bool {
 	lowMod := strings.ToLower(strings.TrimSpace(req.Model))
 	if mapped, ok := googlePlaceholderToSlug[strings.ToUpper(lowMod)]; ok {
 		lowMod = strings.ToLower(mapped)
+	}
+	if isMediaModelID(lowMod) {
+		return false
 	}
 	if strings.Contains(lowMod, "flash-lite") || strings.HasPrefix(lowMod, "tab_") || strings.Contains(lowMod, "autocomplete") {
 		return true

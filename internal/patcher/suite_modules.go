@@ -111,6 +111,23 @@ var suiteHookModules = map[string]suiteHookModuleSpec{
 		appTag:       "CONTEXT_COST",
 		appLabel:     "Context Cost",
 	},
+	"media_voice": {
+		id:            "media_voice",
+		appHookEmbed:  "bin/lib/patch/media_voice/media_voice_app_hook.js",
+		appHookDst:    "media_voice/media_voice_app_hook.js",
+		ideMainEmbed:  "bin/lib/patch/media_voice/media_voice_ide_main.js",
+		ideMainDst:    "antigravity-media-voice-main.js",
+		uiEmbed:       "bin/lib/patch/media_voice/media_voice_ui.js",
+		appUIDst:      "media_voice/media_voice_ui.js",
+		ideUIDst:      "media_voice_ui.js",
+		needsClient:   true,
+		appTag:        "MEDIA_VOICE",
+		appLabel:      "Media & Voice Studio",
+		appMarkerFile: "antigravity_media_voice_patch.marker",
+		appMarkerHdr:  "ANTIGRAVITY_SUITE_MEDIA_VOICE_PATCH_V1",
+		ideMarkerFile: "antigravity_ide_media_voice_patch.marker",
+		ideMarkerHdr:  "ANTIGRAVITY_SUITE_IDE_MEDIA_VOICE_PATCH_V1",
+	},
 }
 
 func ensureSharedSuiteHookAssets(targetKind, rootDir string, needsClient bool) error {

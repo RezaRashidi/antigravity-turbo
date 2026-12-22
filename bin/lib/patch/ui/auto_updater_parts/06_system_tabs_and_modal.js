@@ -960,6 +960,7 @@ function renderModalBody(opts = {}) {
         models: ['Custom Models', 'Configure external OpenAI/Anthropic/Gemini compatible endpoints.'],
         codex: ['OpenAI Codex', 'Manage ChatGPT Codex OAuth & CLI imported sessions.'],
         gemini_key: ['Gemini Key', 'Manage paid Google Gemini API keys for fallback routing.'],
+        media_voice: ['Media & Voice', 'Standalone Gemini TTS, Lyria Music (v1beta), and Image models with multi-key load balancing.'],
         rtl: ['RTL & Reading', 'Configure right-to-left typography and font preferences.'],
         flags: ['Flags & Usage', 'Feature flags, model pricing, and usage telemetry.'],
         backups: ['Backups & Data', 'Manage local patch backups and configuration snapshots.'],
@@ -984,6 +985,7 @@ function renderModalBody(opts = {}) {
     else if (activeTab === 'models') renderCustomModelsTab(lastTurboState, nodes);
     else if (activeTab === 'codex') renderCodexTab(lastTurboState, nodes);
     else if (activeTab === 'gemini_key') renderGeminiKeyTab(lastTurboState, nodes);
+    else if (activeTab === 'media_voice') renderMediaVoiceTab(lastTurboState, nodes);
     else if (activeTab === 'patches') renderPatchesAndUpdatesTab(info, lastTurboState, nodes);
     else if (activeTab === 'rtl') renderRtlTab(lastTurboState, nodes);
     else if (activeTab === 'flags') renderFlagsAndUsageTab(lastTurboState, nodes);
@@ -1039,6 +1041,7 @@ function openUpdaterModal() {
         destroyRtlFontAutocompletes();
         stopCodexOAuthPoll();
         stopSelfUpdatePoll();
+        revokeMediaTestURLs();
         if (errAutoTimer) { clearInterval(errAutoTimer); errAutoTimer = null; errAutoEnabled = false; }
         lastModalPollSig = '';
         if (modalScope) modalScope.dispose();
@@ -1063,6 +1066,7 @@ function openUpdaterModal() {
             ['models', 'Custom Models'],
             ['codex', 'OpenAI Codex'],
             ['gemini_key', 'Gemini Key'],
+            ['media_voice', 'Media & Voice'],
         ]],
         ['System', [
             ['backups', 'Backups & Data'],
@@ -1086,6 +1090,7 @@ function openUpdaterModal() {
                 try { tb.scrollIntoView({ inline: 'center', block: 'nearest' }); } catch (_) {}
                 renderModalBody();
                 if (id === 'errors') void fetchErrors(false);
+                if (id === 'media_voice') void fetchMediaVoiceData(true);
                 if (id === 'backups' && !cliBackups.length) {
                     void postTurbo('cli-action', { action: 'backups-list' }).then((lr) => { if (lr.ok) { cliBackups = lr.backups || []; renderModalBody(); } });
                 }
