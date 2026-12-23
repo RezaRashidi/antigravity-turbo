@@ -25,6 +25,7 @@ func TestMediaVoiceRegistryAndIntegrationLifecycle(t *testing.T) {
 
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
 	t.Setenv("ANTIGRAVITY_TEST", "1")
 	t.Setenv("ANTIGRAVITY_TEST_MEDIA_INTEGRATION", "1")
 
