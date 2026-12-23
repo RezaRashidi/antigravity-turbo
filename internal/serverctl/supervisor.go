@@ -2,23 +2,33 @@ package serverctl
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/proc"
 )
 
-// SuperviseHeadlessApp keeps Antigravity App (and its embedded Language Server) running while ctx is active.
-// If DISPLAY and WAYLAND_DISPLAY are unset on Linux, it wraps launch with xvfb-run when available.
+// SuperviseHeadlessApp keeps the Antigravity Language Server running on default router port 41999.
 func SuperviseHeadlessApp(ctx context.Context, appDir string) {
+	SuperviseHeadlessAppWithPort(ctx, appDir, 41999)
+}
+
+// SuperviseHeadlessAppWithPort prefers running standalone language_server directly (no Electron/Xvfb CPU overhead),
+// falling back to headless Antigravity App when the standalone LS binary is absent.
+func SuperviseHeadlessAppWithPort(ctx context.Context, appDir string, routerPort int) {
 	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
 		return
+	}
+	if routerPort <= 0 {
+		routerPort = 41999
 	}
 	EnsureNeedrestartIgnored()
 	backoff := 3 * time.Second
@@ -28,7 +38,7 @@ func SuperviseHeadlessApp(ctx context.Context, appDir string) {
 			return
 		default:
 		}
-		if _, hasLS := paths.DiscoverLSRuntime(); hasLS && proc.IsAntigravityRunning("app") {
+		if _, hasLS := paths.DiscoverLSRuntime(); hasLS {
 			backoff = 3 * time.Second
 			select {
 			case <-ctx.Done():
@@ -38,7 +48,8 @@ func SuperviseHeadlessApp(ctx context.Context, appDir string) {
 			}
 		}
 		appInfo := paths.DetectApp(appDir)
-		if !appInfo.Installed || strings.TrimSpace(appInfo.Executable) == "" {
+		lsExe := resolveAppLSBinary(appInfo.Dir)
+		if lsExe == "" && (!appInfo.Installed || strings.TrimSpace(appInfo.Executable) == "") {
 			select {
 			case <-ctx.Done():
 				return
@@ -47,15 +58,23 @@ func SuperviseHeadlessApp(ctx context.Context, appDir string) {
 			}
 		}
 		accounts.EnsureHeadlessNativeTokenMirror()
-		bin, args := buildHeadlessAppCommand(appInfo.Executable)
+		var bin string
+		var args []string
+		label := "Antigravity App"
+		if lsExe != "" {
+			bin, args = buildStandaloneLSCommand(lsExe, appInfo.Version, routerPort, randomCSRFToken())
+			label = "standalone language_server"
+		} else {
+			bin, args = buildHeadlessAppCommand(appInfo.Executable)
+		}
 		cmd := exec.Command(bin, args...)
 		prepareSupervisorCmd(cmd)
 		cmd.Stdout = os.Stderr
 		cmd.Stderr = os.Stderr
 		if err := cmd.Start(); err != nil {
-			fmt.Fprintf(os.Stderr, "server-supervisor: failed to launch Antigravity App (%v)\n", err)
+			fmt.Fprintf(os.Stderr, "server-supervisor: failed to launch %s (%v)\n", label, err)
 		} else {
-			fmt.Fprintf(os.Stderr, "server-supervisor: started headless Antigravity App (%s)\n", bin)
+			fmt.Fprintf(os.Stderr, "server-supervisor: started %s (%s)\n", label, bin)
 			waitDone := make(chan error, 1)
 			go func() {
 				waitDone <- cmd.Wait()
@@ -70,7 +89,7 @@ func SuperviseHeadlessApp(ctx context.Context, appDir string) {
 			if ctx.Err() != nil {
 				return
 			}
-			fmt.Fprintf(os.Stderr, "server-supervisor: Antigravity App exited (%v); restarting in %s\n", waitErr, backoff)
+			fmt.Fprintf(os.Stderr, "server-supervisor: %s exited (%v); restarting in %s\n", label, waitErr, backoff)
 		}
 		select {
 		case <-ctx.Done():
@@ -81,6 +100,62 @@ func SuperviseHeadlessApp(ctx context.Context, appDir string) {
 			backoff *= 2
 		}
 	}
+}
+
+func resolveAppLSBinary(appDir string) string {
+	dir := strings.TrimSpace(appDir)
+	if dir == "" {
+		return ""
+	}
+	for _, rel := range []string{
+		"resources/bin/language_server",
+		"resources/bin/language_server.exe",
+		"Contents/Resources/bin/language_server",
+	} {
+		cand := filepath.Join(dir, filepath.FromSlash(rel))
+		if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {
+			return cand
+		}
+	}
+	return ""
+}
+
+func randomCSRFToken() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("agy-%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
+}
+
+func buildStandaloneLSCommand(lsExe, appVersion string, routerPort int, csrfToken string) (string, []string) {
+	if routerPort <= 0 {
+		routerPort = 41999
+	}
+	args := []string{
+		"--standalone",
+		"--override_ide_name", "antigravity",
+		"--subclient_type", "hub",
+	}
+	if v := strings.TrimSpace(appVersion); v != "" {
+		args = append(args, "--override_ide_version", v)
+	}
+	args = append(args,
+		"--override_user_agent_name", "antigravity",
+		"--https_server_port", "0",
+		"--http_server_port", "0",
+	)
+	// language_server only writes daemon/hub_<port>.json (needed by DiscoverLSRuntime) when --csrf_token is set.
+	if tok := strings.TrimSpace(csrfToken); tok != "" {
+		args = append(args, "--csrf_token", tok)
+	}
+	args = append(args,
+		"--app_data_dir", "antigravity",
+		"--api_server_url", "https://generativelanguage.googleapis.com",
+		"--cloud_code_endpoint", fmt.Sprintf("http://127.0.0.1:%d", routerPort),
+		"--enable_sidecars",
+	)
+	return lsExe, args
 }
 
 func buildHeadlessAppCommand(appExe string) (string, []string) {

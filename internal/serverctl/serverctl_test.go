@@ -1,6 +1,7 @@
 package serverctl
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -63,6 +64,41 @@ func TestServerSetupNginxUnitAndStatus(t *testing.T) {
 	for _, want := range []string{"Environment=HOME=", "WorkingDirectory=", "WantedBy=multi-user.target"} {
 		if !strings.Contains(sysUnit, want) {
 			t.Fatalf("system unit missing %q:\n%s", want, sysUnit)
+		}
+	}
+}
+
+func TestResolveAppLSBinaryAndStandaloneCommand(t *testing.T) {
+	tmp := t.TempDir()
+	lsPath := filepath.Join(tmp, "resources", "bin", "language_server")
+	if err := os.MkdirAll(filepath.Dir(lsPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lsPath, []byte("stub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveAppLSBinary(tmp); got != lsPath {
+		t.Fatalf("resolveAppLSBinary = %q, want %q", got, lsPath)
+	}
+	if got := resolveAppLSBinary(t.TempDir()); got != "" {
+		t.Fatalf("expected empty LS path when missing, got %q", got)
+	}
+	bin, args := buildStandaloneLSCommand(lsPath, "2.42.0", 42010, "deadbeefcsrf")
+	if bin != lsPath {
+		t.Fatalf("bin = %q, want %q", bin, lsPath)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"--standalone",
+		"--subclient_type hub",
+		"--override_ide_version 2.42.0",
+		"--csrf_token deadbeefcsrf",
+		"--app_data_dir antigravity",
+		"--cloud_code_endpoint http://127.0.0.1:42010",
+		"--enable_sidecars",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("standalone LS args missing %q: %s", want, joined)
 		}
 	}
 }

@@ -253,7 +253,7 @@ func newServerRunCmd(appDirOv *string) *cobra.Command {
 			defer cancel()
 
 			if withApp {
-				go serverctl.SuperviseHeadlessApp(ctx, *appDirOv)
+				go serverctl.SuperviseHeadlessAppWithPort(ctx, *appDirOv, port)
 			}
 
 			if os.Getenv("ANTIGRAVITY_INPROCESS_DAEMON") != "1" {
