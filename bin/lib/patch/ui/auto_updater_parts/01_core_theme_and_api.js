@@ -521,7 +521,16 @@ function getOrMountButton() {
     ensureStyles();
     let wrap = document.getElementById('suite-turbo-topbar-wrapper');
     let btn = document.getElementById('suite-turbo-topbar-btn');
-    if (btn && btn.isConnected) return btn;
+    if (btn && btn.isConnected) {
+        if (btn.dataset.agyHubBound === '1' && !btn.dataset.agyUpdaterSyncBound) {
+            btn.dataset.agyUpdaterSyncBound = '1';
+            btn.addEventListener('click', () => {
+                markBadgeSeen();
+                updateButtonVisual();
+            });
+        }
+        return btn;
+    }
     const place = findTurboMountPoint();
     if (!place || !place.host) return null;
 
@@ -547,6 +556,10 @@ function getOrMountButton() {
             e.stopPropagation();
             markBadgeSeen();
             updateButtonVisual();
+            if (!place.isIdeStatus && (window.innerWidth || 1024) <= 640 && typeof window.__agyOpenMobileHubSheet === 'function') {
+                window.__agyOpenMobileHubSheet();
+                return;
+            }
             openUpdaterModal();
         });
         wrap.appendChild(btn);

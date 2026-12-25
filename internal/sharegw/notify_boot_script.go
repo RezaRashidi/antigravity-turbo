@@ -86,3 +86,54 @@ func buildNotifClientHelpersJS() string {
     return svg;
   }`
 }
+
+func buildNotifControllerJS() string {
+	return `
+  window.__agyNotifController = {
+    getState: function() {
+      var perm = ('Notification' in window) ? Notification.permission : 'unsupported';
+      var devSilent = curEndpoint && srvSettings.hasDeviceSub ? Boolean(srvSettings.deviceSilent) : readLocalSilent();
+      return { permission: perm, pushOn: perm === 'granted' && !srvSettings.deviceMuted, silent: devSilent, inAppSound: inAppSoundAllowed };
+    },
+    togglePush: function(next) {
+      if (next && ('Notification' in window) && Notification.permission !== 'granted') {
+        return Notification.requestPermission().then(function(p){ if (p === 'granted') return syncPushSubscription(); }).then(renderQuickUI);
+      }
+      if (!curEndpoint) {
+        return syncPushSubscription().then(function(){ if (curEndpoint) return postSettings({ deviceMuted: !next }); renderQuickUI(); });
+      }
+      return postSettings({ deviceMuted: !next });
+    },
+    toggleSilent: function(next) {
+      saveLocalSilent(next);
+      srvSettings.deviceSilent = next;
+      if (curEndpoint) return postSettings({ deviceSilent: next });
+      renderQuickUI();
+      return Promise.resolve();
+    },
+    toggleInAppSound: function(next) {
+      inAppSoundAllowed = Boolean(next);
+      try { localStorage.setItem(SOUND_LS_KEY, inAppSoundAllowed ? '1' : '0'); } catch (_) {}
+      renderQuickUI();
+    },
+    requestAllow: function() {
+      if (!('Notification' in window)) return Promise.resolve();
+      return Notification.requestPermission().then(function(p){ if (p === 'granted') return syncPushSubscription(); }).then(renderQuickUI);
+    },
+    sendTest: function() {
+      var prep = curEndpoint ? Promise.resolve() : syncPushSubscription();
+      return prep.then(function(){
+        if (!curEndpoint) return false;
+        return fetch('/api/server/push/test', {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ endpoint: curEndpoint })
+        }).then(function(r){ return Boolean(r && r.ok); });
+      }).catch(function(){ return false; });
+    },
+    refresh: function() {
+      if (('Notification' in window) && Notification.permission === 'granted' && !curEndpoint) return syncPushSubscription();
+      return loadSettings();
+    }
+  };`
+}

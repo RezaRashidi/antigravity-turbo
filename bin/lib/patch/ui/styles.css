@@ -1268,11 +1268,17 @@ select.agy-proxy-input option {
 @media (max-width: 640px) {
     .agy-acc-pill-btn {
         min-height: 34px;
-        height: auto;
-        padding: 4px 8px;
+        height: 34px;
+        max-width: 100%;
+        padding: 0 8px;
+        border-radius: 9999px;
     }
-    .agy-acc-badge {
-        max-width: 96px;
+    .agy-acc-badge,
+    .agy-acc-pill-btn > span:first-child {
+        max-width: 94px !important;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
     .agy-acc-dropdown,
     .agy-acc-dropdown.agy-mobile-sheet {

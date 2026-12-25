@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -107,6 +108,92 @@ func TestServeSuiteAsset_MobileCSS_QRShareJS_Telemetry_AndPublicPWAIcons(t *test
 		}
 		if body := recIcon.Body.Bytes(); len(body) < 8 || string(body[:4]) != "\x89PNG" {
 			t.Fatalf("expected valid PNG signature for %s", iconPath)
+		}
+	}
+}
+
+func TestMobileHeaderHub_TwoRowComposer_ImmutableCaching_AndSWStaticCache(t *testing.T) {
+	s := NewServer(Config{Enabled: true, Username: "admin", PasswordHash: "$2a$10$dummyhashdummyhashdummyhashdummyhashdummyhashdu", Port: 43001})
+
+	// 1. Mobile CSS includes topbar declutter, 2-row composer footer, and hub bottom sheet
+	recCSS := httptest.NewRecorder()
+	reqCSS := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:43001/_suite/mobile.css?v=test1234", nil)
+	if !s.ServeSuiteAsset(recCSS, reqCSS, ShareEntry{Scope: "full"}, true) {
+		t.Fatal("expected ServeSuiteAsset to serve /_suite/mobile.css?v=test1234")
+	}
+	if cc := recCSS.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Fatalf("expected immutable Cache-Control for versioned mobile.css, got %q", cc)
+	}
+	cssTxt := recCSS.Body.String()
+	for _, want := range []string{
+		"#suite-share-topbar-wrapper",
+		"#agy-notif-topbar-wrapper",
+		"#agy-mobile-composer-strip",
+		".agy-composer-footer",
+		"#antigravity-account-pill",
+		"#suite-speed-telemetry-pill",
+		"#agy-mobile-hub-sheet",
+	} {
+		if !strings.Contains(cssTxt, want) {
+			t.Fatalf("mobile_server.css missing %q", want)
+		}
+	}
+
+	// Unversioned /_suite/* requests keep no-cache for safe revalidation
+	recUnver := httptest.NewRecorder()
+	reqUnver := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:43001/_suite/mobile.css", nil)
+	s.ServeSuiteAsset(recUnver, reqUnver, ShareEntry{Scope: "full"}, true)
+	if cc := recUnver.Header().Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("expected no-cache for unversioned mobile.css, got %q", cc)
+	}
+
+	// Versioned PNG icons get immutable cache
+	recIcon := httptest.NewRecorder()
+	reqIcon := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:43001/_suite/icon-192.png?v=abc123", nil)
+	s.ServeSuiteAsset(recIcon, reqIcon, ShareEntry{Scope: "full"}, true)
+	if cc := recIcon.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Fatalf("expected immutable Cache-Control for versioned icon, got %q", cc)
+	}
+
+	// 2. HTML head injects main.js preload & Server Mode lazy-loads auto_updater.js via Mobile Hub JS
+	san := sanitizeHTMLHeadForBrowser(`<html><head><title>Test</title><script src="/main.js?v=99440909"></script></head><body></body></html>`, nil)
+	if !strings.Contains(san, `rel="preload" as="script" href="/main.js?v=99440909"`) {
+		t.Fatalf("expected main.js preload link in sanitized HTML, got: %s", san)
+	}
+	srvInj := buildGuestHTMLInjection(nil, true, true, "")
+	for _, want := range []string{
+		`rel="preload" as="font" href="/_suite/Vazirmatn-Variable.woff2"`,
+		`__agyOpenMobileHubSheet`,
+		`__agyEnsureTurboLoaded`,
+		`__agyNotifController`,
+		`/_suite/auto_updater.js?v=`,
+	} {
+		if !strings.Contains(srvInj, want) {
+			t.Fatalf("server HTML injection missing %q", want)
+		}
+	}
+	if strings.Contains(srvInj, `<script defer src="/_suite/auto_updater.js`) {
+		t.Fatalf("expected /_suite/auto_updater.js to be lazy-loaded rather than eagerly deferred")
+	}
+
+	// 3. Service Worker includes strict Cache-First static handler and valid JS syntax
+	sw := buildServiceWorkerJS()
+	for _, want := range []string{"isImmutableStaticAsset", "STATIC_CACHE", "caches.open(STATIC_CACHE)", "agy-static-"} {
+		if !strings.Contains(sw, want) {
+			t.Fatalf("sw.js missing %q", want)
+		}
+	}
+	if nodePath, err := exec.LookPath("node"); err == nil {
+		for name, src := range map[string]string{
+			"sw.js":           sw,
+			"mobile_hub.js":   buildMobileHeaderHubJS("/_suite/auto_updater.js?v=test"),
+			"notif_client.js": buildServerNotificationJS(),
+		} {
+			cmd := exec.Command(nodePath, "-e", "new Function(require('fs').readFileSync(0,'utf8'))")
+			cmd.Stdin = strings.NewReader(src)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("node syntax check failed for %s: %v\n%s", name, err, string(out))
+			}
 		}
 	}
 }

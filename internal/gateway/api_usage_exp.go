@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"path/filepath"
@@ -176,7 +178,23 @@ func (d *DaemonServer) handleUsageActive(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	cid := r.URL.Query().Get("cascadeId")
-	writeJSONDaemon(w, http.StatusOK, d.usageStore.ActiveCascade(cid))
+	payload := d.usageStore.ActiveCascade(cid)
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		writeJSONDaemon(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	sum := sha256.Sum256(raw)
+	etag := `"` + hex.EncodeToString(sum[:12]) + `"`
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", etag)
+	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && strings.Contains(inm, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
 }
 
 func (d *DaemonServer) handleUsageDashboard(w http.ResponseWriter, r *http.Request) {

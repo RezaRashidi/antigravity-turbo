@@ -104,7 +104,13 @@ function render() {
         let pill = document.getElementById("antigravity-account-pill");
         if (!pill || pill.parentElement !== target) {
             if (pill) pill.remove(); pill = document.createElement("div"); pill.id = "antigravity-account-pill";
-            (insertAfter?.nextSibling && insertAfter.parentElement === target) ? target.insertBefore(pill, insertAfter.nextSibling) : target.appendChild(pill);
+            if (targetInfo.mobileStrip) {
+                target.insertBefore(pill, target.firstChild || null);
+            } else if (insertAfter?.nextSibling && insertAfter.parentElement === target) {
+                target.insertBefore(pill, insertAfter.nextSibling);
+            } else {
+                target.appendChild(pill);
+            }
         }
         pill.className = "agy-acc-pill-container" + (floating ? " floating" : "");
         const handle = (active.email && active.email !== "Account")

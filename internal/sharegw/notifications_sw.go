@@ -17,143 +17,6 @@ import (
 	suiteassets "github.com/RezaRashidi/antigravity-suite-manager"
 )
 
-const serverServiceWorkerJS = `'use strict';
-
-var unreadCount = 0;
-
-function updateAppBadge(nextCount) {
-  unreadCount = Math.max(0, Number(nextCount) || 0);
-  try {
-    if (self.navigator && typeof self.navigator.setAppBadge === 'function') {
-      return unreadCount > 0
-        ? self.navigator.setAppBadge(unreadCount).catch(function () {})
-        : self.navigator.clearAppBadge().catch(function () {});
-    }
-  } catch (_) {}
-  return Promise.resolve();
-}
-
-self.addEventListener('install', function (event) {
-  event.waitUntil(self.skipWaiting());
-});
-
-self.addEventListener('activate', function (event) {
-  event.waitUntil(self.clients.claim());
-});
-
-self.addEventListener('message', function (event) {
-  if (event && event.data && event.data.type === 'agy-clear-badge') {
-    event.waitUntil(updateAppBadge(0));
-  }
-});
-
-self.addEventListener('push', function (event) {
-  var data = { title: 'Antigravity', body: 'Agent needs attention or completed a task.', url: '/', tag: 'agy-server-update', silent: true, forceShow: false };
-  if (event.data) {
-    try {
-      var parsed = event.data.json();
-      if (parsed && typeof parsed === 'object') {
-        if (typeof parsed.title === 'string' && parsed.title) data.title = parsed.title;
-        if (typeof parsed.body === 'string' && parsed.body) data.body = parsed.body;
-        if (typeof parsed.url === 'string' && parsed.url) data.url = parsed.url;
-        if (typeof parsed.tag === 'string' && parsed.tag) data.tag = parsed.tag;
-        if (typeof parsed.silent === 'boolean') data.silent = parsed.silent;
-        if (typeof parsed.forceShow === 'boolean') data.forceShow = parsed.forceShow;
-      }
-    } catch (_) {
-      try {
-        var txt = event.data.text();
-        if (txt) data.body = txt;
-      } catch (__) {}
-    }
-  }
-  event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
-      var targetHref = self.location.origin + '/';
-      try { targetHref = new URL(data.url, self.location.origin).href; } catch (_) {}
-      var focusedHere = false;
-      for (var i = 0; i < list.length; i++) {
-        var cl = list[i];
-        if (cl && cl.focused && cl.visibilityState === 'visible' && (cl.url === targetHref || data.url === '/')) {
-          focusedHere = true;
-          break;
-        }
-      }
-      if (focusedHere && !data.forceShow) {
-        return updateAppBadge(0);
-      }
-      return Promise.all([
-        self.registration.showNotification(data.title, {
-          body: data.body,
-          tag: data.tag,
-          icon: '/_suite/icon-192.png?v=' + __ICON_VER__,
-          badge: '/_suite/badge-96.png',
-          silent: Boolean(data.silent),
-          renotify: !data.silent,
-          data: { url: data.url }
-        }),
-        updateAppBadge(unreadCount + 1)
-      ]);
-    })
-  );
-});
-
-self.addEventListener('notificationclick', function (event) {
-  event.notification.close();
-  var rawUrl = (event.notification && event.notification.data && event.notification.data.url) || '/';
-  var targetPath = '/';
-  var targetHref = self.location.origin + '/';
-  var cascadeId = '';
-  try {
-    var u = new URL(rawUrl, self.location.origin);
-    if (u.origin === self.location.origin) {
-      targetPath = u.pathname + u.search + u.hash;
-      targetHref = u.href;
-      var m = /^\/c\/([^/?#]+)/.exec(u.pathname);
-      if (m && m[1]) cascadeId = decodeURIComponent(m[1]);
-    }
-  } catch (_) {}
-
-  event.waitUntil(
-    updateAppBadge(0).then(function () {
-      return self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    }).then(function (list) {
-      var sameWin = null;
-      var anyWin = null;
-      for (var i = 0; i < list.length; i++) {
-        var c = list[i];
-        if (!c || typeof c.focus !== 'function') continue;
-        if (!anyWin && c.url.indexOf(self.location.origin) === 0) anyWin = c;
-        try {
-          var cu = new URL(c.url);
-          if (cu.origin === self.location.origin && cu.pathname === new URL(targetHref).pathname) {
-            sameWin = c;
-            break;
-          }
-        } catch (_) {}
-      }
-      var picked = sameWin || anyWin;
-      if (picked) {
-        return picked.focus().then(function (focused) {
-          var client = focused || picked;
-          try {
-            client.postMessage({ type: 'agy-open-conversation', cascadeId: cascadeId, url: targetPath });
-          } catch (_) {}
-          return client;
-        }).catch(function () {
-          try { picked.postMessage({ type: 'agy-open-conversation', cascadeId: cascadeId, url: targetPath }); } catch (_) {}
-          return picked;
-        });
-      }
-      if (self.clients.openWindow) {
-        return self.clients.openWindow(targetHref);
-      }
-      return undefined;
-    })
-  );
-});
-`
-
 func buildManifestJSON() string {
 	v := pwaIconVersion()
 	return fmt.Sprintf(`{
@@ -394,7 +257,11 @@ func writeCachedPNG(w http.ResponseWriter, r *http.Request, data []byte) {
 	sum := sha256.Sum256(data)
 	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
 	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("Cache-Control", "no-cache")
+	if strings.TrimSpace(r.URL.Query().Get("v")) != "" {
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
 	w.Header().Set("ETag", etag)
 	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && strings.Contains(inm, etag) {
 		w.WriteHeader(http.StatusNotModified)
@@ -408,7 +275,9 @@ func writeCachedPNG(w http.ResponseWriter, r *http.Request, data []byte) {
 }
 
 func buildServiceWorkerJS() string {
-	return strings.ReplaceAll(serverServiceWorkerJS, "__ICON_VER__", fmt.Sprintf("%q", pwaIconVersion()))
+	assetVer := suiteAssetBundleVersion() + "-" + pwaIconVersion()
+	out := strings.ReplaceAll(serverServiceWorkerJS, "__ICON_VER__", fmt.Sprintf("%q", pwaIconVersion()))
+	return strings.ReplaceAll(out, "__ASSET_VER__", fmt.Sprintf("%q", assetVer))
 }
 
 func (s *Server) serveServiceWorkerJS(w http.ResponseWriter, r *http.Request) {

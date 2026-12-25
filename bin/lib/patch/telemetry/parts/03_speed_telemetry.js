@@ -124,6 +124,7 @@ function mountSpeedTelemetry(isEnabledFn) {
             }
             @media (max-width: 640px) {
                 #suite-speed-telemetry-pill .suite-telemetry-txt { display: none !important; }
+                #agy-mobile-composer-strip #suite-speed-telemetry-pill[data-has-metrics="1"] .suite-telemetry-txt { display: inline !important; }
             }
         `;
         (document.head || document.documentElement).appendChild(st);
@@ -405,6 +406,7 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
     _suiteFeaturesScope.on(document, 'click', (e) => { if (popOpen && popNode && !popNode.contains(e.target) && !pill.contains(e.target)) closePop(); });
 
     const cidCache = new Map();
+    const cidEtag = new Map();
     let reqSeq = 0;
 
     function applyPillData(d) {
@@ -444,10 +446,24 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
         const cid = detectActiveCascadeId(pill);
         const mySeq = ++reqSeq;
         try {
-            const res = await agyExpFetch(`${getRouterBase()}/api/usage/active?cascadeId=${encodeURIComponent(cid || '')}`);
+            const headers = {};
+            const prevEtag = cidEtag.get(cid || '');
+            if (prevEtag) headers['If-None-Match'] = prevEtag;
+            const res = await agyExpFetch(`${getRouterBase()}/api/usage/active?cascadeId=${encodeURIComponent(cid || '')}`, { headers });
+            if (res.status === 304) {
+                if (mySeq !== reqSeq) return;
+                const cached = cid ? cidCache.get(cid) : lastData;
+                if (cached && !lastData) applyPillData(cached);
+                return;
+            }
             if (!res.ok) return;
+            const newEtag = res.headers?.get?.('etag') || res.headers?.get?.('ETag') || '';
             const d = await res.json();
             if (mySeq !== reqSeq) return;
+            if (newEtag) {
+                if (cidEtag.size >= 16) cidEtag.delete(cidEtag.keys().next().value);
+                cidEtag.set(cid || '', newEtag);
+            }
             if (cid) {
                 if (cidCache.size >= 16) cidCache.delete(cidCache.keys().next().value);
                 cidCache.set(cid, d);
@@ -459,6 +475,10 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
     let observedFooter = null;
     let footerRo = null;
     function syncCompactBar() {
+        if (pill.parentElement && pill.parentElement.id === 'agy-mobile-composer-strip') {
+            pill.dataset.compactBar = '0';
+            return;
+        }
         const box = pill.closest('.agy-composer-footer') || pill.parentElement?.parentElement || pill.parentElement;
         const w = box ? box.clientWidth : window.innerWidth;
         pill.dataset.compactBar = (w > 0 && w < 540) ? '1' : '0';
@@ -469,6 +489,15 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
             document.querySelector('[data-testid="conversation-view"]:not([hidden])') ||
             document.querySelector('[data-testid="conversation-view"]');
         const scope = activeView || document;
+
+        // 0. Mobile slim strip above composer card (<= 640px): keeps native composer single-row
+        if (typeof window !== 'undefined' && (window.innerWidth || 1024) <= 640) {
+            const composerRef = scope.querySelector('.surface-composer') || document.querySelector('.surface-composer');
+            const strip = (composerRef && typeof window.__antigravityEnsureMobileStrip === 'function')
+                ? window.__antigravityEnsureMobileStrip(composerRef)
+                : document.getElementById('agy-mobile-composer-strip');
+            if (strip) return { parent: strip, beforeNode: null };
+        }
 
         // 1. Canonical placement: right-side toolbar group inside .agy-composer-footer (consistent across empty & active chats)
         const footer = scope.querySelector('.agy-composer-footer') || document.querySelector('.agy-composer-footer');
@@ -607,13 +636,24 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
             const cacheBadge = (t.cacheHitPct > 0 || t.cacheStatus === 'hit')
                 ? `${t.cacheHitPct}% cached`
                 : (t.cacheStatus === 'miss' ? 'not cached' : (t.cacheStatus === 'below_min' ? '<1K no cache' : '0% cached'));
-            const parts = [
-                dispModel,
-                speedBadge,
-                `${fmtTok(t.inputTokens + t.cacheReadTokens)} in / ${fmtTok(t.outputTokens)} out${(t.thoughtsTokens || 0) > 0 ? ` (${fmtTok(t.thoughtsTokens)} think)` : ''}`,
-                cacheBadge,
-                t.anomaly ? 'cache drop' : null,
-            ].filter(Boolean);
+            const isNarrow = (typeof window !== 'undefined' && (window.innerWidth || 1024) <= 640);
+            const mobileSpeed = t.tokPerSec > 0
+                ? `${Math.round(t.tokPerSec)} t/s`
+                : (t.e2eTokPerSec > 0 ? `~${Math.round(t.e2eTokPerSec)} t/s` : '');
+            const parts = isNarrow
+                ? [
+                    dispModel.replace(/\s*\((?:Medium|High|Low|XHigh)\)\s*$/i, ''),
+                    mobileSpeed,
+                    `${fmtTok(t.inputTokens + t.cacheReadTokens)}/${fmtTok(t.outputTokens)}`,
+                    t.cacheHitPct > 0 ? `${t.cacheHitPct}%` : null,
+                ].filter(Boolean)
+                : [
+                    dispModel,
+                    speedBadge,
+                    `${fmtTok(t.inputTokens + t.cacheReadTokens)} in / ${fmtTok(t.outputTokens)} out${(t.thoughtsTokens || 0) > 0 ? ` (${fmtTok(t.thoughtsTokens)} think)` : ''}`,
+                    cacheBadge,
+                    t.anomaly ? 'cache drop' : null,
+                ].filter(Boolean);
             badge.textContent = parts.join(' · ');
             const tipParts = [];
             if (t.tokPerSec > 0) tipParts.push(`Stream Decode: ${t.tokPerSec} t/s (${(Number(t.genMs || 0) / 1000).toFixed(1)}s)`);
@@ -696,6 +736,9 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
     };
     onDomActivity();
     registerUiAttachCallback(onDomActivity);
+    if (typeof window !== 'undefined') {
+        _suiteFeaturesScope.on(window, 'resize', () => { attach(); });
+    }
     _suiteFeaturesScope.interval(() => { if (!document.hidden && !pill.isConnected) attach(); }, 30000);
     let liveUsageTid = null;
     const isScopeDisposed = () => Boolean(_suiteFeaturesScope.isDisposed || _suiteFeaturesScope._disposed);

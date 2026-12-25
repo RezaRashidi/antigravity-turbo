@@ -355,14 +355,17 @@ func buildServerNotificationJS() string {
 
   function renderQuickUI() {
     ensureQuickPlaced();
-    if (!bellBtn) return;
-    var active = isPushEffectivelyActive();
-    bellBtn.textContent = '';
-    bellBtn.appendChild(makeBellSvg(active));
-    bellBtn.style.opacity = active ? '0.74' : '0.42';
-    bellBtn.title = active ? 'Notifications & Sound' : 'Notifications Muted';
+    if (bellBtn) {
+      var active = isPushEffectivelyActive();
+      bellBtn.textContent = '';
+      bellBtn.appendChild(makeBellSvg(active));
+      bellBtn.style.opacity = active ? '0.74' : '0.42';
+      bellBtn.title = active ? 'Notifications & Sound' : 'Notifications Muted';
+    }
     if (popEl) renderQuickPop();
+    try { window.dispatchEvent(new CustomEvent('agy:notif-state-changed')); } catch (_) {}
   }
+` + buildNotifControllerJS() + `
 
   function mountQuickUI() {
     if (!document.body || document.getElementById('agy-notif-topbar-wrapper')) return;

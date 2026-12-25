@@ -164,9 +164,22 @@ async function pollRouterEvents() {
         _eventsPollInFlight = false;
     }
 }
-const _eventsPollTimer = setInterval(pollRouterEvents, 2500);
+const _isRemoteGateway = Boolean(typeof window !== 'undefined' && (window.__AGY_SHARE_GATEWAY_CONFIG__?.isRemoteClient || window.__AGY_SHARE_GATEWAY_CONFIG__?.isServerSession));
+const _eventsPollMs = _isRemoteGateway ? 6000 : 2500;
+const _eventsPollTimer = setInterval(pollRouterEvents, _eventsPollMs);
 if (_selectorScope) _selectorScope.add(() => clearInterval(_eventsPollTimer));
+if (_isRemoteGateway && typeof document !== 'undefined') {
+    _bindScopeListener(document, 'visibilitychange', () => {
+        if (!document.hidden) void pollRouterEvents();
+    });
+}
+let _lastCompactMobileState = (typeof window !== 'undefined' && (window.innerWidth || 1024) <= 640);
 const _onSelectorViewportChange = () => {
+    const nowCompact = (typeof window !== 'undefined' && (window.innerWidth || 1024) <= 640);
+    if (nowCompact !== _lastCompactMobileState) {
+        _lastCompactMobileState = nowCompact;
+        checkPillAndCascade();
+    }
     updateDdPos();
     const chipEl = document.getElementById('agy-switch-chip');
     if (chipEl) positionAbovePromptInput(chipEl, 12);

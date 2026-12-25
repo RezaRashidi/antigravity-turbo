@@ -74,6 +74,28 @@
         return 'default';
     };
 
+    function isCompactMobileViewport() {
+        return typeof window !== 'undefined' && (window.innerWidth || 1024) <= 640;
+    }
+
+    function ensureMobileComposerStrip(refEl) {
+        if (!isCompactMobileViewport() || !refEl || typeof refEl.closest !== 'function') return null;
+        const outer = refEl.closest('.surface-composer');
+        if (!outer || !outer.parentElement) return null;
+        let strip = outer.parentElement.querySelector(':scope > #agy-mobile-composer-strip');
+        if (!strip) {
+            strip = document.getElementById('agy-mobile-composer-strip');
+            if (!strip) {
+                strip = document.createElement('div');
+                strip.id = 'agy-mobile-composer-strip';
+                strip.className = 'agy-mobile-composer-strip';
+            }
+            outer.parentElement.insertBefore(strip, outer);
+        }
+        return strip;
+    }
+    window.__antigravityEnsureMobileStrip = ensureMobileComposerStrip;
+
     window.__antigravityFindTarget = function() {
         try {
             const triggers = document.querySelectorAll('[data-testid="model-selector-trigger"]');
@@ -88,6 +110,14 @@
                 }
                 if (!trigger) trigger = triggers[triggers.length - 1];
                 if (trigger) {
+                    const mobileStrip = ensureMobileComposerStrip(trigger);
+                    if (mobileStrip) {
+                        return { target: mobileStrip, insertAfter: null, floating: false, mobileStrip: true };
+                    }
+                    const oldStrip = document.getElementById('agy-mobile-composer-strip');
+                    if (oldStrip && !isCompactMobileViewport()) {
+                        try { oldStrip.remove(); } catch (_) {}
+                    }
                     const parent = trigger.parentElement?.closest('.flex.items-center') || trigger.parentElement;
                     if (parent && parent !== trigger) {
                         let ref = trigger;

@@ -15,6 +15,7 @@ var (
 	reViewportMeta = regexp.MustCompile(`(?i)<meta\b(?:[^>"']|"[^"]*"|'[^']*')*\bname=["']viewport["'](?:[^>"']|"[^"]*"|'[^']*')*/?>`)
 	reHTMLCsrf     = regexp.MustCompile(`"?csrfToken"?\s*:\s*"[^"]+"`)
 	reMetaTitle    = regexp.MustCompile(`(?is)<title>[^<]*</title>`)
+	reMainJSSrc    = regexp.MustCompile(`(?i)\bsrc=["'](/main\.js\?v=[a-zA-Z0-9._-]+)["']`)
 )
 
 func sanitizeHTMLHeadForBrowser(htmlTxt string, entry *ShareEntry) string {
@@ -37,6 +38,10 @@ func sanitizeHTMLHeadForBrowser(htmlTxt string, entry *ShareEntry) string {
 		out = strings.Replace(out, "</head>", iconTag+"\n</head>", 1)
 	}
 	out = reMetaTitle.ReplaceAllString(out, "<title>"+html.EscapeString(title)+"</title>")
+	if m := reMainJSSrc.FindStringSubmatch(out); len(m) == 2 && strings.Contains(out, "</head>") {
+		preload := `<link rel="preload" as="script" href="` + html.EscapeString(m[1]) + `" />`
+		out = strings.Replace(out, "</head>", preload+"\n</head>", 1)
+	}
 	if entry != nil && entry.Scope != "full" {
 		out = reHTMLCsrf.ReplaceAllString(out, `"csrfToken":"guest-proxy-session"`)
 	}
@@ -96,18 +101,25 @@ if (typeof AudioWorkletNode === 'undefined' && typeof window !== 'undefined') {
 
 func buildSuiteAssetTags(entry *ShareEntry, isServerSess bool) string {
 	av := suiteAssetBundleVersion()
+	_, rtlMtime := readRTLConfigJSON()
+	rtlVer := suiteAssetConfigVersion(av, rtlMtime)
+	fontPreload := `<link rel="preload" as="font" href="/_suite/Vazirmatn-Variable.woff2" type="font/woff2" crossorigin />`
 	tags := []string{
 		mobileViewportMetaTag,
+		fontPreload,
 		`<link rel="stylesheet" href="/_suite/mobile.css?v=` + av + `" />`,
-		`<script defer src="/_suite/rtl.js?v=` + av + `"></script>`,
+		`<script defer src="/_suite/rtl.js?v=` + rtlVer + `"></script>`,
 	}
 	if isServerSess || (entry != nil && entry.Scope == "full") {
+		_, expMtime := readExperimentsPayloadJSON()
+		expVer := suiteAssetConfigVersion(av, expMtime)
 		front := []string{
 			mobileViewportMetaTag,
+			fontPreload,
 			`<link rel="stylesheet" href="/_suite/multi_account.css?v=` + av + `" />`,
 			`<link rel="stylesheet" href="/_suite/mobile.css?v=` + av + `" />`,
 			`<script defer src="/_suite/multi_account.js?v=` + av + `"></script>`,
-			`<script defer src="/_suite/experiments.js?v=` + av + `"></script>`,
+			`<script defer src="/_suite/experiments.js?v=` + expVer + `"></script>`,
 		}
 		if isServerSess {
 			iv := pwaIconVersion()
@@ -118,11 +130,10 @@ func buildSuiteAssetTags(entry *ShareEntry, isServerSess bool) string {
 				`<meta name="theme-color" content="#121317" />`,
 				`<link rel="apple-touch-icon" href="/_suite/icon-192.png?v=`+iv+`" />`,
 				`<link rel="manifest" href="/_suite/manifest.webmanifest" crossorigin="use-credentials" />`,
-				`<script defer src="/_suite/auto_updater.js?v=`+av+`"></script>`,
 			)
 		}
 		// Keep mobile/rtl tags once without duplicate viewport/stylesheet tags.
-		tags = append(front, `<script defer src="/_suite/rtl.js?v=`+av+`"></script>`)
+		tags = append(front, `<script defer src="/_suite/rtl.js?v=`+rtlVer+`"></script>`)
 	}
 	return strings.Join(tags, "\n")
 }
@@ -243,7 +254,8 @@ try {
 })();`
 		extraServerJS := ""
 		if isServerSess {
-			extraServerJS = buildBootSplashJS() + buildServerNotificationJS()
+			autoURL := "/_suite/auto_updater.js?v=" + suiteAssetBundleVersion()
+			extraServerJS = buildBootSplashJS() + buildServerNotificationJS() + buildMobileHeaderHubJS(autoURL)
 		}
 		return "<script>(function(){\n'use strict';\nwindow.__AGY_ROUTER_HOST__ = window.location.origin;\nwindow.__AGY_SHARE_GATEWAY_CONFIG__ = " +
 			string(gwCfgJSON) + ";" + bootTokJS + buildBrowserPolyfillJS() + buildTitleGuardJS("Antigravity", false) + buildMobileShellJS() + remoteHelperJS + extraServerJS +

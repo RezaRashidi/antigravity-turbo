@@ -41,7 +41,7 @@ func serveCachedSuiteBytes(w http.ResponseWriter, r *http.Request, cacheName, ca
 		sum := sha256.Sum256(raw)
 		etag := `"` + hex.EncodeToString(sum[:12]) + `"`
 		var gzBuf bytes.Buffer
-		if gw, err := gzip.NewWriterLevel(&gzBuf, gzip.BestSpeed); err == nil {
+		if gw, err := gzip.NewWriterLevel(&gzBuf, gzip.BestCompression); err == nil {
 			_, _ = gw.Write(raw)
 			_ = gw.Close()
 		}
@@ -187,18 +187,34 @@ func readEmbeddedJoinedParts(embedDir string, order []string) string {
 	return sb.String()
 }
 
+func suiteAssetCacheControl(r *http.Request) string {
+	if r != nil && strings.TrimSpace(r.URL.Query().Get("v")) != "" {
+		return "private, max-age=31536000, immutable"
+	}
+	return "no-cache"
+}
+
+func suiteAssetConfigVersion(baseVer, mtimeKey string) string {
+	if mtimeKey == "" || mtimeKey == "none" {
+		return baseVer
+	}
+	sum := sha256.Sum256([]byte(baseVer + ":" + mtimeKey))
+	return hex.EncodeToString(sum[:4])
+}
+
 // ServeSuiteAsset serves /_suite/* browser runtime bundles directly from embedded PatchFS.
 func (s *Server) ServeSuiteAsset(w http.ResponseWriter, r *http.Request, entry ShareEntry, isServer bool) bool {
 	_, _, p, _, _ := parseSharePath(r.URL.Path)
+	cc := suiteAssetCacheControl(r)
 	switch p {
 	case "/_suite/mobile.css":
-		return serveCachedSuiteBytes(w, r, p, "static", "text/css; charset=utf-8", "no-cache", func() ([]byte, bool) {
+		return serveCachedSuiteBytes(w, r, p, "static", "text/css; charset=utf-8", cc, func() ([]byte, bool) {
 			css, err := suiteassets.PatchFS.ReadFile("bin/lib/patch/ui/mobile_server.css")
 			return css, err == nil
 		})
 
 	case "/_suite/Vazirmatn-Variable.woff2":
-		if !serveCachedSuiteBytes(w, r, p, "static", "font/woff2", "public, max-age=86400", func() ([]byte, bool) {
+		if !serveCachedSuiteBytes(w, r, p, "static", "font/woff2", "public, max-age=31536000, immutable", func() ([]byte, bool) {
 			raw, err := suiteassets.PatchFS.ReadFile("bin/lib/patch/rtl/Vazirmatn-Variable.woff2")
 			return raw, err == nil
 		}) {
@@ -213,7 +229,7 @@ func (s *Server) ServeSuiteAsset(w http.ResponseWriter, r *http.Request, entry S
 		}
 		cfgMap, mtimeKey := readRTLConfigJSON()
 		cacheName := p + ":" + isGuest
-		return serveCachedSuiteBytes(w, r, cacheName, mtimeKey, "text/javascript; charset=utf-8", "no-cache", func() ([]byte, bool) {
+		return serveCachedSuiteBytes(w, r, cacheName, mtimeKey, "text/javascript; charset=utf-8", cc, func() ([]byte, bool) {
 			var parts []string
 			for _, f := range []string{"rtl_engine.js", "rtl_styles.js", "rtl_ui_app.js"} {
 				if raw, err := suiteassets.PatchFS.ReadFile("bin/lib/patch/rtl/" + f); err == nil {
@@ -281,13 +297,13 @@ func (s *Server) ServeSuiteAsset(w http.ResponseWriter, r *http.Request, entry S
 		return true
 
 	case "/_suite/multi_account.css":
-		return serveCachedSuiteBytes(w, r, p, "static", "text/css; charset=utf-8", "no-cache", func() ([]byte, bool) {
+		return serveCachedSuiteBytes(w, r, p, "static", "text/css; charset=utf-8", cc, func() ([]byte, bool) {
 			css, _ := suiteassets.PatchFS.ReadFile("bin/lib/patch/ui/styles.css")
 			return css, true
 		})
 
 	case "/_suite/multi_account.js":
-		return serveCachedSuiteBytes(w, r, p, "static", "text/javascript; charset=utf-8", "no-cache", func() ([]byte, bool) {
+		return serveCachedSuiteBytes(w, r, p, "static", "text/javascript; charset=utf-8", cc, func() ([]byte, bool) {
 			var sb strings.Builder
 			sb.WriteString(`(function(){ var B=window.location.origin; window.__AGY_ROUTER_HOST__=B; if(!window.antigravityMultiAccount){ window.antigravityMultiAccount={ getState:function(){ return fetch(B+'/api/multi-account/state').then(function(r){ return r.json(); }); }, bindCascade:function(cid,em,mod){ return fetch(B+'/api/multi-account/bind',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cascadeId:cid,email:em,model:mod||''})}).then(function(r){ return r.json(); }); }, setActiveAccount:function(em){ return fetch(B+'/api/multi-account/set-active',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:em})}).then(function(r){ return r.json(); }); } }; } })();` + "\n;\n")
 			for _, f := range []string{"flyout.js", "mount.js", "vpn_banner.js"} {
@@ -308,7 +324,7 @@ func (s *Server) ServeSuiteAsset(w http.ResponseWriter, r *http.Request, entry S
 			http.Error(w, `{"error":"Forbidden: Turbo panel requires Server Mode"}`, http.StatusForbidden)
 			return true
 		}
-		return serveCachedSuiteBytes(w, r, p, "static", "text/javascript; charset=utf-8", "no-cache", func() ([]byte, bool) {
+		return serveCachedSuiteBytes(w, r, p, "static", "text/javascript; charset=utf-8", cc, func() ([]byte, bool) {
 			rawUI := readEmbeddedJoinedParts("bin/lib/patch/ui/auto_updater_parts", []string{
 				"01_core_theme_and_api.js",
 				"02_control_tab.js",
@@ -326,7 +342,7 @@ func (s *Server) ServeSuiteAsset(w http.ResponseWriter, r *http.Request, entry S
 		if !isServer {
 			cacheName = p + ":full"
 		}
-		return serveCachedSuiteBytes(w, r, cacheName, expKey, "text/javascript; charset=utf-8", "no-cache", func() ([]byte, bool) {
+		return serveCachedSuiteBytes(w, r, cacheName, expKey, "text/javascript; charset=utf-8", cc, func() ([]byte, bool) {
 			flagsJSON, _ := json.Marshal(expPayload["flags"])
 			payloadJSON, _ := json.Marshal(expPayload)
 			var sb strings.Builder
