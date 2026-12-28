@@ -621,6 +621,115 @@ func TestTOSViolationDoesNotFlickerOnMetadata200AndProbesOnManualRefresh(t *test
 	}
 }
 
+func TestVerifyRequiredDoesNotFlickerOnMetadata200AndProbesOnManualRefresh(t *testing.T) {
+	dir := setupTempAccountsDir(t)
+	em := "verifyflicker@example.com"
+	accPath := filepath.Join(dir, sanitizeAccountFilename(em)+".json")
+	futureUntil := time.Now().Add(25 * time.Minute).UTC().Format(time.RFC3339)
+	doc := map[string]any{
+		"email":            em,
+		"provider":         "google_oauth",
+		"license_status":   "verify_required",
+		"license_message":  "Verify your account to continue.",
+		"error_badge":      "VERIFY",
+		"reason_code":      "VALIDATION_REQUIRED",
+		"verify_url":       "https://accounts.google.com/v3/signin/continue?old=1",
+		"unhealthy_source": "runtime_proxy",
+		"unhealthy_at":     time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339),
+		"unhealthy_until":  futureUntil,
+		"token": map[string]any{
+			"access_token":  "live-access-tok",
+			"refresh_token": "live-refresh-tok",
+			"expires_at":    time.Now().Add(time.Hour).UnixMilli(),
+		},
+	}
+	b, _ := json.Marshal(doc)
+	if err := os.WriteFile(accPath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var probeCalls int
+	var gotQuotaProject string
+	probeMode := "verify"
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/v1internal:loadCodeAssist":
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ineligibleTiers":[{"reasonCode":"UNSUPPORTED_LOCATION","tierId":"free-tier"}]}`))}, nil
+			case "/v1internal:fetchAvailableModels":
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"models":{"gemini-3.5-flash-lite":{"displayName":"Gemini 3.5 Flash Lite","quotaInfo":{"remainingFraction":1}}}}`))}, nil
+			case "/v1internal:retrieveUserQuotaSummary":
+				b, _ := io.ReadAll(r.Body)
+				gotQuotaProject = gjson.GetBytes(b, "project").String()
+				if gotQuotaProject == "" {
+					return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(`{"error":{"code":403,"message":"You do not have a valid license (#3501)","details":[{"reason":"SUBSCRIPTION_REQUIRED"}]}}`))}, nil
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"groups":[{"displayName":"Gemini","buckets":[{"window":"weekly","remainingFraction":1}]}]}`))}, nil
+			case "/v1internal:generateContent":
+				probeCalls++
+				switch probeMode {
+				case "verify":
+					return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(`{"error":{"code":403,"message":"Verify your account to continue.","details":[{"reason":"VALIDATION_REQUIRED","metadata":{"validation_url":"https://accounts.google.com/v3/signin/continue?fresh=2"}}]}}`))}, nil
+				case "err503":
+					return &http.Response{StatusCode: 503, Body: io.NopCloser(strings.NewReader(`{"error":{"code":503,"message":"Unavailable"}}`))}, nil
+				default:
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"response":{}}`))}, nil
+				}
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+		}),
+	}
+
+	// 1. Background refresh (force=false) must preserve verify_required & verify_url with 0 probes
+	// and must always send project=aicode-consumers to retrieveUserQuotaSummary to avoid bogus #3501.
+	rec := GetCachedStore().ByID[em]
+	if err := RefreshGoogleQuota(context.Background(), client, rec, false); err != nil {
+		t.Fatalf("background refresh failed: %v", err)
+	}
+	if gotQuotaProject != "aicode-consumers" {
+		t.Fatalf("expected retrieveUserQuotaSummary project=aicode-consumers, got %q", gotQuotaProject)
+	}
+	if probeCalls != 0 {
+		t.Fatalf("expected 0 generation probes on background refresh, got %d", probeCalls)
+	}
+	snap1 := findSnapAccount(GetCachedStore().Snapshot.Accounts, em)
+	if snap1 == nil || snap1.LicenseStatus != "verify_required" || snap1.ErrorBadge != "VERIFY" || snap1.VerifyURL != "https://accounts.google.com/v3/signin/continue?old=1" {
+		t.Fatalf("expected verify_required preserved on background refresh, got %+v", snap1)
+	}
+
+	// 2. Manual refresh (force=true) probes generateContent; while 403 VALIDATION_REQUIRED persists, verify_url refreshes and lock stays.
+	if err := RefreshGoogleQuota(context.Background(), client, rec, true); err != nil {
+		t.Fatalf("manual refresh failed: %v", err)
+	}
+	if probeCalls != 1 {
+		t.Fatalf("expected 1 generation probe on manual refresh, got %d", probeCalls)
+	}
+	snap2 := findSnapAccount(GetCachedStore().Snapshot.Accounts, em)
+	if snap2 == nil || snap2.LicenseStatus != "verify_required" || snap2.VerifyURL != "https://accounts.google.com/v3/signin/continue?fresh=2" {
+		t.Fatalf("expected verify_required kept with refreshed URL, got %+v", snap2)
+	}
+
+	// 3. Transient 503 during manual probe must NOT wipe verify_required.
+	probeMode = "err503"
+	if err := RefreshGoogleQuota(context.Background(), client, rec, true); err != nil {
+		t.Fatalf("manual 503 refresh failed: %v", err)
+	}
+	snap3 := findSnapAccount(GetCachedStore().Snapshot.Accounts, em)
+	if snap3 == nil || snap3.LicenseStatus != "verify_required" {
+		t.Fatalf("expected verify_required preserved on 503 probe, got %+v", snap3)
+	}
+
+	// 4. Once Google clears verification and probe returns 200, verify_required clears cleanly.
+	probeMode = "ok"
+	if err := RefreshGoogleQuota(context.Background(), client, rec, true); err != nil {
+		t.Fatalf("manual recovery refresh failed: %v", err)
+	}
+	snap4 := findSnapAccount(GetCachedStore().Snapshot.Accounts, em)
+	if snap4 == nil || snap4.LicenseStatus != "ok" || snap4.VerifyURL != "" || snap4.ErrorBadge != "" {
+		t.Fatalf("expected verify_required cleared when probe succeeds, got %+v", snap4)
+	}
+}
+
 func TestArgonModelsShareGeminiQuotaFamily(t *testing.T) {
 	raw := []byte(`{
 		"models": {

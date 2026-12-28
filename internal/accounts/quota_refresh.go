@@ -277,11 +277,7 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 			}
 		}
 
-		qBody := []byte("{}")
-		if proj != "" && proj != "aicode-consumers" {
-			qBody = projPayload
-		}
-		qCode, qRaw, qErr := doCC("/v1internal:retrieveUserQuotaSummary", qBody)
+		qCode, qRaw, qErr := doCC("/v1internal:retrieveUserQuotaSummary", projPayload)
 
 		var buckets []QuotaBucket
 		var bankedResets any
@@ -293,30 +289,9 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 		if activeRestriction.Reason == "" {
 			activeRestriction = mRestriction
 		}
-		preserveExistingTOS := false
+		preserveRestriction := ""
 		if activeRestriction.Reason == "" {
-			if curTOS, _, curUntil := readAccountTOSState(rec.Email); curTOS {
-				if !force && !isUnhealthyExpired(curUntil, time.Now()) {
-					preserveExistingTOS = true
-				} else {
-					pCode, pRaw, pErr := doCC("/v1internal:generateContent", buildTOSProbeBody(proj, pickTOSProbeModel(modelIDs)))
-					if pErr != nil {
-						preserveExistingTOS = true
-					} else if pCode == http.StatusForbidden {
-						if pDec := ClassifyGoogleHTTPStatus(pCode, pRaw); pDec.Reason == "tos_violation" {
-							pDec.ErrorBadge = "TOS DISABLED"
-							pDec.AppealURL = nonEmptyOr(pDec.AppealURL, "https://antigravity.google.com/appeal")
-							pDec.ActionURL = pDec.AppealURL
-							pDec.ActionLabel = nonEmptyOr(pDec.ActionLabel, "Submit Appeal")
-							activeRestriction = pDec
-						} else {
-							preserveExistingTOS = true
-						}
-					} else if pCode != http.StatusOK {
-						preserveExistingTOS = true
-					}
-				}
-			}
+			activeRestriction, preserveRestriction = resolvePersistentRestrictionOnRefresh(rec.Email, proj, modelIDs, force, doCC)
 		}
 		if qErr == nil && qCode == http.StatusOK {
 			qOK = true
@@ -329,8 +304,8 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 				status = activeRestriction.Reason
 				dec = activeRestriction
 				MarkAccountUnhealthyDisk(rec.Email, dec, "quota")
-			} else if preserveExistingTOS {
-				status = "tos_violation"
+			} else if preserveRestriction != "" {
+				status = preserveRestriction
 			} else {
 				clearAccountUnhealthySources(rec.Email)
 				status = "ok"
@@ -354,22 +329,22 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 			if qDec.Reason == "google_blocked" {
 				geoBlocked = true
 			}
-			if qDec.Reason == "tos_violation" || qDec.Reason == "auth_failed" {
+			if qDec.Reason == "tos_violation" || qDec.Reason == "verify_required" || qDec.Reason == "auth_failed" {
 				dec = qDec
 				status = dec.Reason
 				MarkAccountUnhealthyDisk(rec.Email, dec, "quota")
 			} else if requiresVerify && !lcaInfo.HasTier {
 				status = "verify_required"
 				MarkAccountUnhealthyDisk(rec.Email, activeRestriction, "quota")
-			} else if len(modelIDs) > 0 && len(modelBuckets) > 0 && activeRestriction.Reason == "" && !preserveExistingTOS {
+			} else if len(modelIDs) > 0 && len(modelBuckets) > 0 && activeRestriction.Reason == "" && preserveRestriction == "" {
 				buckets = modelBuckets
 				clearAccountUnhealthySources(rec.Email)
 				status = "ok"
-			} else if geoBlocked && qDec.Reason == "google_blocked" && activeRestriction.Reason == "" && !preserveExistingTOS {
+			} else if geoBlocked && qDec.Reason == "google_blocked" && activeRestriction.Reason == "" && preserveRestriction == "" {
 				clearAccountUnhealthySources(rec.Email)
 				status = "ok"
-			} else if preserveExistingTOS {
-				status = "tos_violation"
+			} else if preserveRestriction != "" {
+				status = preserveRestriction
 			} else {
 				dec = qDec
 				status = dec.Reason

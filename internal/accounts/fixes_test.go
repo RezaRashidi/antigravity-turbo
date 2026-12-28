@@ -166,6 +166,11 @@ func TestGoogleQuotaGroupsRuntimeProxyClearAndUnhealthyUntilExpiry(t *testing.T)
 					StatusCode: 200,
 					Body:       io.NopCloser(strings.NewReader(`{"quotaGroups":[{"displayName":"Gemini","buckets":[{"displayName":"5-Hour Limit","remainingFraction":0.6,"resetTime":"2026-12-20T00:00:00Z"}]}]}`)),
 				}, nil
+			case "/v1internal:generateContent":
+				return &http.Response{
+					StatusCode: 200,
+					Body:       io.NopCloser(strings.NewReader(`{"response":{}}`)),
+				}, nil
 			default:
 				return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
 			}
