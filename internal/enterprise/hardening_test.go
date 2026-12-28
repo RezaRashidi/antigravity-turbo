@@ -224,7 +224,9 @@ func TestSingleAccountCooldownEnforcedOn429(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := NewIsolatedUpstreamPool(store, NewHubLogger(t.TempDir(), "error"))
+	hubLog := NewHubLogger(t.TempDir(), "error")
+	defer hubLog.Close()
+	pool := NewIsolatedUpstreamPool(store, hubLog)
 	defer pool.Close()
 
 	// Put the single account into Gemini cooldown -> ForwardCloudCode MUST return local 429 QuotaDeniedError without dialing Google.

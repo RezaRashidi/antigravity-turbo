@@ -361,8 +361,11 @@ func (qe *QuotaEngine) windowUsageLocked(st *userQuotaState, now time.Time, fami
 			reserveActive = true
 		}
 	}
-	if latestReset.After(winStart) {
-		winStart = latestReset
+	if !latestReset.IsZero() {
+		// Exclude events at or before latestReset (protects against equal timestamps on Windows 15.6ms clock).
+		if resetCutoff := latestReset.Add(time.Nanosecond); resetCutoff.After(winStart) {
+			winStart = resetCutoff
+		}
 	}
 
 	var oldestInWin time.Time
