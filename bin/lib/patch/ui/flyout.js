@@ -111,7 +111,7 @@
         const rawEmail = String(acc.display_email || acc.email || 'Account');
         const actionEmail = String(acc.email || rawEmail);
         if (provider === 'enterprise_hub') {
-            const pLabel = acc.enterprise_org ? `Enterprise • ${acc.enterprise_org}` : 'Antigravity Enterprise Hub';
+            const pLabel = 'Enterprise';
             const badgeText = acc.reserve_active ? 'RESERVE' : (acc.boost_active ? 'BOOST' : 'ENTERPRISE');
             const modelCount = Number((acc.available_models && acc.available_models.length) || acc.model_count || 0) || 0;
             const rawErr = String(acc.license_message || acc.refresh_error || '');
@@ -363,7 +363,7 @@
             : domEl('div', {
                 style: isNonGoogleDom ? 'font-size:11px;opacity:0.72;margin-top:2px;' : 'font-size:11px;opacity:0.6;margin-top:2px;',
                 text: isEntDom
-                    ? (acc.enterprise_org ? `Enterprise · ${acc.enterprise_org}` : 'Enterprise Account')
+                    ? 'Enterprise Hub Account'
                     : (isCustomEpDom ? 'Isolated URL Account • Models load when active' : (isNonGoogleDom ? 'Direct Provider Account' : 'Secondary Account')),
             });
 
