@@ -44,6 +44,12 @@ func scanBinaryChangelist(binPath string) string {
 		return ""
 	}
 	defer f.Close()
+	// Avoid scanning 200+ MB host language_server binaries during unit tests when ANTIGRAVITY_LS_BINARY is inherited.
+	if isTestProcess() {
+		if fi, sErr := f.Stat(); sErr == nil && fi.Size() > 16*1024*1024 {
+			return ""
+		}
+	}
 
 	buf := make([]byte, clScanChunkSize+clScanOverlap)
 	carry := 0
@@ -93,10 +99,12 @@ func detectLSChangelist() string {
 
 func buildAuthenticUserAgent() string {
 	ver := ""
-	if app := paths.DetectApp(""); app.Installed && app.Version != "" {
-		ver = app.Version
-	} else if ide := paths.DetectIDE(""); ide.Installed && ide.Version != "" {
-		ver = ide.Version
+	if !isTestProcess() {
+		if app := paths.DetectApp(""); app.Installed && app.Version != "" {
+			ver = app.Version
+		} else if ide := paths.DetectIDE(""); ide.Installed && ide.Version != "" {
+			ver = ide.Version
+		}
 	}
 	if ver == "" {
 		ver = "2.40.0"

@@ -1,0 +1,1082 @@
+(function () {
+  'use strict';
+
+  const NS = window.__agyEntAdmin;
+  const {
+    app,
+    state,
+    el,
+    api,
+    copyText,
+    statCard,
+    fmtTok,
+    fmtM,
+    fmtDateTime,
+    setMsg,
+    stopLogTimer,
+    buildUsageQueryParams,
+    buildAuditQueryParams,
+    fetchUsageSummary,
+    fetchUsageTurns,
+    fetchAuditLog,
+    fetchLogsOnly,
+    loadTabData,
+    render,
+  } = NS;
+
+  function renderTimelineChart(points) {
+    if (!points || points.length === 0) {
+      return el('div', { className: 'ent-muted', text: 'No timeline activity recorded for this range.' });
+    }
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const W = 680;
+    const H = 165;
+    const padL = 12;
+    const padR = 12;
+    const padT = 14;
+    const padB = 28;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    let maxVal = 1;
+    for (const p of points) {
+      const v = Number(p.effective_tokens || p.input_tokens || p.requests || 0);
+      if (v > maxVal) maxVal = v;
+    }
+
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    svg.setAttribute('class', 'ent-chart-svg');
+
+    for (let i = 0; i <= 3; i++) {
+      const y = padT + (plotH * i) / 3;
+      const line = document.createElementNS(svgNS, 'line');
+      line.setAttribute('x1', String(padL));
+      line.setAttribute('x2', String(W - padR));
+      line.setAttribute('y1', y.toFixed(1));
+      line.setAttribute('y2', y.toFixed(1));
+      line.setAttribute('class', 'ent-chart-gridline');
+      svg.appendChild(line);
+    }
+
+    const slotW = plotW / Math.max(1, points.length);
+    const barW = Math.max(4, Math.min(28, slotW * 0.66));
+    const labelStep = Math.max(1, Math.ceil(points.length / 8));
+
+    points.forEach((p, idx) => {
+      const totalV = Number(p.effective_tokens || p.input_tokens || p.requests || 0);
+      const cacheV = Math.min(totalV, Number(p.cache_read_tokens || 0));
+      const hTotal = Math.max(totalV > 0 ? 2 : 0, (totalV / maxVal) * plotH);
+      const hCache = totalV > 0 ? Math.min(hTotal, (cacheV / Math.max(1, Number(p.input_tokens || totalV))) * hTotal) : 0;
+      const x = padL + idx * slotW + (slotW - barW) / 2;
+      const yTotal = padT + plotH - hTotal;
+
+      const rect = document.createElementNS(svgNS, 'rect');
+      rect.setAttribute('x', x.toFixed(1));
+      rect.setAttribute('y', yTotal.toFixed(1));
+      rect.setAttribute('width', barW.toFixed(1));
+      rect.setAttribute('height', hTotal.toFixed(1));
+      rect.setAttribute('rx', '3');
+      rect.setAttribute('class', 'ent-chart-bar');
+      svg.appendChild(rect);
+
+      if (hCache > 1) {
+        const cRect = document.createElementNS(svgNS, 'rect');
+        cRect.setAttribute('x', x.toFixed(1));
+        cRect.setAttribute('y', (padT + plotH - hCache).toFixed(1));
+        cRect.setAttribute('width', barW.toFixed(1));
+        cRect.setAttribute('height', hCache.toFixed(1));
+        cRect.setAttribute('rx', '2');
+        cRect.setAttribute('class', 'ent-chart-bar-cache');
+        svg.appendChild(cRect);
+      }
+
+      if (idx % labelStep === 0 || idx === points.length - 1) {
+        const lbl = document.createElementNS(svgNS, 'text');
+        lbl.setAttribute('x', (x + barW / 2).toFixed(1));
+        lbl.setAttribute('y', String(H - 8));
+        lbl.setAttribute('text-anchor', 'middle');
+        lbl.setAttribute('class', 'ent-chart-label');
+        const rawLbl = String(p.bucket || p.label || p.time || '');
+        lbl.textContent = rawLbl.length > 10 ? rawLbl.slice(5, 16) : rawLbl;
+        svg.appendChild(lbl);
+      }
+    });
+
+    return el('div', { className: 'ent-col' }, [
+      el('div', { className: 'ent-chart-wrap' }, [svg]),
+      el('div', { className: 'ent-chart-legend' }, [
+        el('span', { className: 'ent-legend-item' }, [el('span', { className: 'ent-legend-dot total' }), 'Effective Tokens']),
+        el('span', { className: 'ent-legend-item' }, [el('span', { className: 'ent-legend-dot cache' }), 'Cached Share']),
+      ]),
+    ]);
+  }
+
+  function renderUsageFilterBar(onApply) {
+    const f = state.usageFilters;
+    const rangeSel = el('select', {
+      className: 'ent-select',
+      onChange: (e) => { f.range = e.target.value; render(); },
+    }, [
+      ['1h', 'Last 1h'],
+      ['5h', 'Last 5h'],
+      ['24h', 'Last 24h'],
+      ['7d', 'Last 7d'],
+      ['30d', 'Last 30d'],
+      ['custom', 'Custom Range'],
+    ].map(([v, t]) => {
+      const o = el('option', { value: v, text: t });
+      if (f.range === v) o.selected = true;
+      return o;
+    }));
+
+    const userSel = el('select', {
+      className: 'ent-select',
+      onChange: (e) => { f.user_id = e.target.value; },
+    }, [
+      el('option', { value: '', text: 'All Users' }),
+      ...(state.users || []).map((row) => {
+        const u = row.user;
+        const o = el('option', { value: u.id, text: u.username });
+        if (f.user_id === u.id) o.selected = true;
+        return o;
+      }),
+    ]);
+
+    const famSel = el('select', {
+      className: 'ent-select',
+      onChange: (e) => { f.family = e.target.value; },
+    }, [['all', 'All Families'], ['gemini', 'Gemini'], ['claude', 'Claude']].map(([v, t]) => {
+      const o = el('option', { value: v, text: t });
+      if (f.family === v) o.selected = true;
+      return o;
+    }));
+
+    const modelIn = el('input', {
+      className: 'ent-input', value: f.model, placeholder: 'Model ID (all)',
+      onInput: (e) => { f.model = e.target.value; },
+    });
+
+    const upSel = el('select', {
+      className: 'ent-select',
+      onChange: (e) => { f.upstream_account = e.target.value; },
+    }, [
+      el('option', { value: '', text: 'All Upstreams' }),
+      ...(state.upstreamAccounts || []).map((a) => {
+        const o = el('option', { value: a.email, text: a.email });
+        if (f.upstream_account === a.email) o.selected = true;
+        return o;
+      }),
+    ]);
+
+    const cacheSel = el('select', {
+      className: 'ent-select',
+      onChange: (e) => { f.cache_status = e.target.value; },
+    }, [
+      ['all', 'All Cache'],
+      ['HIT', 'HIT'],
+      ['MISS', 'MISS'],
+      ['BELOW_MIN', 'BELOW_MIN'],
+    ].map(([v, t]) => {
+      const o = el('option', { value: v, text: t });
+      if (f.cache_status === v) o.selected = true;
+      return o;
+    }));
+
+    const statusSel = el('select', {
+      className: 'ent-select',
+      onChange: (e) => { f.status = e.target.value; },
+    }, [
+      ['all', 'All Status'],
+      ['2xx', '2xx OK'],
+      ['429', '429 Rate/Quota'],
+      ['4xx', '4xx Client Err'],
+      ['5xx', '5xx Server Err'],
+      ['aborted', 'Aborted'],
+    ].map(([v, t]) => {
+      const o = el('option', { value: v, text: t });
+      if (f.status === v) o.selected = true;
+      return o;
+    }));
+
+    const fromIn = el('input', {
+      className: 'ent-input', type: 'date', value: f.from,
+      onInput: (e) => { f.from = e.target.value; },
+    });
+    const toIn = el('input', {
+      className: 'ent-input', type: 'date', value: f.to,
+      onInput: (e) => { f.to = e.target.value; },
+    });
+
+    const exportQS = buildUsageQueryParams(false);
+    const csvHref = '/enterprise/api/admin/usage/export?format=csv&' + exportQS.toString();
+    const jsonHref = '/enterprise/api/admin/usage/export?format=json&' + exportQS.toString();
+
+    return el('div', { className: 'ent-filter-bar' }, [
+      el('div', { className: 'ent-filter-item' }, [el('span', { className: 'ent-label', text: 'Range' }), rangeSel]),
+      f.range === 'custom' ? el('div', { className: 'ent-filter-item' }, [el('span', { className: 'ent-label', text: 'From' }), fromIn]) : null,
+      f.range === 'custom' ? el('div', { className: 'ent-filter-item' }, [el('span', { className: 'ent-label', text: 'To' }), toIn]) : null,
+      el('div', { className: 'ent-filter-item' }, [el('span', { className: 'ent-label', text: 'User' }), userSel]),
+      el('div', { className: 'ent-filter-item' }, [el('span', { className: 'ent-label', text: 'Family' }), famSel]),
+      el('div', { className: 'ent-filter-item' }, [el('span', { className: 'ent-label', text: 'Model' }), modelIn]),
+      el('div', { className: 'ent-filter-item' }, [el('span', { className: 'ent-label', text: 'Upstream' }), upSel]),
+      el('div', { className: 'ent-filter-item' }, [el('span', { className: 'ent-label', text: 'Cache' }), cacheSel]),
+      el('div', { className: 'ent-filter-item' }, [el('span', { className: 'ent-label', text: 'Status' }), statusSel]),
+      el('div', { className: 'ent-filter-actions' }, [
+        el('button', {
+          className: 'ent-btn sm', text: 'Apply',
+          onClick: async () => { f.page = 1; await onApply(); render(); },
+        }),
+        el('a', { className: 'ent-btn sm secondary', href: csvHref, text: 'Export CSV' }),
+        el('a', { className: 'ent-btn sm secondary', href: jsonHref, text: 'Export JSON' }),
+      ]),
+    ]);
+  }
+
+  function renderUsageAnalyticsSubTab() {
+    const s = state.usageSummary || {};
+    const t = s.totals || s;
+    const inTok = Number(t.input_tokens || 0);
+    const cacheRead = Number(t.cache_read_tokens || 0);
+    const cachePct = t.cache_hit_pct !== undefined ? Number(t.cache_hit_pct) : (inTok > 0 ? (cacheRead * 100) / inTok : 0);
+    const outTok = Number(t.output_tokens || 0);
+    const thTok = Number(t.thoughts_tokens || 0);
+    const effTok = Number(t.effective_tokens || 0);
+    const savingsUSD = Number(t.cache_savings_usd || 0);
+    const avgTTFT = Number(t.avg_ttft_ms || 0);
+    const avgTPS = Number(t.avg_tok_per_sec || 0);
+    const reqs = Number(t.requests || 0);
+
+    const kpis = el('div', { className: 'ent-grid' }, [
+      statCard('Total Input', fmtTok(inTok), `${reqs} requests`),
+      statCard('Cache Read', fmtTok(cacheRead), `${cachePct.toFixed(1)}% hit rate`),
+      statCard('Output + Thoughts', fmtTok(outTok + thTok), `Out ${fmtTok(outTok)} · Th ${fmtTok(thTok)}`),
+      statCard('Effective Tokens', fmtM(effTok), 'cache90 weighted'),
+      statCard('Cache Savings', '$' + savingsUSD.toFixed(2), `Display $${Number(t.cost_usd_display || 0).toFixed(2)}`),
+      statCard('Avg TTFT & Speed', `${Math.round(avgTTFT)} ms`, `${avgTPS.toFixed(1)} tok/s`),
+    ]);
+
+    const ultraRows = (s.ultra_burn || []).map((u) => el('tr', {}, [
+      el('td', { text: u.account_email || u.account || u.email || u.upstream_account || '-' }),
+      el('td', {}, [el('span', { className: 'ent-badge ' + (u.family === 'claude' ? 'warn' : 'accent'), text: (u.family || '-').toUpperCase() })]),
+      el('td', { text: u.window || '-' }),
+      el('td', { text: Number(u.delta_pct ?? u.quota_drop_pct ?? u.drop_pct ?? 0).toFixed(1) + '%' }),
+      el('td', { text: fmtTok(u.tokens_per_1pct || u.tokens_per_pct || 0) }),
+      el('td', { text: fmtM(u.est_100pct_tokens || u.est_100pct_capacity || u.est_capacity_tokens || 0) }),
+      el('td', { text: Number(u.avg_cache_hit_pct || u.cache_hit_pct || 0).toFixed(1) + '%' }),
+    ]));
+
+    const byUserRows = (s.by_user || []).map((r) => el('tr', {}, [
+      el('td', {}, [el('strong', { text: r.key || r.username || '-' })]),
+      el('td', { text: String(r.requests || 0) }),
+      el('td', { text: fmtTok(r.input_tokens || 0) }),
+      el('td', { text: Number(r.cache_hit_pct || 0).toFixed(1) + '%' }),
+      el('td', { text: fmtTok(Number(r.output_tokens || 0) + Number(r.thoughts_tokens || 0)) }),
+      el('td', { text: fmtM(r.effective_tokens || 0) }),
+      el('td', { text: '$' + Number(r.cache_savings_usd || 0).toFixed(2) }),
+    ]));
+
+    const byModelRows = (s.by_model || []).map((r) => el('tr', {}, [
+      el('td', { className: 'ent-mono', text: r.key || r.model_id || '-' }),
+      el('td', { text: String(r.requests || 0) }),
+      el('td', { text: fmtTok(r.input_tokens || 0) }),
+      el('td', { text: Number(r.cache_hit_pct || 0).toFixed(1) + '%' }),
+      el('td', { text: fmtM(r.effective_tokens || 0) }),
+      el('td', { text: '$' + Number(r.cache_savings_usd || 0).toFixed(2) }),
+    ]));
+
+    const byUpRows = (s.by_upstream || []).map((r) => el('tr', {}, [
+      el('td', { text: r.key || r.upstream_account || r.email || '-' }),
+      el('td', { text: String(r.requests || 0) }),
+      el('td', { text: fmtTok(r.input_tokens || 0) }),
+      el('td', { text: Number(r.cache_hit_pct || 0).toFixed(1) + '%' }),
+      el('td', { text: fmtM(r.effective_tokens || 0) }),
+      el('td', { text: '$' + Number(r.cache_savings_usd || 0).toFixed(2) }),
+    ]));
+
+    return el('div', { className: 'ent-col' }, [
+      renderUsageFilterBar(fetchUsageSummary),
+      el('div', { className: 'ent-card' }, [el('h3', { text: 'Usage KPIs' }), kpis]),
+      el('div', { className: 'ent-card' }, [
+        el('h3', { text: 'Token Activity Timeline' }),
+        renderTimelineChart(s.timeline || []),
+      ]),
+      el('div', { className: 'ent-card' }, [
+        el('h3', { text: 'Ultra Quota Burn Correlation' }),
+        ultraRows.length === 0
+          ? el('div', { className: 'ent-muted', text: 'No Ultra quota burn correlation samples yet for this filter.' })
+          : el('div', { className: 'ent-table-wrap' }, [
+              el('table', { className: 'ent-table' }, [
+                el('thead', {}, [el('tr', {}, [
+                  el('th', { text: 'Account' }), el('th', { text: 'Family' }), el('th', { text: 'Window' }),
+                  el('th', { text: 'Quota Drop %' }), el('th', { text: 'Tokens / 1%' }),
+                  el('th', { text: 'Est 100% Capacity' }), el('th', { text: 'Avg Cache Hit %' }),
+                ])]),
+                el('tbody', {}, ultraRows),
+              ]),
+            ]),
+      ]),
+      el('div', { className: 'ent-card' }, [
+        el('h3', { text: 'Breakdown by User' }),
+        el('div', { className: 'ent-table-wrap' }, [
+          el('table', { className: 'ent-table' }, [
+            el('thead', {}, [el('tr', {}, [
+              el('th', { text: 'User' }), el('th', { text: 'Reqs' }), el('th', { text: 'Input' }),
+              el('th', { text: 'Cache Hit %' }), el('th', { text: 'Out + Th' }),
+              el('th', { text: 'Effective' }), el('th', { text: 'Cache Savings' }),
+            ])]),
+            el('tbody', {}, byUserRows.length ? byUserRows : [el('tr', {}, [el('td', { colspan: 7, className: 'ent-muted', text: 'No user usage in this period.' })])]),
+          ]),
+        ]),
+      ]),
+      el('div', { className: 'ent-grid2' }, [
+        el('div', { className: 'ent-card' }, [
+          el('h3', { text: 'Breakdown by Model' }),
+          el('div', { className: 'ent-table-wrap' }, [
+            el('table', { className: 'ent-table' }, [
+              el('thead', {}, [el('tr', {}, [
+                el('th', { text: 'Model' }), el('th', { text: 'Reqs' }),
+                el('th', { text: 'Input' }), el('th', { text: 'Cache %' }),
+                el('th', { text: 'Effective' }), el('th', { text: 'Cache Savings' }),
+              ])]),
+              el('tbody', {}, byModelRows.length ? byModelRows : [el('tr', {}, [el('td', { colspan: 6, className: 'ent-muted', text: 'No model usage in this period.' })])]),
+            ]),
+          ]),
+        ]),
+        el('div', { className: 'ent-card' }, [
+          el('h3', { text: 'Breakdown by Upstream Account' }),
+          el('div', { className: 'ent-table-wrap' }, [
+            el('table', { className: 'ent-table' }, [
+              el('thead', {}, [el('tr', {}, [
+                el('th', { text: 'Account' }), el('th', { text: 'Reqs' }), el('th', { text: 'Input' }),
+                el('th', { text: 'Cache %' }), el('th', { text: 'Effective' }), el('th', { text: 'Cache Savings' }),
+              ])]),
+              el('tbody', {}, byUpRows.length ? byUpRows : [el('tr', {}, [el('td', { colspan: 6, className: 'ent-muted', text: 'No upstream usage in this period.' })])]),
+            ]),
+          ]),
+        ]),
+      ]),
+    ]);
+  }
+
+  function renderUsageTurnsSubTab() {
+    const f = state.usageFilters;
+    const ut = state.usageTurns || { rows: [], total: 0, page: 1, limit: 50 };
+    const totalPages = Math.max(1, Math.ceil((ut.total || 0) / (ut.limit || 50)));
+
+    const rows = (ut.rows || []).map((r) => {
+      const cStatus = String(r.cache_status || 'MISS').toUpperCase();
+      const cBadge = cStatus === 'HIT' ? 'ok' : (cStatus === 'MISS' ? 'warn' : '');
+      const stCode = Number(r.status_code || 0);
+      const stBadge = r.aborted ? 'warn' : (stCode >= 200 && stCode < 300 ? 'ok' : 'err');
+      const rem5 = r.upstream_5h_rem_pct !== undefined && r.upstream_5h_rem_pct !== null ? `${Math.round(Number(r.upstream_5h_rem_pct))}%` : '-';
+      const uncached = r.uncached_input_tokens !== undefined ? r.uncached_input_tokens : Math.max(0, Number(r.input_tokens || 0) - Number(r.cache_read_tokens || 0));
+      return el('tr', {}, [
+        el('td', { className: 'ent-muted', text: fmtDateTime(r.created_at) }),
+        el('td', { text: r.username || r.user_id || '-' }),
+        el('td', { className: 'ent-mono', text: r.model_id || '-' }),
+        el('td', { text: `${fmtTok(r.input_tokens)} / ${fmtTok(r.cache_read_tokens)} / ${fmtTok(uncached)}` }),
+        el('td', { text: `${fmtTok(r.output_tokens)} + ${fmtTok(r.thoughts_tokens)}` }),
+        el('td', {}, [
+          el('div', { className: 'ent-row' }, [
+            el('span', { text: Number(r.cache_hit_pct || 0).toFixed(0) + '%' }),
+            el('span', { className: 'ent-badge ' + cBadge, text: cStatus }),
+          ]),
+        ]),
+        el('td', { text: fmtTok(r.effective_tokens) }),
+        el('td', { className: 'ent-muted', text: `${Math.round(Number(r.ttft_ms || 0))}ms · ${Number(r.tok_per_sec || 0).toFixed(1)}t/s` }),
+        el('td', { className: 'ent-muted', text: `${r.upstream_account || '-'} (${rem5})` }),
+        el('td', {}, [el('span', { className: 'ent-badge ' + stBadge, text: r.aborted ? 'ABORTED' : String(stCode || '-') })]),
+      ]);
+    });
+
+    return el('div', { className: 'ent-col' }, [
+      renderUsageFilterBar(fetchUsageTurns),
+      el('div', { className: 'ent-card' }, [
+        el('h3', { text: `Request Ledger (${ut.total || rows.length} turns)` }),
+        el('div', { className: 'ent-table-wrap' }, [
+          el('table', { className: 'ent-table' }, [
+            el('thead', {}, [el('tr', {}, [
+              el('th', { text: 'Time' }), el('th', { text: 'User' }), el('th', { text: 'Model' }),
+              el('th', { text: 'In / Cache / Uncached' }), el('th', { text: 'Out + Th' }),
+              el('th', { text: 'Cache Status' }), el('th', { text: 'Effective' }),
+              el('th', { text: 'TTFT / tok/s' }), el('th', { text: 'Upstream + Rem%' }),
+              el('th', { text: 'Status' }),
+            ])]),
+            el('tbody', {}, rows.length ? rows : [el('tr', {}, [el('td', { colspan: 10, className: 'ent-muted', text: 'No request turns found for this filter.' })])]),
+          ]),
+        ]),
+        el('div', { className: 'ent-pager' }, [
+          el('span', { className: 'ent-muted', text: `Page ${f.page} of ${totalPages} (${ut.total || 0} total)` }),
+          el('div', { className: 'ent-row' }, [
+            el('button', {
+              className: 'ent-btn sm secondary', text: 'Prev', disabled: f.page <= 1,
+              onClick: async () => { f.page = Math.max(1, f.page - 1); await fetchUsageTurns(); render(); },
+            }),
+            el('button', {
+              className: 'ent-btn sm secondary', text: 'Next', disabled: f.page >= totalPages,
+              onClick: async () => { f.page = f.page + 1; await fetchUsageTurns(); render(); },
+            }),
+          ]),
+        ]),
+      ]),
+    ]);
+  }
+
+  function renderAudit() {
+    const f = state.auditFilters;
+    const totalPages = Math.max(1, Math.ceil((state.auditTotal || 0) / (f.limit || 50)));
+
+    const actorIn = el('input', {
+      className: 'ent-input', value: f.actor, placeholder: 'Actor',
+      onInput: (e) => { f.actor = e.target.value; },
+    });
+    const catSel = el('select', {
+      className: 'ent-select',
+      onChange: (e) => { f.category = e.target.value; },
+    }, ['all', 'auth', 'users', 'invites', 'quotas', 'upstream', 'security', 'proxy'].map((v) => {
+      const o = el('option', { value: v, text: v === 'all' ? 'All Categories' : v });
+      if (f.category === v) o.selected = true;
+      return o;
+    }));
+    const targetIn = el('input', {
+      className: 'ent-input', value: f.target_user, placeholder: 'Target User',
+      onInput: (e) => { f.target_user = e.target.value; },
+    });
+    const ipIn = el('input', {
+      className: 'ent-input', value: f.ip, placeholder: 'Client IP',
+      onInput: (e) => { f.ip = e.target.value; },
+    });
+    const fromIn = el('input', {
+      className: 'ent-input', type: 'date', value: f.from,
+      onInput: (e) => { f.from = e.target.value; },
+    });
+    const toIn = el('input', {
+      className: 'ent-input', type: 'date', value: f.to,
+      onInput: (e) => { f.to = e.target.value; },
+    });
+    const qIn = el('input', {
+      className: 'ent-input', value: f.q, placeholder: 'Search action / details...',
+      onInput: (e) => { f.q = e.target.value; },
+    });
+
+    const expQS = buildAuditQueryParams(false);
+    const csvHref = '/enterprise/api/admin/audit/export?format=csv&' + expQS.toString();
+    const jsonHref = '/enterprise/api/admin/audit/export?format=json&' + expQS.toString();
+
+    const filterBar = el('div', { className: 'ent-filter-bar' }, [
+      el('div', { className: 'ent-filter-item' }, [el('span', { className: 'ent-label', text: 'Actor' }), actorIn]),
+      el('div', { className: 'ent-filter-item' }, [el('span', { className: 'ent-label', text: 'Category' }), catSel]),
+      el('div', { className: 'ent-filter-item' }, [el('span', { className: 'ent-label', text: 'Target User' }), targetIn]),
+      el('div', { className: 'ent-filter-item' }, [el('span', { className: 'ent-label', text: 'IP' }), ipIn]),
+      el('div', { className: 'ent-filter-item' }, [el('span', { className: 'ent-label', text: 'From' }), fromIn]),
+      el('div', { className: 'ent-filter-item' }, [el('span', { className: 'ent-label', text: 'To' }), toIn]),
+      el('div', { className: 'ent-filter-item' }, [el('span', { className: 'ent-label', text: 'Search' }), qIn]),
+      el('div', { className: 'ent-filter-actions' }, [
+        el('button', {
+          className: 'ent-btn sm', text: 'Apply',
+          onClick: async () => { f.page = 1; await fetchAuditLog(); render(); },
+        }),
+        el('button', {
+          className: 'ent-btn sm secondary', text: 'Verify Hash Chain',
+          onClick: async () => {
+            const r = await api('/enterprise/api/admin/audit/verify', 'GET');
+            setMsg(r.data.ok ? `Audit chain verified (${r.data.verified} entries intact).` : `TAMPER DETECTED: ${r.data.error}`, !r.data.ok);
+          },
+        }),
+        el('a', { className: 'ent-btn sm secondary', href: csvHref, text: 'Export CSV' }),
+        el('a', { className: 'ent-btn sm secondary', href: jsonHref, text: 'Export JSON' }),
+      ]),
+    ]);
+
+    const aRows = (state.audit || []).map((a) => el('tr', {}, [
+      el('td', { className: 'ent-muted', text: fmtDateTime(a.created_at) }),
+      el('td', { text: a.actor || '-' }),
+      el('td', { className: 'ent-mono', text: a.action || '-' }),
+      el('td', { text: a.target_user || '-' }),
+      el('td', { className: 'ent-muted', text: a.ip || '-' }),
+      el('td', { className: 'ent-mono', text: a.detail_json && a.detail_json !== '{}' ? String(a.detail_json).slice(0, 120) : '-' }),
+    ]));
+
+    return el('div', { className: 'ent-col' }, [
+      filterBar,
+      el('div', { className: 'ent-card' }, [
+        el('h3', { text: 'Tamper-Evident Audit Log' }),
+        el('div', { className: 'ent-table-wrap' }, [
+          el('table', { className: 'ent-table' }, [
+            el('thead', {}, [el('tr', {}, [
+              el('th', { text: 'Time' }), el('th', { text: 'Actor' }),
+              el('th', { text: 'Action' }), el('th', { text: 'Target' }), el('th', { text: 'IP' }), el('th', { text: 'Details' }),
+            ])]),
+            el('tbody', {}, aRows.length ? aRows : [el('tr', {}, [el('td', { colspan: 6, className: 'ent-muted', text: 'No matching audit entries.' })])]),
+          ]),
+        ]),
+        el('div', { className: 'ent-pager' }, [
+          el('span', { className: 'ent-muted', text: `Page ${f.page} of ${totalPages} (${state.auditTotal || 0} entries)` }),
+          el('div', { className: 'ent-row' }, [
+            el('button', {
+              className: 'ent-btn sm secondary', text: 'Prev', disabled: f.page <= 1,
+              onClick: async () => { f.page = Math.max(1, f.page - 1); await fetchAuditLog(); render(); },
+            }),
+            el('button', {
+              className: 'ent-btn sm secondary', text: 'Next', disabled: f.page >= totalPages,
+              onClick: async () => { f.page = f.page + 1; await fetchAuditLog(); render(); },
+            }),
+          ]),
+        ]),
+      ]),
+    ]);
+  }
+
+  function renderUsage() {
+    const subTabs = [
+      ['analytics', 'Usage Analytics'],
+      ['turns', 'Request Ledger (Turns)'],
+      ['audit', 'Audit Log'],
+    ];
+
+    const seg = el('div', { className: 'ent-seg' }, subTabs.map(([id, label]) => el('button', {
+      className: 'ent-seg-btn' + (state.usageSubTab === id ? ' active' : ''),
+      text: label,
+      onClick: async () => {
+        state.usageSubTab = id;
+        if (id === 'turns') await fetchUsageTurns();
+        else if (id === 'audit') await fetchAuditLog();
+        else await fetchUsageSummary();
+        render();
+      },
+    })));
+
+    let content = null;
+    if (state.usageSubTab === 'turns') content = renderUsageTurnsSubTab();
+    else if (state.usageSubTab === 'audit') content = renderAudit();
+    else content = renderUsageAnalyticsSubTab();
+
+    return el('div', {}, [
+      el('div', { className: 'ent-page-hdr' }, [
+        el('h2', { className: 'ent-page-title', text: 'Usage & Audit' }),
+      ]),
+      seg,
+      content,
+    ]);
+  }
+
+  function renderTemplates() {
+    const tpl = state.templates || {};
+    return el('div', { className: 'ent-card ent-col' }, [
+      el('h3', { text: 'Internet Production Templates (Nginx TLS & Systemd)' }),
+      el('div', { className: 'ent-row' }, [
+        el('button', { className: 'ent-btn sm secondary', text: 'Copy Hardened Nginx Config', onClick: () => copyText(tpl.nginx || '', 'Nginx config copied.') }),
+        el('button', { className: 'ent-btn sm secondary', text: 'Copy Hardened Systemd Unit', onClick: () => copyText(tpl.systemd || '', 'Systemd unit copied.') }),
+      ]),
+    ]);
+  }
+
+  function renderSecurity() {
+    const cfg = state.config || {};
+    const sd = state.secDraft || {
+      admin_session_idle_hours: String(cfg.admin_session_idle_hours || 168),
+      admin_session_max_days: String(cfg.admin_session_max_days || 30),
+      weekly_reset_mode: cfg.weekly_reset_mode || 'auto',
+      sync_5h_with_upstream: Boolean(cfg.sync_5h_with_upstream),
+      max_token_subnets: String(cfg.max_token_subnets || 0),
+    };
+    state.secDraft = sd;
+
+    const disPw = el('input', { className: 'ent-input', type: 'password', placeholder: 'Confirm admin password', autocomplete: 'current-password' });
+    const disTotp = el('input', { className: 'ent-input', placeholder: 'Current 2FA TOTP or Recovery Code', autocomplete: 'one-time-code' });
+    const verifyCode = el('input', { className: 'ent-input', placeholder: 'Enter 6-digit TOTP code', autocomplete: 'one-time-code' });
+    const curPw = el('input', { className: 'ent-input', type: 'password', placeholder: 'Current admin password', autocomplete: 'current-password' });
+    const newPw = el('input', { className: 'ent-input', type: 'password', placeholder: 'New admin password (16+ chars)', autocomplete: 'new-password' });
+    const pwTotp = el('input', { className: 'ent-input', placeholder: 'Current 2FA TOTP code', autocomplete: 'one-time-code' });
+
+    const idleIn = el('input', {
+      className: 'ent-input ent-full', type: 'number', min: '1', value: sd.admin_session_idle_hours,
+      onInput: (e) => { sd.admin_session_idle_hours = e.target.value; },
+    });
+    const maxDaysIn = el('input', {
+      className: 'ent-input ent-full', type: 'number', min: '1', value: sd.admin_session_max_days,
+      onInput: (e) => { sd.admin_session_max_days = e.target.value; },
+    });
+    const resetModeSel = el('select', {
+      className: 'ent-select ent-full',
+      onChange: (e) => { sd.weekly_reset_mode = e.target.value; },
+    }, [
+      ['auto', 'Auto (Recommended)'],
+      ['sync_upstream', 'Sync with Upstream Account'],
+      ['primary_anchor', 'Primary Anchor Account'],
+      ['account_affinity', 'Account Affinity (Per-User Anchor)'],
+      ['rolling_7d', 'Rolling 7-Day Window'],
+    ].map(([v, t]) => {
+      const o = el('option', { value: v, text: t });
+      if (sd.weekly_reset_mode === v) o.selected = true;
+      return o;
+    }));
+    const sync5hChk = el('input', {
+      type: 'checkbox', className: 'ent-chk', checked: sd.sync_5h_with_upstream,
+      onChange: (e) => { sd.sync_5h_with_upstream = e.target.checked; },
+    });
+    const subnetsIn = el('input', {
+      className: 'ent-input ent-full', type: 'number', min: '0', value: sd.max_token_subnets,
+      onInput: (e) => { sd.max_token_subnets = e.target.value; },
+    });
+
+    const revokeSessionsCtrl = !state.confirmRevokeSessions
+      ? el('button', {
+          className: 'ent-btn sm warn', text: 'Sign Out All Other Admin Sessions',
+          onClick: () => { state.confirmRevokeSessions = true; render(); },
+        })
+      : el('div', { className: 'ent-row' }, [
+          el('button', {
+            className: 'ent-btn sm danger', text: 'Confirm Sign Out Other Sessions',
+            onClick: async () => {
+              state.confirmRevokeSessions = false;
+              const r = await api('/enterprise/api/admin/security/sessions/revoke-all', 'POST', {});
+              setMsg(r.data.ok ? 'All other admin sessions signed out.' : (r.data.error || 'Failed to revoke sessions'), !r.data.ok);
+            },
+          }),
+          el('button', {
+            className: 'ent-btn sm secondary', text: 'Cancel',
+            onClick: () => { state.confirmRevokeSessions = false; render(); },
+          }),
+        ]);
+
+    let setup2FABox = null;
+    if (state.setup2FA) {
+      setup2FABox = el('div', { className: 'ent-step-box ent-col' }, [
+        el('div', { text: 'Add this secret to Google Authenticator / Bitwarden / Authy:' }),
+        el('div', { className: 'ent-mono', text: 'Secret: ' + state.setup2FA.secret }),
+        state.setup2FA.otpauth_uri ? el('div', { className: 'ent-row' }, [
+          el('input', {
+            className: 'ent-copy-input', type: 'text', value: state.setup2FA.otpauth_uri, readOnly: true,
+            onClick: (e) => e.target.select(),
+          }),
+          el('button', { className: 'ent-btn sm secondary', text: 'Copy OTPAuth URI', onClick: () => copyText(state.setup2FA.otpauth_uri, 'OTPAuth URI copied.') }),
+        ]) : null,
+        el('div', { className: 'ent-muted', text: 'Recovery Codes (save offline): ' + (state.setup2FA.recovery_codes || []).join('  ·  ') }),
+        el('div', { className: 'ent-row' }, [
+          verifyCode,
+          el('button', {
+            className: 'ent-btn sm', text: 'Verify & Enable 2FA',
+            onClick: async () => {
+              const r = await api('/enterprise/api/admin/security/2fa/enable', 'POST', { code: verifyCode.value });
+              if (r.data.ok) {
+                state.adminTotpEnabled = true;
+                state.setup2FA = null;
+                setMsg('Admin 2FA enabled successfully!', false);
+              } else {
+                setMsg(r.data.error || 'Invalid 6-digit code', true);
+              }
+            },
+          }),
+        ]),
+      ]);
+    }
+
+    return el('div', {}, [
+      el('div', { className: 'ent-page-hdr' }, [el('h2', { className: 'ent-page-title', text: 'Security' })]),
+      el('div', { className: 'ent-card ent-col' }, [
+        el('h3', { text: 'Session & Reset Policy' }),
+        el('div', { className: 'ent-grid2' }, [
+          el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Admin Session Idle Timeout (hours)' }), idleIn]),
+          el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Admin Session Max Lifetime (days)' }), maxDaysIn]),
+        ]),
+        el('div', { className: 'ent-grid2' }, [
+          el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Weekly Reset Alignment Mode' }), resetModeSel]),
+          el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Max Concurrent /24 Subnets per Token (0 = alert only)' }), subnetsIn]),
+        ]),
+        el('label', { className: 'ent-row' }, [sync5hChk, 'Sync 5h Window with Upstream']),
+        el('div', { className: 'ent-row ent-between ent-hdr-sep' }, [
+          el('button', {
+            className: 'ent-btn sm', text: 'Save Session & Reset Policy',
+            onClick: async () => {
+              const payload = {
+                admin_session_idle_hours: Math.max(1, Number(sd.admin_session_idle_hours) || 168),
+                admin_session_max_days: Math.max(1, Number(sd.admin_session_max_days) || 30),
+                weekly_reset_mode: sd.weekly_reset_mode || 'auto',
+                sync_5h_with_upstream: Boolean(sd.sync_5h_with_upstream),
+                max_token_subnets: Math.max(0, Number(sd.max_token_subnets) || 0),
+              };
+              const r = await api('/enterprise/api/admin/config', 'PUT', payload);
+              setMsg(r.data.ok ? 'Session & reset policy saved.' : (r.data.error || 'Failed to save policy'), !r.data.ok);
+              if (r.data.ok) await loadTabData();
+            },
+          }),
+          revokeSessionsCtrl,
+        ]),
+      ]),
+      el('div', { className: 'ent-card ent-col' }, [
+        el('div', { className: 'ent-row' }, [
+          el('h3', { text: 'Admin 2-Step Verification (TOTP 2FA)' }),
+          el('span', { className: 'ent-badge ' + (state.adminTotpEnabled ? 'ok' : 'warn'), text: state.adminTotpEnabled ? 'ENABLED' : 'DISABLED' }),
+        ]),
+        state.adminTotpEnabled ? el('div', { className: 'ent-row' }, [
+          disPw,
+          disTotp,
+          el('button', {
+            className: 'ent-btn sm danger', text: 'Disable 2FA',
+            onClick: async () => {
+              const payload = { password: disPw.value };
+              if (disTotp.value.trim()) payload.totp_code = disTotp.value.trim();
+              const r = await api('/enterprise/api/admin/security/2fa/disable', 'POST', payload);
+              if (r.data.ok) {
+                state.adminTotpEnabled = false;
+                setMsg('Admin 2FA disabled. You can re-enable it anytime here.', false);
+              } else {
+                setMsg(r.data.error || 'Incorrect admin password or 2FA code', true);
+              }
+            },
+          }),
+        ]) : el('div', { className: 'ent-row' }, [
+          el('button', {
+            className: 'ent-btn sm', text: 'Enable 2FA (Generate Secret)',
+            onClick: async () => {
+              const r = await api('/enterprise/api/admin/security/2fa/setup', 'POST', {});
+              if (r.data.ok) { state.setup2FA = r.data; render(); }
+              else setMsg(r.data.error || 'Setup failed', true);
+            },
+          }),
+        ]),
+        setup2FABox,
+      ]),
+      el('div', { className: 'ent-card ent-col' }, [
+        el('h3', { text: 'Change Admin Password' }),
+        el('div', { className: 'ent-row' }, [
+          curPw, newPw,
+          state.adminTotpEnabled ? pwTotp : null,
+          el('button', {
+            className: 'ent-btn sm', text: 'Update Admin Password',
+            onClick: async () => {
+              const payload = { current_password: curPw.value, new_password: newPw.value };
+              if (state.adminTotpEnabled && pwTotp.value.trim()) payload.totp_code = pwTotp.value.trim();
+              const r = await api('/enterprise/api/admin/security/password', 'POST', payload);
+              if (r.data.ok) {
+                stopLogTimer();
+                state.authed = false;
+                setMsg('Admin password updated. Please sign in again.', false);
+              } else {
+                setMsg(r.data.error || 'Password update failed', true);
+              }
+            },
+          }),
+        ]),
+      ]),
+      renderTemplates(),
+    ]);
+  }
+
+  function renderNetworkProxy() {
+    const d = state.proxyDraft;
+    const isDirect = d.mode === 'direct';
+
+    const orgIn = el('input', { className: 'ent-input', value: state.orgName, placeholder: 'Organization Name' });
+    const modeSel = el('select', {
+      className: 'ent-select ent-full',
+      onChange: (e) => { state.proxyDraft.mode = e.target.value; render(); },
+    }, [
+      ['direct', 'Direct (No Proxy)'],
+      ['socks5', 'SOCKS5 Proxy (Remote DNS — socks5h://)'],
+      ['http', 'HTTP / HTTPS Proxy'],
+    ].map(([v, t]) => {
+      const o = el('option', { value: v, text: t });
+      if (d.mode === v) o.selected = true;
+      return o;
+    }));
+
+    const hostIn = el('input', {
+      className: 'ent-input ent-full', value: d.host, placeholder: '127.0.0.1 or proxy host', disabled: isDirect,
+      onInput: (e) => { state.proxyDraft.host = e.target.value; },
+    });
+    const portIn = el('input', {
+      className: 'ent-input ent-full', type: 'number', value: d.port, placeholder: '1080 / 2080 / 10808', disabled: isDirect,
+      onInput: (e) => { state.proxyDraft.port = e.target.value; },
+    });
+    const userIn = el('input', {
+      className: 'ent-input ent-full', value: d.username, placeholder: 'Optional proxy username', disabled: isDirect,
+      onInput: (e) => { state.proxyDraft.username = e.target.value; },
+    });
+    const passIn = el('input', {
+      className: 'ent-input ent-full', type: 'password', value: d.password, disabled: isDirect,
+      placeholder: state.proxy.has_password ? 'Saved (leave blank to keep)' : 'Optional proxy password',
+      onInput: (e) => { state.proxyDraft.password = e.target.value; },
+    });
+    const clearPassChk = el('input', {
+      type: 'checkbox', className: 'ent-chk', checked: d.clearPassword, disabled: isDirect || !state.proxy.has_password,
+      onChange: (e) => { state.proxyDraft.clearPassword = e.target.checked; render(); },
+    });
+    const stepUpPwIn = el('input', {
+      className: 'ent-input', type: 'password', placeholder: 'Admin Password (step-up)', autocomplete: 'current-password',
+    });
+    const stepUpTotpIn = el('input', {
+      className: 'ent-input', placeholder: 'Current 2FA TOTP code', autocomplete: 'one-time-code',
+    });
+
+    const buildPayload = (includeStepUp) => {
+      const payload = {
+        mode: state.proxyDraft.mode,
+        host: state.proxyDraft.host.trim(),
+        port: Number(state.proxyDraft.port || 0),
+        username: state.proxyDraft.username.trim(),
+        password: state.proxyDraft.password,
+        clear_password: Boolean(state.proxyDraft.clearPassword),
+      };
+      if (includeStepUp) {
+        if (stepUpPwIn.value) payload.step_up_password = stepUpPwIn.value;
+        if (state.adminTotpEnabled && stepUpTotpIn.value.trim()) payload.step_up_totp = stepUpTotpIn.value.trim();
+      }
+      return payload;
+    };
+
+    let testBox = null;
+    if (state.proxyTest) {
+      const t = state.proxyTest;
+      testBox = el('div', { className: 'ent-msg ' + (t.ok ? 'ok' : 'err') }, [
+        el('div', { text: `${t.ok ? 'Connected' : 'Connection Failed'} via ${t.proxy_summary || d.mode} (${t.latency_ms || 0} ms)` }),
+        el('div', { className: 'ent-mono', text: `OAuth: ${t.oauth_reachable ? 'OK (' + t.oauth_status + ')' : (t.oauth_error || 'FAIL')} | CloudCode: ${t.cloudcode_reachable ? 'OK (' + t.cloudcode_status + ')' : (t.cloudcode_error || 'FAIL')}` }),
+      ]);
+    }
+
+    let scanBox = null;
+    if (state.proxyScan && state.proxyScan.length > 0) {
+      scanBox = el('div', { className: 'ent-step-box ent-col' }, [
+        el('div', { className: 'ent-muted', text: `Detected ${state.proxyScan.length} local proxy port(s) on server — click to fill:` }),
+        el('div', { className: 'ent-row' }, state.proxyScan.map((p) => el('button', {
+          className: 'ent-scan-pill',
+          text: `${p.mode.toUpperCase()} ${p.host}:${p.port}`,
+          onClick: () => {
+            state.proxyDraft.mode = p.mode;
+            state.proxyDraft.host = p.host;
+            state.proxyDraft.port = String(p.port);
+            setMsg(`Selected ${p.mode}://${p.host}:${p.port} — click Test or Save & Apply.`, false);
+          },
+        }))),
+      ]);
+    }
+
+    return el('div', {}, [
+      el('div', { className: 'ent-page-hdr' }, [
+        el('h2', { className: 'ent-page-title', text: 'Network & Proxy' }),
+      ]),
+      el('div', { className: 'ent-card ent-col' }, [
+        el('h3', { text: 'Outbound Proxy for Google OAuth & CloudCode' }),
+        el('div', { className: 'ent-muted', text: `Active live transport: ${state.proxy.summary || 'direct'}. SOCKS5 automatically resolves DNS remotely (socks5h://) to bypass local DNS blocking and applies immediately without restarting.` }),
+        el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Proxy Mode' }), modeSel]),
+        el('div', { className: 'ent-grid2' }, [
+          el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Host' }), hostIn]),
+          el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Port' }), portIn]),
+        ]),
+        el('div', { className: 'ent-grid2' }, [
+          el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Username (Optional)' }), userIn]),
+          el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Password (Encrypted at Rest)' }), passIn]),
+        ]),
+        state.proxy.has_password ? el('label', { className: 'ent-row' }, [clearPassChk, 'Clear saved proxy password']) : null,
+        el('div', { className: 'ent-row' }, [
+          stepUpPwIn,
+          state.adminTotpEnabled ? stepUpTotpIn : null,
+        ]),
+        el('div', { className: 'ent-row' }, [
+          el('button', {
+            className: 'ent-btn', disabled: state.proxyBusy, text: state.proxyBusy ? 'Working...' : 'Save & Apply Live',
+            onClick: async () => {
+              state.proxyBusy = true; render();
+              const r = await api('/enterprise/api/admin/proxy', 'POST', buildPayload(true));
+              state.proxyBusy = false;
+              if (r.data.ok) {
+                state.proxy = r.data;
+                state.proxyDraft.password = '';
+                state.proxyDraft.clearPassword = false;
+                setMsg(`Outbound proxy applied live: ${r.data.summary}`, false);
+              } else {
+                setMsg(r.data.error || 'Failed to save proxy settings', true);
+              }
+            },
+          }),
+          el('button', {
+            className: 'ent-btn secondary', disabled: state.proxyBusy, text: 'Test Connection',
+            onClick: async () => {
+              state.proxyBusy = true; state.proxyTest = null; render();
+              const r = await api('/enterprise/api/admin/proxy/test', 'POST', buildPayload(false));
+              state.proxyBusy = false;
+              state.proxyTest = r.data;
+              render();
+            },
+          }),
+          el('button', {
+            className: 'ent-btn secondary', disabled: state.proxyBusy, text: 'Scan Local Ports',
+            onClick: async () => {
+              state.proxyBusy = true; render();
+              const r = await api('/enterprise/api/admin/proxy/scan', 'GET');
+              state.proxyBusy = false;
+              if (r.data.ok) {
+                state.proxyScan = r.data.ports || [];
+                setMsg(state.proxyScan.length ? `Found ${state.proxyScan.length} local proxy port(s) on server.` : 'No local SOCKS5/HTTP proxy ports detected on 127.0.0.1.', !state.proxyScan.length);
+              } else {
+                setMsg(r.data.error || 'Port scan failed', true);
+              }
+            },
+          }),
+        ]),
+        scanBox,
+        testBox,
+      ]),
+      el('div', { className: 'ent-card ent-col' }, [
+        el('h3', { text: 'Organization Display Name' }),
+        el('div', { className: 'ent-row' }, [
+          orgIn,
+          el('button', {
+            className: 'ent-btn sm', text: 'Update Org Name',
+            onClick: async () => {
+              const r = await api('/enterprise/api/admin/org', 'POST', { org_name: orgIn.value });
+              if (r.data.ok) {
+                state.orgName = r.data.org_name;
+                setMsg(`Organization name updated to "${r.data.org_name}".`, false);
+              } else {
+                setMsg(r.data.error || 'Failed to update org name', true);
+              }
+            },
+          }),
+        ]),
+      ]),
+    ]);
+  }
+
+  function buildLogRows(logs) {
+    if (!logs || logs.length === 0) {
+      return [el('div', { className: 'ent-muted', text: 'No matching log entries.' })];
+    }
+    return logs.map((entry) => el('div', { className: 'ent-log-row' }, [
+      el('span', { className: 'ent-log-ts', text: (entry.time || '').replace('T', ' ').slice(0, 23) }),
+      el('span', { className: 'ent-log-lvl ' + (entry.level || 'info'), text: entry.level || 'info' }),
+      el('span', { className: 'ent-log-cat', text: entry.category || 'system' }),
+      el('div', { className: 'ent-log-body' }, [
+        el('div', { text: entry.message || '' }),
+        entry.fields ? el('div', { className: 'ent-log-fields', text: JSON.stringify(entry.fields) }) : null,
+      ]),
+    ]));
+  }
+
+  function updateLogConsoleInPlace() {
+    const consoleEl = app ? app.querySelector('.ent-log-console') : null;
+    if (!consoleEl) {
+      render();
+      return;
+    }
+    const prevScrollTop = consoleEl.scrollTop;
+    consoleEl.replaceChildren(...buildLogRows(state.logs));
+    consoleEl.scrollTop = prevScrollTop;
+  }
+
+  function renderLogs() {
+    const lvlSel = el('select', {
+      className: 'ent-select',
+      onChange: async (e) => { state.logFilterLevel = e.target.value; await fetchLogsOnly(); updateLogConsoleInPlace(); },
+    }, ['all', 'debug', 'info', 'warn', 'error'].map((v) => {
+      const o = el('option', { value: v, text: 'Level: ' + v.toUpperCase() });
+      if (state.logFilterLevel === v) o.selected = true;
+      return o;
+    }));
+
+    const catSel = el('select', {
+      className: 'ent-select',
+      onChange: async (e) => { state.logFilterCat = e.target.value; await fetchLogsOnly(); updateLogConsoleInPlace(); },
+    }, ['all', 'oauth', 'proxy', 'upstream', 'cloudcode', 'quota', 'auth', 'system'].map((v) => {
+      const o = el('option', { value: v, text: 'Category: ' + v });
+      if (state.logFilterCat === v) o.selected = true;
+      return o;
+    }));
+
+    const srvLvlSel = el('select', {
+      className: 'ent-select',
+      onChange: async (e) => {
+        const r = await api('/enterprise/api/admin/logs/level', 'POST', { level: e.target.value });
+        if (r.data.ok) {
+          state.logLevel = r.data.log_level;
+          setMsg(`Server log verbosity set to ${r.data.log_level.toUpperCase()}.`, false);
+          await fetchLogsOnly();
+          updateLogConsoleInPlace();
+        }
+      },
+    }, ['debug', 'info', 'warn', 'error'].map((v) => {
+      const o = el('option', { value: v, text: 'Capture: ' + v.toUpperCase() });
+      if (state.logLevel === v) o.selected = true;
+      return o;
+    }));
+
+    const qIn = el('input', {
+      className: 'ent-input', value: state.logSearch, placeholder: 'Filter logs (error, proxy, email...)',
+      onInput: (e) => { state.logSearch = e.target.value; },
+    });
+
+    const clearCtrl = !state.confirmClearLogs
+      ? el('button', {
+          className: 'ent-btn sm danger', text: 'Clear Buffer',
+          onClick: () => { state.confirmClearLogs = true; render(); },
+        })
+      : el('div', { className: 'ent-row' }, [
+          el('button', {
+            className: 'ent-btn sm danger', text: 'Confirm Clear',
+            onClick: async () => {
+              state.confirmClearLogs = false;
+              const r = await api('/enterprise/api/admin/logs/clear', 'POST', {});
+              if (!r.data.ok) {
+                setMsg(r.data.error || 'Failed to clear logs', true);
+                return;
+              }
+              await fetchLogsOnly();
+              setMsg('Log buffer cleared.', false);
+            },
+          }),
+          el('button', {
+            className: 'ent-btn sm secondary', text: 'Cancel',
+            onClick: () => { state.confirmClearLogs = false; render(); },
+          }),
+        ]);
+
+    return el('div', {}, [
+      el('div', { className: 'ent-page-hdr' }, [
+        el('h2', { className: 'ent-page-title', text: 'Logs' }),
+      ]),
+      el('div', { className: 'ent-card ent-col' }, [
+        el('div', { className: 'ent-muted', text: `Auto-redacted structured logs (zero tokens/passwords). Persistent rotating file: ${state.logFile || '~/.config/antigravity-enterprise/enterprise.log'}` }),
+        el('div', { className: 'ent-row' }, [
+          srvLvlSel, lvlSel, catSel, qIn,
+          el('button', { className: 'ent-btn sm', text: 'Refresh', onClick: async () => { await fetchLogsOnly(); updateLogConsoleInPlace(); } }),
+          el('button', {
+            className: 'ent-btn sm ' + (state.logAutoRefresh ? 'ok' : 'secondary'),
+            text: state.logAutoRefresh ? 'Auto-Refresh: ON (3s)' : 'Auto-Refresh: OFF',
+            onClick: () => {
+              if (state.logAutoRefresh) {
+                stopLogTimer();
+              } else {
+                stopLogTimer();
+                state.logAutoRefresh = true;
+                state.logTimer = setInterval(async () => {
+                  if (state.tab !== 'logs' || !state.authed || !state.logAutoRefresh) {
+                    stopLogTimer();
+                    return;
+                  }
+                  await fetchLogsOnly();
+                  if (state.tab === 'logs' && state.authed) {
+                    updateLogConsoleInPlace();
+                  }
+                }, 3000);
+              }
+              render();
+            },
+          }),
+          el('a', { className: 'ent-btn sm secondary', href: '/enterprise/api/admin/logs/download', text: 'Download .log' }),
+          clearCtrl,
+        ]),
+        el('div', { className: 'ent-log-console' }, buildLogRows(state.logs)),
+      ]),
+    ]);
+  }
+
+  NS.renderUsage = renderUsage;
+  NS.renderAudit = renderAudit;
+  NS.renderTemplates = renderTemplates;
+  NS.renderSecurity = renderSecurity;
+  NS.renderNetworkProxy = renderNetworkProxy;
+  NS.renderLogs = renderLogs;
+  NS.updateLogConsoleInPlace = updateLogConsoleInPlace;
+})();

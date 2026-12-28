@@ -740,3 +740,216 @@ function renderPatchesAndUpdatesTab(info, turboState, nodes) {
         domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [verIn, verGo, urlIn, urlGo]),
     ]));
 }
+
+function sanitizeEnterprisePortalUrl(raw) {
+    if (!raw || typeof raw !== 'string') return '';
+    try {
+        const u = new URL(raw.trim());
+        const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+        if (!host) return '';
+        if (u.protocol === 'https:') return u.toString();
+        if (u.protocol === 'http:') {
+            if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return u.toString();
+            const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+            if (m) {
+                const a = Number(m[1]), b = Number(m[2]), c = Number(m[3]), d = Number(m[4]);
+                if (a <= 255 && b <= 255 && c <= 255 && d <= 255) {
+                    if (a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31)) {
+                        return u.toString();
+                    }
+                }
+            }
+        }
+    } catch (_) {}
+    return '';
+}
+
+function parseEnterpriseConnectLinkPreview(raw) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return null;
+    if (!/^agy-ent:\/\//i.test(trimmed)) return { error: 'Must start with agy-ent://' };
+    try {
+        const u = new URL(trimmed.replace(/^agy-ent:\/\//i, 'https://'));
+        const host = u.host || '';
+        if (!host) return { error: 'Missing server host' };
+        const inv = (u.searchParams.get('invite') || '').trim();
+        const tok = (u.searchParams.get('token') || '').trim();
+        const validInv = inv && inv.startsWith('agy_inv_');
+        const validTok = tok && tok.startsWith('agy_ent_');
+        if (!validInv && !validTok) return { error: 'Missing valid agy_inv_ invite or agy_ent_ token' };
+        const scheme = (u.searchParams.get('scheme') || 'https').toLowerCase() === 'http' ? 'http' : 'https';
+        const org = (u.searchParams.get('org') || '').trim();
+        const path = u.pathname && u.pathname !== '/' ? u.pathname.replace(/\/+$/, '') : '';
+        if (validInv) return { server: `${scheme}://${host}${path}`, org, hasToken: true, isInvite: true };
+        return { server: `${scheme}://${host}${path}`, org, hasToken: true };
+    } catch (_) {
+        return { error: 'Invalid connect link format' };
+    }
+}
+
+function renderEnterpriseTab(turboState, nodes) {
+    const entState = window.__agyEntLoginUI || (window.__agyEntLoginUI = { mode: 'link', link: '', url: '', user: '', pass: '', totp: '', busy: false, confirmRemove: {} });
+    if (entState.mode !== 'link' && entState.mode !== 'password') entState.mode = 'link';
+    if (!entState.confirmRemove) entState.confirmRemove = {};
+    const entAccounts = (lastAccState?.accounts || []).filter((a) => String(a?.provider || '') === 'enterprise_hub');
+
+    const modeLinkBtn = domEl('button', { className: entState.mode === 'link' ? 'tb-btn' : 'tb-btn sec', type: 'button', text: 'Quick Connect Link' });
+    modeLinkBtn.addEventListener('click', () => { entState.mode = 'link'; renderModalBody(); });
+    const modePwBtn = domEl('button', { className: entState.mode === 'password' ? 'tb-btn' : 'tb-btn sec', type: 'button', text: 'Username & Password' });
+    modePwBtn.addEventListener('click', () => { entState.mode = 'password'; renderModalBody(); });
+
+    const previewEl = domEl('div', { style: 'font-size:11.5px;min-height:18px;' });
+    const updatePreview = () => {
+        previewEl.replaceChildren();
+        const p = parseEnterpriseConnectLinkPreview(entState.link);
+        if (!p) {
+            previewEl.appendChild(domEl('span', { style: 'color:var(--tb-muted);', text: 'Paste the agy-ent://... Invite Link sent by your admin.' }));
+            return;
+        }
+        if (p.error) {
+            previewEl.appendChild(domEl('span', { style: 'color:var(--tb-err,var(--tb-red,#b91c1c));', text: p.error }));
+            return;
+        }
+        const parts = [`Server: ${p.server}`];
+        if (p.org) parts.push(`Org: ${p.org}`);
+        parts.push(p.isInvite ? '24h Invite Ready ✓' : 'Token Ready ✓');
+        previewEl.appendChild(domEl('span', { style: 'color:var(--tb-ok,var(--tb-green,#15803d));font-weight:600;', text: parts.join(' · ') }));
+    };
+    updatePreview();
+
+    const linkIn = domEl('input', {
+        className: 'tb-input', style: 'width:100%;font-family:monospace;',
+        value: entState.link || '',
+        placeholder: 'agy-ent://... (24h single-use invite link)',
+        attrs: { 'data-tb-focus': 'ent-connect-link' },
+    });
+    linkIn.addEventListener('input', () => { entState.link = linkIn.value; updatePreview(); });
+
+    const urlIn = domEl('input', { className: 'tb-input', style: 'width:100%;', value: entState.url || '', placeholder: 'https://hub.example.org (or http://192.168.x.x:42000 on LAN)', attrs: { 'data-tb-focus': 'ent-server-url' } });
+    urlIn.addEventListener('input', () => { entState.url = urlIn.value; });
+    const uIn = domEl('input', { className: 'tb-input', style: 'flex:1;min-width:140px;', value: entState.user || '', placeholder: 'Username', attrs: { 'data-tb-focus': 'ent-user' } });
+    uIn.addEventListener('input', () => { entState.user = uIn.value; });
+    const pIn = domEl('input', { className: 'tb-input', type: 'password', style: 'flex:1;min-width:140px;', value: entState.pass || '', placeholder: 'Password', attrs: { 'data-tb-focus': 'ent-pass' } });
+    pIn.addEventListener('input', () => { entState.pass = pIn.value; });
+    const tIn = domEl('input', { className: 'tb-input', style: 'width:150px;', value: entState.totp || '', placeholder: '2FA TOTP (optional)', attrs: { 'data-tb-focus': 'ent-totp' } });
+    tIn.addEventListener('input', () => { entState.totp = tIn.value; });
+
+    const submitBtn = domEl('button', {
+        className: 'tb-btn',
+        type: 'button',
+        disabled: entState.busy,
+        text: entState.busy ? 'Connecting...' : 'Connect Enterprise Account',
+    });
+    submitBtn.addEventListener('click', async () => {
+        const payload = { allow_lan_http: true };
+        if (entState.mode === 'link') {
+            const p = parseEnterpriseConnectLinkPreview(entState.link);
+            if (!p || p.error) {
+                showToast(p?.error || 'Paste a valid agy-ent://... Connect Link first', 'err');
+                return;
+            }
+            payload.connect_link = entState.link.trim();
+        } else {
+            if (!String(entState.url || '').trim()) {
+                showToast('Enter Enterprise Hub server URL first', 'err');
+                return;
+            }
+            payload.server_url = entState.url.trim();
+            payload.username = String(entState.user || '').trim();
+            payload.password = entState.pass || '';
+            payload.totp_code = String(entState.totp || '').trim();
+        }
+        entState.busy = true;
+        renderModalBody();
+        try {
+            const resp = await agyFetch(`${getRouterBase()}/api/enterprise/client/login`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+            }).then((x) => x.json()).catch(() => ({ ok: false, error: 'Daemon unreachable' }));
+            if (resp?.ok) {
+                entState.link = ''; entState.pass = ''; entState.totp = '';
+                showToast('Enterprise account added to Account Selector!', 'ok');
+                await fetchCheck(true);
+                window.dispatchEvent(new CustomEvent('antigravity:accounts-updated', {
+                    detail: { provider: 'enterprise_hub', email: resp?.account?.email || '' },
+                }));
+            } else {
+                showToast(resp?.error || 'Enterprise login failed', 'err');
+            }
+        } finally {
+            entState.busy = false;
+            renderModalBody();
+        }
+    });
+
+    nodes.push(domEl('div', { className: 'tb-card', style: 'display:flex;flex-direction:column;gap:10px;' }, [
+        domEl('div', { style: 'font-weight:700;', text: 'Connect Antigravity Enterprise Hub' }),
+        domEl('div', { style: 'font-size:12px;color:var(--tb-muted);', text: 'Once connected, your Enterprise account appears directly in the Account Selector alongside your Google accounts.' }),
+        domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;' }, [modeLinkBtn, modePwBtn]),
+        entState.mode === 'link'
+            ? domEl('div', { style: 'display:flex;flex-direction:column;gap:6px;' }, [linkIn, previewEl])
+            : domEl('div', { style: 'display:flex;flex-direction:column;gap:8px;' }, [
+                urlIn,
+                domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [uIn, pIn, tIn]),
+            ]),
+        domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' }, [
+            domEl('span', { style: 'font-size:11.5px;color:var(--tb-muted);', text: 'HTTP auto-allowed on private LAN · HTTPS required on Internet' }),
+            submitBtn,
+        ]),
+    ]));
+
+    const listCard = domEl('div', { className: 'tb-card', style: 'display:flex;flex-direction:column;gap:8px;' }, [
+        domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' }, [
+            domEl('div', { style: 'font-weight:700;', text: `Connected Enterprise Accounts (${entAccounts.length})` }),
+            domEl('span', { style: 'font-size:11.5px;color:var(--tb-muted);', text: 'Switch accounts anytime in Account Selector' }),
+        ]),
+    ]);
+    if (entAccounts.length === 0) {
+        listCard.appendChild(domEl('div', { style: 'font-size:12.5px;color:var(--tb-muted);', text: 'No Enterprise Hub accounts connected yet.' }));
+    } else {
+        for (const a of entAccounts) {
+            const srv = String(a.enterprise_url || a.base_url || a.enterprise_server_url || '').replace(/\/+$/, '');
+            const safePortalHref = srv ? sanitizeEnterprisePortalUrl(`${srv}/enterprise/me`) : '';
+            const portalBtn = safePortalHref ? domEl('a', {
+                className: 'tb-btn sec',
+                text: 'Portal ↗',
+                attrs: { href: safePortalHref, target: '_blank', rel: 'noopener noreferrer' },
+            }) : null;
+            const confirming = Boolean(entState.confirmRemove[a.email]);
+            const rmBtn = domEl('button', {
+                className: confirming ? 'tb-btn warn' : 'tb-btn sec',
+                type: 'button',
+                text: confirming ? 'Confirm Remove' : 'Remove',
+            });
+            rmBtn.addEventListener('click', async () => {
+                if (!entState.confirmRemove[a.email]) {
+                    entState.confirmRemove[a.email] = true;
+                    renderModalBody();
+                    return;
+                }
+                delete entState.confirmRemove[a.email];
+                const r = await postMultiAccount('remove', { email: a.email });
+                if (r?.ok) {
+                    showToast(`Removed ${a.display_email || a.email}`, 'ok');
+                    await fetchCheck(true);
+                    window.dispatchEvent(new CustomEvent('antigravity:accounts-updated', { detail: { provider: 'enterprise_hub' } }));
+                } else {
+                    showToast(r?.error || 'Remove failed', 'err');
+                }
+            });
+            const rowBtns = [portalBtn, rmBtn].filter(Boolean);
+            if (confirming) {
+                const cancelBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Cancel' });
+                cancelBtn.addEventListener('click', () => { delete entState.confirmRemove[a.email]; renderModalBody(); });
+                rowBtns.push(cancelBtn);
+            }
+            listCard.appendChild(domEl('div', { className: 'tb-row' }, [
+                domEl('div', { style: 'display:flex;flex-direction:column;gap:2px;' }, [
+                    domEl('span', { style: 'font-weight:600;', text: a.display_email || (a.enterprise_org ? `${a.enterprise_org} (${a.email})` : a.email) }),
+                    domEl('span', { style: 'font-size:11.5px;color:var(--tb-muted);', text: srv || 'Enterprise Hub' }),
+                ]),
+                domEl('div', { style: 'display:flex;gap:6px;align-items:center;' }, rowBtns),
+            ]));
+        }
+    }
+    nodes.push(listCard);
+}

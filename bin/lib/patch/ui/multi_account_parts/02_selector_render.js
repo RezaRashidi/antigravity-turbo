@@ -154,6 +154,7 @@ function render() {
                     state?.patches_enabled?.codex !== false ? uiEl('button', { className: 'agy-acc-btn-action', style: 'justify-content:flex-start;width:100%;padding:5px 8px;', text: 'OpenAI Codex (ChatGPT)', attrs: { type: 'button', 'data-provider-tab': 'codex' } }) : null,
                     state?.patches_enabled?.gemini_key !== false ? uiEl('button', { className: 'agy-acc-btn-action', style: 'justify-content:flex-start;width:100%;padding:5px 8px;', text: 'Gemini API Key', attrs: { type: 'button', 'data-provider-tab': 'gemini_key' } }) : null,
                     state?.patches_enabled?.models !== false ? uiEl('button', { className: 'agy-acc-btn-action', style: 'justify-content:flex-start;width:100%;padding:5px 8px;', text: 'Custom Endpoint / Models', attrs: { type: 'button', 'data-provider-tab': 'models' } }) : null,
+                    state?.patches_enabled?.auto_updater !== false ? uiEl('button', { className: 'agy-acc-btn-action', style: 'justify-content:flex-start;width:100%;padding:5px 8px;', text: 'Enterprise Hub', attrs: { type: 'button', 'data-provider-tab': 'enterprise' } }) : null,
                 ]),
                 uiEl('div', { className: 'agy-acc-footer' }, [
                     uiEl('button', { id: 'agy-acc-add', className: 'agy-acc-btn-action', text: '+ Google', attrs: { type: 'button', title: 'Add another Google OAuth account' } }),
@@ -231,12 +232,14 @@ function render() {
             } else {
                 const uq = dedupeInlineQuotas(accObj?.quotas);
                 if (uq.length > 0) {
+                    const winRank = (q) => (formatInlineWindow(q) === 'Weekly' ? 0 : (formatInlineWindow(q) === '5-Hour' ? 1 : 2));
+                    const sortWin = (arr) => arr.slice().sort((a, b) => winRank(a) - winRank(b));
                     const groups = [
-                        { title: 'Gemini Models', items: uq.filter(q => q.family === 'gemini') },
-                        { title: 'Claude and GPT models', items: uq.filter(q => q.family === 'claude') },
+                        { title: 'Gemini Models', items: sortWin(uq.filter(q => q.family === 'gemini')) },
+                        { title: 'Claude and GPT models', items: sortWin(uq.filter(q => q.family === 'claude')) },
                         { title: 'ChatGPT Codex Limits', items: uq.filter(q => q.family === 'codex_5h' || q.family === 'codex_7d') },
-                        { title: 'Gemini 4 Argon', items: uq.filter(q => q.family === 'argon') },
-                        { title: 'Other Models', items: uq.filter(q => !['gemini', 'claude', 'image', 'codex_5h', 'codex_7d', 'argon'].includes(q.family)) },
+                        { title: 'Gemini 4 Argon', items: sortWin(uq.filter(q => q.family === 'argon')) },
+                        { title: 'Other Models', items: sortWin(uq.filter(q => !['gemini', 'claude', 'image', 'codex_5h', 'codex_7d', 'argon'].includes(q.family))) },
                     ];
                     const C = 81.68140899333463;
                     for (const g of groups) {
@@ -657,8 +660,11 @@ function render() {
                         const b = state.bindings?.[cascadeId];
                         const prevAcc = getActive();
                         const clickedAcc = (state.accounts || []).find(a => a.email?.toLowerCase() === em.toLowerCase()) || null;
-                        const resolveProv = (accObj) => accObj?.provider || (String(accObj?.email || '').startsWith('codex-') ? 'codex_oauth' : (String(accObj?.email || '').startsWith('gemini-key-') ? 'gemini_api_key' : (String(accObj?.email || '').startsWith('custom-') ? 'custom_endpoint' : 'google_oauth')));
-                        const providerChanged = Boolean(clickedAcc && prevAcc && resolveProv(clickedAcc) !== resolveProv(prevAcc));
+                        const resolveProv = (accObj) => accObj?.provider || (String(accObj?.email || '').startsWith('codex-') ? 'codex_oauth' : (String(accObj?.email || '').startsWith('gemini-key-') ? 'gemini_api_key' : (String(accObj?.email || '').startsWith('custom-') ? 'custom_endpoint' : (String(accObj?.email || '').startsWith('enterprise-') ? 'enterprise_hub' : 'google_oauth'))));
+                        const isCloudCodeFam = (p) => p === 'google_oauth' || p === 'enterprise_hub';
+                        const prevProv = resolveProv(prevAcc);
+                        const nextProv = resolveProv(clickedAcc);
+                        const providerChanged = Boolean(clickedAcc && prevAcc && prevProv !== nextProv && !(isCloudCodeFam(prevProv) && isCloudCodeFam(nextProv)));
                         const switchedEmail = Boolean(clickedAcc && prevAcc && clickedAcc.email?.toLowerCase() !== prevAcc.email?.toLowerCase());
                         const rawCurMod = ((typeof b === "object" ? b?.model : null) || lastSavedModels[cascadeId] || '');
                         const stripMod = (s) => String(s || '').trim().toLowerCase()

@@ -631,7 +631,7 @@
                         rpcTasks.push(
                             Promise.race([
                                 cloudCodeService.getAvailableModels(),
-                                new Promise(r => setTimeout(r, 2000)),
+                                new Promise(r => setTimeout(r, 1200)),
                             ]).catch(() => {})
                         );
                     }
@@ -657,31 +657,25 @@
 
                     const fetchFreshStatusObj = async () => {
                         let sObj = null;
-                        if (client && typeof client.getUserStatus === 'function') {
-                            try {
-                                const statusRes = await client.getUserStatus();
-                                if (statusRes?.userStatus?.cascadeModelConfigData?.clientModelConfigs) {
-                                    sObj = statusRes.userStatus;
-                                }
-                            } catch (_) {}
+                        const statusP = (client && typeof client.getUserStatus === 'function')
+                            ? Promise.race([client.getUserStatus(), new Promise(r => setTimeout(() => r(null), 1500))]).catch(() => null)
+                            : Promise.resolve(null);
+                        const cfgP = (client && typeof client.getCascadeModelConfigData === 'function')
+                            ? Promise.race([client.getCascadeModelConfigData(), new Promise(r => setTimeout(() => r(null), 1500))]).catch(() => null)
+                            : Promise.resolve(null);
+                        const [statusRes, cfgData] = await Promise.all([statusP, cfgP]);
+                        if (statusRes?.userStatus?.cascadeModelConfigData?.clientModelConfigs) {
+                            sObj = statusRes.userStatus;
                         }
                         if (!sObj && typeof store.getState === 'function') {
                             sObj = store.getState()?.userStatus;
                         }
-                        if (client && typeof client.getCascadeModelConfigData === 'function') {
-                            try {
-                                const cfgData = await Promise.race([
-                                    client.getCascadeModelConfigData(),
-                                    new Promise(r => setTimeout(() => r(null), 3500)),
-                                ]);
-                                const mData = cfgData?.response || cfgData;
-                                if (Array.isArray(mData?.clientModelConfigs) && mData.clientModelConfigs.length > 0 && sObj) {
-                                    sObj = {
-                                        ...sObj,
-                                        cascadeModelConfigData: mData,
-                                    };
-                                }
-                            } catch (_) {}
+                        const mData = cfgData?.response || cfgData;
+                        if (Array.isArray(mData?.clientModelConfigs) && mData.clientModelConfigs.length > 0 && sObj) {
+                            sObj = {
+                                ...sObj,
+                                cascadeModelConfigData: mData,
+                            };
                         }
                         return sObj;
                     };
@@ -1014,6 +1008,100 @@
         optimizeRtl();
         setTimeout(optimizeRtl, 1000);
         setTimeout(optimizeRtl, 3000);
+
+        // Fresh-install Onboarding: inject a clean "Sign in with Enterprise Hub" button beside "Sign in with Google"
+        const openOnboardingEnterpriseModal = () => {
+            if (document.getElementById('agy-ent-onboard-backdrop')) return;
+            const routerHost = window.__AGY_ROUTER_HOST__ || (typeof localStorage !== 'undefined' && localStorage.getItem('agy_router_host')) || 'http://127.0.0.1:41999';
+            const tok = window.__AGY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN || '';
+            const backdrop = document.createElement('div');
+            backdrop.id = 'agy-ent-onboard-backdrop';
+            backdrop.style.cssText = 'position:fixed;inset:0;z-index:2147483645;background:rgba(0,0,0,0.62);display:flex;align-items:center;justify-content:center;padding:16px;direction:ltr;';
+            const card = document.createElement('div');
+            card.style.cssText = 'width:440px;max-width:100%;background:#1B1B1E;color:#F3F3F5;border:1px solid rgba(255,255,255,0.14);border-radius:14px;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,0.55);font:13px/1.45 system-ui,-apple-system,sans-serif;display:flex;flex-direction:column;gap:12px;';
+            const hdr = document.createElement('div');
+            hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;';
+            const title = document.createElement('strong');
+            title.style.cssText = 'font-size:15px;';
+            title.textContent = 'Sign in with Enterprise Hub';
+            const closeBtn = document.createElement('button');
+            closeBtn.type = 'button';
+            closeBtn.textContent = '✕';
+            closeBtn.style.cssText = 'border:none;background:transparent;color:#9B9BA5;font-size:16px;cursor:pointer;padding:4px 8px;';
+            closeBtn.onclick = () => backdrop.remove();
+            hdr.appendChild(title); hdr.appendChild(closeBtn);
+            const hint = document.createElement('div');
+            hint.style.cssText = 'font-size:12px;color:#9B9BA5;';
+            hint.textContent = 'Paste the 24h single-use invite link (agy-ent://...) from your Enterprise administrator:';
+            const linkIn = document.createElement('input');
+            linkIn.type = 'text';
+            linkIn.placeholder = 'agy-ent://hub.example.org?invite=agy_inv_...';
+            linkIn.style.cssText = 'width:100%;box-sizing:border-box;padding:10px 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.16);background:#141416;color:#F3F3F5;font-size:13px;';
+            const msgEl = document.createElement('div');
+            msgEl.style.cssText = 'font-size:12px;min-height:16px;color:#9B9BA5;';
+            const submitBtn = document.createElement('button');
+            submitBtn.type = 'button';
+            submitBtn.textContent = 'Connect Enterprise Account';
+            submitBtn.style.cssText = 'padding:10px 14px;border-radius:8px;border:none;background:#4F86F7;color:#FFFFFF;font-weight:600;cursor:pointer;font-size:13px;';
+            submitBtn.onclick = async () => {
+                const raw = (linkIn.value || '').trim();
+                if (!raw) { msgEl.textContent = 'Please paste your agy-ent:// invite link.'; msgEl.style.color = '#E56969'; return; }
+                submitBtn.disabled = true;
+                msgEl.textContent = 'Connecting to Enterprise Hub...';
+                msgEl.style.color = '#9B9BA5';
+                try {
+                    const tokVal = String(tok || '').trim();
+                    const resp = await fetch(`${routerHost}/api/enterprise/client/login`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', ...(tokVal ? { 'X-Agy-Session-Token': tokVal } : {}) },
+                        body: JSON.stringify({ connect_link: raw, allow_lan_http: raw.includes('scheme=http') }),
+                    });
+                    const data = await resp.json().catch(() => ({}));
+                    if (!resp.ok || !data.ok || !data.account?.email) {
+                        msgEl.textContent = data.error || `Connection failed (HTTP ${resp.status})`;
+                        msgEl.style.color = '#E56969';
+                        submitBtn.disabled = false;
+                        return;
+                    }
+                    await fetch(`${routerHost}/api/multi-account/set-active`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', ...(tokVal ? { 'X-Agy-Session-Token': tokVal } : {}) },
+                        body: JSON.stringify({ email: data.account.email, target: 'both' }),
+                    }).catch(() => {});
+                    msgEl.textContent = `Connected as ${data.account.display_email || data.account.email}! Reloading...`;
+                    msgEl.style.color = '#4ADE80';
+                    setTimeout(() => { backdrop.remove(); try { window.location.reload(); } catch (_) {} }, 500);
+                } catch (e) {
+                    msgEl.textContent = String(e?.message || e || 'Failed to reach local Antigravity daemon');
+                    msgEl.style.color = '#E56969';
+                    submitBtn.disabled = false;
+                }
+            };
+            card.appendChild(hdr); card.appendChild(hint); card.appendChild(linkIn); card.appendChild(msgEl); card.appendChild(submitBtn);
+            backdrop.appendChild(card);
+            backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) backdrop.remove(); });
+            document.body.appendChild(backdrop);
+            setTimeout(() => { try { linkIn.focus(); } catch (_) {} }, 40);
+        };
+
+        const injectOnboardingEnterpriseBtn = () => {
+            try {
+                if (document.getElementById('agy-onboarding-enterprise-btn')) return;
+                if (document.querySelector('[data-testid="conversation-view"], [data-testid="chat-composer-send-wrapper"]')) return;
+                const btns = Array.from(document.querySelectorAll('button'));
+                const googleBtn = btns.find((b) => /sign\s*in\s*with\s*google|continue\s*with\s*google/i.test(String(b.textContent || '').trim()));
+                if (!googleBtn || !googleBtn.parentElement) return;
+                const entBtn = document.createElement('button');
+                entBtn.id = 'agy-onboarding-enterprise-btn';
+                entBtn.type = 'button';
+                entBtn.textContent = 'Sign in with Enterprise Hub';
+                entBtn.style.cssText = 'margin-top:8px;padding:9px 16px;border-radius:8px;border:1px solid rgba(128,128,128,0.35);background:transparent;color:inherit;font-weight:600;font-size:13px;cursor:pointer;width:100%;max-width:320px;';
+                entBtn.onclick = openOnboardingEnterpriseModal;
+                googleBtn.parentElement.appendChild(entBtn);
+            } catch (_) {}
+        };
+        setTimeout(injectOnboardingEnterpriseBtn, 900);
+        setTimeout(injectOnboardingEnterpriseBtn, 2800);
     }
 })();
 

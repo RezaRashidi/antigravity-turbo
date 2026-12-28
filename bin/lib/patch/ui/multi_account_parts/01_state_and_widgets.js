@@ -283,6 +283,13 @@ function buildTierBadgeEl(a) {
     if (prov === 'gemini_api_key') return uiEl('span', { className: 'agy-tier-badge-sm paid', style: 'background:rgba(128,128,128,0.10);color:var(--agy-dropdown-subtext,#9ca3af);border:none;opacity:0.85;', text: 'Gemini Key' });
     if (prov === 'openai_api_key') return uiEl('span', { className: 'agy-tier-badge-sm paid', style: 'background:rgba(128,128,128,0.10);color:var(--agy-dropdown-subtext,#9ca3af);border:none;opacity:0.85;', text: 'OpenAI Key' });
     if (prov === 'custom_endpoint') return uiEl('span', { className: 'agy-tier-badge-sm paid', style: 'background:rgba(128,128,128,0.10);color:var(--agy-dropdown-subtext,#9ca3af);border:none;opacity:0.85;', text: 'Custom' });
+    if (prov === 'enterprise_hub') {
+        const isDark = detectSelectorDarkTheme();
+        const badgeStyle = isDark
+            ? 'background:rgba(59,130,246,0.18);color:var(--agy-blue,#60a5fa);border:none;opacity:1;'
+            : 'background:rgba(29,78,216,0.12);color:var(--agy-blue,#1d4ed8);border:none;opacity:1;';
+        return uiEl('span', { className: 'agy-tier-badge-sm paid', style: badgeStyle, text: a.boost_active ? 'Enterprise · BOOST' : (a.reserve_active ? 'Enterprise · RES' : 'Enterprise') });
+    }
     const isBad = a.license_status === 'verify_required' || a.license_status === 'no_license' || a.license_status === 'auth_failed';
     if (isBad) return null;
     const tt = String(a.tier_type || a.tier || '');
@@ -431,6 +438,11 @@ function pickRowQuotaDisplay(a) {
             rings.push({ bucket: w5, label: isDaily ? 'Codex 24h' : 'Codex 5h', pct: pctOf(w5) });
         }
         if (w7) rings.push({ bucket: w7, label: 'Codex 7d', pct: pctOf(w7) });
+    } else if (prov === 'enterprise_hub') {
+        const g5 = pickMin(qs.filter(q => q.family === 'gemini' && q.window === '5h')) || pickMin(qs.filter(q => q.window === '5h'));
+        const g7 = pickMin(qs.filter(q => q.family === 'gemini' && q.window === 'weekly')) || pickMin(qs.filter(q => q.window === 'weekly'));
+        if (g5) rings.push({ bucket: g5, label: 'Gemini 5h', pct: pctOf(g5) });
+        if (g7) rings.push({ bucket: g7, label: 'Gemini 7d', pct: pctOf(g7) });
     } else {
         // Google accounts: match v3.0.2 2-circle Gemini display (5-hour and 7d weekly for Paid Pro/Ultra; 1 circle for Free).
         // Fall back to Claude windows only when no Gemini bucket exists.

@@ -232,6 +232,68 @@ func validateTargetHostForSOCKS(addr string, allowLoopback bool) error {
 	return nil
 }
 
+type socksProxySafeDialer struct{ dialer *net.Dialer }
+
+func isBlockedSOCKSProxyIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		ip = ip4
+		if (thisNetworkNet != nil && thisNetworkNet.Contains(ip4)) || ip4.Equal(net.IPv4bcast) {
+			return true
+		}
+	}
+	return ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast()
+}
+
+func (s *socksProxySafeDialer) Dial(network, addr string) (net.Conn, error) {
+	return s.DialContext(context.Background(), network, addr)
+}
+
+func (s *socksProxySafeDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("invalid socks proxy address %q: %w", addr, err)
+	}
+	if _, err := strconv.Atoi(port); err != nil {
+		return nil, fmt.Errorf("invalid socks proxy port in %q", addr)
+	}
+	cleanHost := strings.TrimSuffix(strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]"), ".")
+	if cleanHost == "" {
+		return nil, fmt.Errorf("empty socks proxy host")
+	}
+	if cleanHost == "metadata.google.internal" || cleanHost == "metadata.goog" ||
+		strings.HasSuffix(cleanHost, ".metadata.google.internal") || strings.HasSuffix(cleanHost, ".metadata.goog") {
+		return nil, fmt.Errorf("refusing SSRF dial to cloud metadata socks proxy host %q", host)
+	}
+	ipPart, _, _ := strings.Cut(cleanHost, "%")
+	if ip := net.ParseIP(ipPart); ip != nil {
+		if isBlockedSOCKSProxyIP(ip) {
+			return nil, fmt.Errorf("refusing SSRF dial to disallowed socks proxy IP %s", ip.String())
+		}
+		return s.dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+	}
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, cleanHost)
+	if err != nil || len(addrs) == 0 {
+		return nil, fmt.Errorf("resolve socks proxy %q: %v", host, err)
+	}
+	for _, a := range addrs {
+		if isBlockedSOCKSProxyIP(a.IP) {
+			return nil, fmt.Errorf("socks proxy host %q resolved to blocked IP %s", host, a.IP.String())
+		}
+	}
+	var lastErr error
+	for _, a := range addrs {
+		conn, dErr := s.dialer.DialContext(ctx, network, net.JoinHostPort(a.IP.String(), port))
+		if dErr == nil {
+			return conn, nil
+		}
+		lastErr = dErr
+	}
+	return nil, lastErr
+}
+
 // BuildSOCKS5DialContext constructs a Context-aware SOCKS5 dialer (preserving remote DNS for socks5h://).
 func BuildSOCKS5DialContext(pURL *url.URL, opts SafeDialOptions, pFn func(*http.Request) (*url.URL, error)) (func(ctx context.Context, network, addr string) (net.Conn, error), error) {
 	if pURL == nil || pURL.Host == "" {
@@ -250,7 +312,7 @@ func BuildSOCKS5DialContext(pURL *url.URL, opts SafeDialOptions, pFn func(*http.
 		pw, _ := pURL.User.Password()
 		auth = &proxy.Auth{User: pURL.User.Username(), Password: pw}
 	}
-	baseDialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+	baseDialer := &socksProxySafeDialer{dialer: &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}}
 	dialer, err := proxy.SOCKS5("tcp", hostPort, auth, baseDialer)
 	if err != nil {
 		return nil, err

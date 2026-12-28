@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,33 +19,6 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/sharegw"
 )
 
-type clientReqCtxKey struct{}
-
-func withClientRequestCtx(ctx, clientCtx context.Context) context.Context {
-	return context.WithValue(ctx, clientReqCtxKey{}, clientCtx)
-}
-
-func clientRequestCtx(ctx context.Context) context.Context {
-	if ctx == nil {
-		return nil
-	}
-	if c, ok := ctx.Value(clientReqCtxKey{}).(context.Context); ok {
-		return c
-	}
-	return nil
-}
-
-// isClientCanceled distinguishes user/client request cancellation from internal Stall Watchdog aborts.
-func isClientCanceled(ctx context.Context, err error, wd *StreamWatchdog) bool {
-	if wd != nil && wd.Reason() != "" {
-		return false
-	}
-	if cCtx := clientRequestCtx(ctx); cCtx != nil && cCtx.Err() != nil {
-		return true
-	}
-	return errors.Is(err, context.Canceled) && ctx != nil && ctx.Err() != nil
-}
-
 const (
 	defaultCloudCodeOrigin = "https://daily-cloudcode-pa.googleapis.com"
 	defaultAiCodeOrigin    = "https://aicode.googleapis.com"
@@ -53,24 +28,6 @@ var (
 	sseBufPool = sync.Pool{New: func() any { return make([]byte, 32*1024) }}
 	reGemUsage = regexp.MustCompile(`"(promptTokenCount|cachedContentTokenCount|candidatesTokenCount|thoughtsTokenCount)"\s*:\s*(\d+)`)
 )
-
-func isAiCodeRPC(reqPath string) bool {
-	p := strings.SplitN(reqPath, "?", 2)[0]
-	return strings.Contains(p, ":fetchConfig") || strings.Contains(p, "/FetchConfig") ||
-		strings.Contains(p, ":fetchDefaultConfig") ||
-		strings.Contains(p, ":fetchLicenses") || strings.HasPrefix(p, "/v1alpha")
-}
-
-func isCloudCodeGenRPC(reqPath string) bool {
-	p := strings.SplitN(reqPath, "?", 2)[0]
-	return strings.Contains(p, "streamGenerateContent") ||
-		strings.Contains(p, "generateContent") ||
-		strings.Contains(p, "streamGenerateChat") ||
-		strings.Contains(p, "generateChat") ||
-		strings.Contains(p, "internalAtomicAgenticChat") ||
-		strings.Contains(p, "completeCode") ||
-		strings.Contains(p, "tabChat")
-}
 
 func (d *DaemonServer) getUpstreamOriginForPath(reqPath string) string {
 	if d.upstreamOrigin != "" {
@@ -124,7 +81,8 @@ func (d *DaemonServer) upstreamHTTPClientMode(_ string, allowUnauth, disableHTTP
 }
 
 func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
+	const maxCloudCodeBodyBytes = 16 << 20
+	r.Body = http.MaxBytesReader(w, r.Body, maxCloudCodeBodyBytes)
 	rawBody, err := io.ReadAll(r.Body)
 	if err != nil {
 		if isMaxBytesError(err) {
@@ -133,6 +91,25 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 		}
 		writeJSONDaemon(w, http.StatusBadRequest, map[string]string{"error": "failed to read request body"})
 		return
+	}
+	if len(rawBody) > 0 && strings.Contains(strings.ToLower(r.Header.Get("Content-Encoding")), "gzip") {
+		gr, gErr := gzip.NewReader(bytes.NewReader(rawBody))
+		if gErr != nil {
+			writeJSONDaemon(w, http.StatusBadRequest, map[string]string{"error": "invalid gzip request body"})
+			return
+		}
+		dec, dErr := io.ReadAll(io.LimitReader(gr, maxCloudCodeBodyBytes+1))
+		_ = gr.Close()
+		if dErr != nil {
+			writeJSONDaemon(w, http.StatusBadRequest, map[string]string{"error": "failed to decompress gzip request body"})
+			return
+		}
+		if len(dec) > maxCloudCodeBodyBytes {
+			writeJSONDaemon(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "decompressed request body too large"})
+			return
+		}
+		rawBody = dec
+		r.Header.Del("Content-Encoding")
 	}
 
 	reqPath := r.URL.RequestURI()
@@ -160,6 +137,32 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 	}
 	primaryRec, primaryEmail := store.ResolveAccountForCascade(reqMeta.CascadeID, clientTarget)
 	isBgUtility := isUtilityBackgroundRequest(r, reqMeta)
+	// Strict Cross-Provider Isolation: route enterprise_hub BEFORE subagent/background/distributed overrides
+	// so enterprise utility prompts (titles, summaries, commits) and subagents NEVER leak to personal accounts.
+	if primaryRec != nil && primaryRec.Provider == "enterprise_hub" {
+		if primaryRec.Email != "" {
+			primaryEmail = primaryRec.Email
+		}
+		if reqMeta.CascadeID != "" && primaryEmail != "" && isGen && !isBgUtility {
+			_ = accounts.SetChatBinding(reqMeta.CascadeID, primaryEmail, reqMeta.Model)
+		}
+		clientCtx := r.Context()
+		streamCtx, streamCancel := context.WithCancel(clientCtx)
+		defer streamCancel()
+		var wd *StreamWatchdog
+		if isGen {
+			var streamRegID string
+			if reqMeta.CascadeID != "" {
+				streamRegID = d.registerActiveStream(reqMeta.CascadeID, streamCancel)
+				defer d.unregisterActiveStream(streamRegID, reqMeta.CascadeID)
+			}
+			wd = startStreamWatchdogForActive(streamCtx, streamCancel, d.activeStreamCount())
+			defer wd.Stop()
+		}
+		r = r.WithContext(withClientRequestCtx(streamCtx, clientCtx))
+		d.handleEnterpriseHubClientProxy(w, r, primaryRec, rawBody, reqPath, isSSE, reqMeta, wd)
+		return
+	}
 	primaryRec, subModelOverride := resolveSubagentOrBackgroundRoute(r, store, reqMeta, primaryRec)
 	if subModelOverride != "" {
 		reqMeta.Model = subModelOverride
@@ -383,6 +386,10 @@ func (d *DaemonServer) orderedAccountCandidatesForModel(store *accounts.CachedSt
 		}
 		isPrimary := strings.EqualFold(rec.Email, primary.Email)
 		if !isPrimary {
+			// Strict Cross-Provider Isolation: enterprise_hub never enters personal failover pools.
+			if rec.Provider == "enterprise_hub" || primary.Provider == "enterprise_hub" {
+				continue
+			}
 			if acc, ok := snapByID[strings.ToLower(rec.Email)]; ok && !accounts.IsAccountEligible(acc) {
 				continue
 			}
@@ -426,64 +433,4 @@ func (d *DaemonServer) orderedAccountCandidatesForModel(store *accounts.CachedSt
 		out = append(out, demotedPrimary)
 	}
 	return out
-}
-
-func shouldRebindAfterFailover(primaryErr error) bool {
-	if errors.Is(primaryErr, context.Canceled) || errors.Is(primaryErr, context.DeadlineExceeded) {
-		return false
-	}
-	var upErr *UpstreamHTTPError
-	if errors.As(primaryErr, &upErr) && (upErr.Decision.StatusCode >= 500 || upErr.Decision.StatusCode == http.StatusRequestTimeout) {
-		return false
-	}
-	return true
-}
-
-// shouldRebindTierSafe keeps Paid chats anchored to Paid accounts on transient failovers to Free accounts.
-func shouldRebindTierSafe(primaryErr error, fromTierRank, toTierRank int) bool {
-	if !shouldRebindAfterFailover(primaryErr) {
-		return false
-	}
-	if fromTierRank >= 2 && toTierRank < 2 {
-		return false
-	}
-	return true
-}
-
-func inferAccountTierRank(rec *accounts.RawAccountRecord) int {
-	if rec == nil || rec.RawDoc == nil {
-		return 1
-	}
-	t1, _ := rec.RawDoc["tier_id"].(string)
-	t2, _ := rec.RawDoc["tier_type"].(string)
-	t3, _ := rec.RawDoc["tier"].(string)
-	combo := strings.ToLower(t1 + " " + t2 + " " + t3)
-	switch {
-	case strings.Contains(combo, "ultra"):
-		return 3
-	case strings.Contains(combo, "pro") || strings.Contains(combo, "plus") || strings.Contains(combo, "paid"):
-		return 2
-	case strings.Contains(combo, "free") || strings.Contains(combo, "starter"):
-		return 0
-	default:
-		return 1
-	}
-}
-
-func shouldRetryTransient5xx(status int) bool {
-	return status == http.StatusServiceUnavailable || status == http.StatusBadGateway || status == http.StatusGatewayTimeout
-}
-
-func waitTransientBackoff(ctx context.Context, d time.Duration) bool {
-	if ctx.Err() != nil {
-		return false
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return true
-	case <-ctx.Done():
-		return false
-	}
 }

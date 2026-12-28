@@ -52,7 +52,7 @@ func PreserveMasked(incoming, existing string) string {
 }
 
 var (
-	reLogSecretToken  = regexp.MustCompile(`(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}|\b(sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{10,}|ya29\.[0-9A-Za-z_.-]{10,}|1//[0-9A-Za-z_.-]{10,})`)
+	reLogSecretToken  = regexp.MustCompile(`(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}|\b(agy_ent_[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{10,}|ya29\.[0-9A-Za-z_.-]{10,}|1//[0-9A-Za-z_.-]{10,})`)
 	reCaseSecretToken = regexp.MustCompile(`\b(GOCSPX-[0-9A-Za-z_-]{10,}|AQ\.[0-9A-Za-z_.-]{10,}|eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]{4,})?)`)
 	reLogQueryKey     = regexp.MustCompile(`(?i)([?&](?:key|api_key|token|access_token|refresh_token|client_secret)=)[^&\s"']+`)
 	reJSONSecretField = regexp.MustCompile(`(?i)("(?:api_key|apiKey|access_token|accessToken|refresh_token|refreshToken|client_secret|clientSecret|id_token|x-api-key|x-codeium-csrf-token|x-goog-api-key)"\s*:\s*)"[^"]+"`)

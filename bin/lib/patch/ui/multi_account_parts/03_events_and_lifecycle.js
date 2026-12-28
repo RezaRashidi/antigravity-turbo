@@ -275,6 +275,9 @@ _bindScopeListener(window, 'antigravity:account-switched', (ev) => {
         void fetchState(false, false);
     }
 });
+_bindScopeListener(window, 'antigravity:accounts-updated', () => {
+    void fetchState(true, false);
+});
 if (_selectorScope) {
     window.__antigravitySelectorDispose = () => _selectorScope.dispose();
     if (typeof window.addEventListener === 'function') {

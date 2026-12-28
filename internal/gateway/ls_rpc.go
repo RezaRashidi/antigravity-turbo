@@ -133,11 +133,11 @@ func (d *DaemonServer) refreshLSModelsAsync() bool {
 	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
 		return false
 	}
-	ls := discoverLocalLS()
-	if ls.Port <= 0 || ls.CSRF == "" {
-		return false
-	}
 	go func() {
+		ls := discoverLocalLS()
+		if ls.Port <= 0 || ls.CSRF == "" {
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 4500*time.Millisecond)
 		defer cancel()
 		_ = callLSGetAvailableModels(ctx, ls)

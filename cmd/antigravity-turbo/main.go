@@ -95,6 +95,7 @@ func buildRootCmd() *cobra.Command {
 		newCleanDataCmd(),
 		newModelsCmd(),
 		newMCPMediaCmd(),
+		newEnterpriseCmd(),
 	)
 
 	return root

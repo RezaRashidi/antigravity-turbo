@@ -961,6 +961,7 @@ function renderModalBody(opts = {}) {
         codex: ['OpenAI Codex', 'Manage ChatGPT Codex OAuth & CLI imported sessions.'],
         gemini_key: ['Gemini Key', 'Manage paid Google Gemini API keys for fallback routing.'],
         media_voice: ['Media & Voice', 'Standalone Gemini TTS, Lyria Music (v1beta), and Image models with multi-key load balancing.'],
+        enterprise: ['Enterprise Hub', 'Connect to your organization Antigravity Enterprise Hub server with personal Gemini & Claude quotas.'],
         rtl: ['RTL & Reading', 'Configure right-to-left typography and font preferences.'],
         flags: ['Flags & Usage', 'Feature flags, model pricing, and usage telemetry.'],
         backups: ['Backups & Data', 'Manage local patch backups and configuration snapshots.'],
@@ -986,6 +987,7 @@ function renderModalBody(opts = {}) {
     else if (activeTab === 'codex') renderCodexTab(lastTurboState, nodes);
     else if (activeTab === 'gemini_key') renderGeminiKeyTab(lastTurboState, nodes);
     else if (activeTab === 'media_voice') renderMediaVoiceTab(lastTurboState, nodes);
+    else if (activeTab === 'enterprise') renderEnterpriseTab(lastTurboState, nodes);
     else if (activeTab === 'patches') renderPatchesAndUpdatesTab(info, lastTurboState, nodes);
     else if (activeTab === 'rtl') renderRtlTab(lastTurboState, nodes);
     else if (activeTab === 'flags') renderFlagsAndUsageTab(lastTurboState, nodes);
@@ -1067,6 +1069,7 @@ function openUpdaterModal() {
             ['codex', 'OpenAI Codex'],
             ['gemini_key', 'Gemini Key'],
             ['media_voice', 'Media & Voice'],
+            ['enterprise', 'Enterprise Hub'],
         ]],
         ['System', [
             ['backups', 'Backups & Data'],

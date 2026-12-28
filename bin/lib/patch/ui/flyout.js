@@ -36,6 +36,29 @@
         return fallback;
     }
 
+    function sanitizeEnterprisePortalUrl(raw) {
+        if (!raw || typeof raw !== 'string') return '';
+        try {
+            const u = new URL(raw.trim());
+            const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+            if (!host) return '';
+            if (u.protocol === 'https:') return u.toString();
+            if (u.protocol === 'http:') {
+                if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return u.toString();
+                const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+                if (m) {
+                    const a = Number(m[1]), b = Number(m[2]), c = Number(m[3]), d = Number(m[4]);
+                    if (a <= 255 && b <= 255 && c <= 255 && d <= 255) {
+                        if (a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31)) {
+                            return u.toString();
+                        }
+                    }
+                }
+            }
+        } catch (_) {}
+        return '';
+    }
+
     function formatRateLimitNotice(acc) {
         const rl = acc && acc.rate_limit_error;
         if (!rl || typeof rl !== 'object') return null;
@@ -87,6 +110,14 @@
         const provider = String(acc?.provider || 'google_oauth');
         const rawEmail = String(acc.display_email || acc.email || 'Account');
         const actionEmail = String(acc.email || rawEmail);
+        if (provider === 'enterprise_hub') {
+            const pLabel = acc.enterprise_org ? `Enterprise • ${acc.enterprise_org}` : 'Antigravity Enterprise Hub';
+            const badgeText = acc.reserve_active ? 'RESERVE' : (acc.boost_active ? 'BOOST' : 'ENTERPRISE');
+            const modelCount = Number((acc.available_models && acc.available_models.length) || acc.model_count || 0) || 0;
+            const rawErr = String(acc.license_message || acc.refresh_error || '');
+            const portalUrl = acc.enterprise_url ? `${String(acc.enterprise_url).replace(/\/+$/, '')}/enterprise/me` : '';
+            return { rawEmail, actionEmail, rawPlanName: pLabel, badgeText, modelCount, errDetail: rawErr, safeUrl: sanitizeEnterprisePortalUrl(portalUrl), actionLabel: 'My Portal' };
+        }
         if (provider === 'codex_oauth' || provider === 'openai_api_key' || provider === 'gemini_api_key' || provider === 'custom_endpoint') {
             let pLabel = 'OpenAI API Key';
             if (provider === 'codex_oauth') {
@@ -284,11 +315,18 @@
         const uq = dedupeQuotas(quotas);
         if (!uq.length) return null;
         const inferFam = (q) => q.family || (/claude|gpt/i.test(q.group || '') ? 'claude' : (/image/i.test(q.group || '') ? 'image' : (/gemini/i.test(q.group || '') ? 'gemini' : '')));
+        const winRank = (b) => {
+            const w = String(b?.window || b?.label || '').trim();
+            if (/week|7d/i.test(w)) return 0;
+            if (/5h|five\s*hour/i.test(w)) return 1;
+            return 2;
+        };
+        const sortWin = (arr) => arr.slice().sort((a, b) => winRank(a) - winRank(b));
         const codexBuckets = uq.filter(q => inferFam(q) === 'codex_5h' || inferFam(q) === 'codex_7d');
-        const gemini = uq.filter(q => inferFam(q) === 'gemini');
-        const argon = uq.filter(q => inferFam(q) === 'argon');
-        const claude = uq.filter(q => inferFam(q) === 'claude');
-        const other = uq.filter(q => { const f = inferFam(q); return f !== 'gemini' && f !== 'argon' && f !== 'claude' && f !== 'image' && f !== 'codex_5h' && f !== 'codex_7d'; });
+        const gemini = sortWin(uq.filter(q => inferFam(q) === 'gemini'));
+        const argon = sortWin(uq.filter(q => inferFam(q) === 'argon'));
+        const claude = sortWin(uq.filter(q => inferFam(q) === 'claude'));
+        const other = sortWin(uq.filter(q => { const f = inferFam(q); return f !== 'gemini' && f !== 'argon' && f !== 'claude' && f !== 'image' && f !== 'codex_5h' && f !== 'codex_7d'; }));
         const grpNodes = [];
         if (codexBuckets.length) grpNodes.push(buildGroupEl('ChatGPT Codex Limits', codexBuckets));
         if (gemini.length) grpNodes.push(buildGroupEl('Gemini Models', gemini));
@@ -317,13 +355,16 @@
 
         const provType = String(acc?.provider || 'google_oauth');
         const isCustomEpDom = provType === 'custom_endpoint';
-        const isNonGoogleDom = provType !== 'google_oauth';
+        const isEntDom = provType === 'enterprise_hub';
+        const isNonGoogleDom = provType !== 'google_oauth' && !isEntDom;
         const domTitle = isCustomEpDom ? 'Custom Endpoint' : (isNonGoogleDom ? 'Provider Details' : 'Usage limits');
         const domSubNote = acc.is_primary
             ? domEl('div', { style: 'font-size:11px;color:var(--agy-dropdown-subtext);opacity:0.78;font-weight:500;margin-top:2px;', text: '★ Primary Account (Native Session)' })
             : domEl('div', {
                 style: isNonGoogleDom ? 'font-size:11px;opacity:0.72;margin-top:2px;' : 'font-size:11px;opacity:0.6;margin-top:2px;',
-                text: isCustomEpDom ? 'Isolated URL Account • Models load when active' : (isNonGoogleDom ? 'Direct Provider Account' : 'Secondary Account'),
+                text: isEntDom
+                    ? (acc.enterprise_org ? `Enterprise · ${acc.enterprise_org}` : 'Enterprise Account')
+                    : (isCustomEpDom ? 'Isolated URL Account • Models load when active' : (isNonGoogleDom ? 'Direct Provider Account' : 'Secondary Account')),
             });
 
         nodes.push(domEl('div', { className: 'agy-usage-flyout-header' }, [
@@ -548,6 +589,12 @@
         }
 
         nodes.push(domEl('div', { className: 'agy-usage-footer', style: 'display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;' }, [
+            (isEntDom && safeUrl) ? domEl('a', {
+                className: 'agy-flyout-verify-link',
+                style: 'display:inline-flex;align-items:center;padding:4px 9px;border-radius:6px;background:rgba(59,130,246,0.14);color:var(--agy-blue,#1d4ed8);text-decoration:none;font-size:11px;font-weight:600;',
+                text: `${actionLabel} ↗`,
+                attrs: { href: safeUrl, target: '_blank', rel: 'noopener noreferrer', 'data-url': safeUrl },
+            }) : null,
             (!acc.is_primary && provType === 'google_oauth') ? domEl('button', {
                 className: 'agy-flyout-primary-btn',
                 text: '★ Make Primary',

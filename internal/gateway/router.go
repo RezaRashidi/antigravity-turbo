@@ -131,6 +131,10 @@ func (p *RouterPool) IsFailoverCompatible(sourceAcc, candidateAcc AccountRef) bo
 	if candProv == "" {
 		candProv = "google_oauth"
 	}
+	// Strict Cross-Provider Isolation: enterprise_hub never fails over into personal accounts or vice versa.
+	if srcProv == "enterprise_hub" || candProv == "enterprise_hub" {
+		return false
+	}
 	if candProv == srcProv {
 		return true
 	}

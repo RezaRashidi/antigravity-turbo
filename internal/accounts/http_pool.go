@@ -1,17 +1,27 @@
 package accounts
 
 import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"golang.org/x/net/http2"
 )
 
 var (
@@ -36,9 +46,10 @@ var (
 		IdleConnTimeout:     90 * time.Second,
 	}
 
-	transportPoolMu     sync.Mutex
-	codexTransportPool  = map[string]*http.Transport{}
-	customTransportPool = map[string]http.RoundTripper{}
+	transportPoolMu         sync.Mutex
+	codexTransportPool      = map[string]*http.Transport{}
+	customTransportPool     = map[string]http.RoundTripper{}
+	enterpriseTransportPool = map[string]*http.Transport{}
 )
 
 func httpClient(timeout time.Duration) *http.Client {
@@ -94,6 +105,12 @@ func ResetProxyTransportPools() {
 		}
 	}
 	clear(customTransportPool)
+	for _, tr := range enterpriseTransportPool {
+		if tr != nil {
+			tr.CloseIdleConnections()
+		}
+	}
+	clear(enterpriseTransportPool)
 	transportPoolMu.Unlock()
 	sharedDefaultTransport.CloseIdleConnections()
 	sharedLoopbackTLSTransport.CloseIdleConnections()
@@ -211,4 +228,186 @@ func boolKey(b bool) string {
 		return "1"
 	}
 	return "0"
+}
+
+func normalizeEnterpriseTLSPin(tlsPinSHA256 string) string {
+	return strings.ToLower(strings.TrimSpace(strings.ReplaceAll(tlsPinSHA256, ":", "")))
+}
+
+func isValidSHA256HexPin(pin string) bool {
+	if len(pin) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(pin)
+	return err == nil
+}
+
+func buildEnterpriseTLSConfig(pin string, isLAN bool) *tls.Config {
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if pin == "" {
+		return tlsCfg
+	}
+	// On LAN targets, allow self-signed certs verified by exact SPKI pin.
+	// On public targets, keep InsecureSkipVerify=false so BOTH WebPKI and SPKI pin are enforced.
+	tlsCfg.InsecureSkipVerify = isLAN
+	validPin := isValidSHA256HexPin(pin)
+	tlsCfg.VerifyConnection = func(cs tls.ConnectionState) error {
+		if !validPin {
+			return fmt.Errorf("invalid TLS SPKI SHA-256 pin format (expected 64 hex chars)")
+		}
+		if len(cs.PeerCertificates) == 0 {
+			return fmt.Errorf("missing peer certificate")
+		}
+		spki, err := x509.MarshalPKIXPublicKey(cs.PeerCertificates[0].PublicKey)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(spki)
+		got := hex.EncodeToString(sum[:])
+		if subtle.ConstantTimeCompare([]byte(got), []byte(pin)) != 1 {
+			return fmt.Errorf("TLS SPKI pin mismatch (got %s)", got[:16])
+		}
+		return nil
+	}
+	return tlsCfg
+}
+
+// safeEnterpriseLANDialContext dials loopback and RFC1918 LAN targets only,
+// blocking cloud metadata (169.254.0.0/16), unspecified, multicast, and public IPs at dial time.
+func safeEnterpriseLANDialContext(timeout time.Duration) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+	checkLANIP := func(ip net.IP) error {
+		if ip == nil {
+			return errors.New("nil IP")
+		}
+		if ip4 := ip.To4(); ip4 != nil {
+			ip = ip4
+		}
+		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+			return fmt.Errorf("refusing LAN dial to disallowed IP %s", ip.String())
+		}
+		if ip.IsLoopback() || ip.IsPrivate() {
+			return nil
+		}
+		return fmt.Errorf("refusing LAN dial to non-LAN IP %s", ip.String())
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid dial address %q: %w", addr, err)
+		}
+		if _, err := strconv.Atoi(port); err != nil {
+			return nil, fmt.Errorf("invalid port in %q", addr)
+		}
+		cleanHost := strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+		if cleanHost == "" {
+			return nil, fmt.Errorf("empty dial host")
+		}
+		if ip := net.ParseIP(cleanHost); ip != nil {
+			if err := checkLANIP(ip); err != nil {
+				return nil, err
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		}
+		addrs, err := net.DefaultResolver.LookupIPAddr(ctx, cleanHost)
+		if err != nil {
+			return nil, fmt.Errorf("resolve %q: %w", host, err)
+		}
+		if len(addrs) == 0 {
+			return nil, fmt.Errorf("no IP addresses for %q", host)
+		}
+		for _, a := range addrs {
+			if err := checkLANIP(a.IP); err != nil {
+				return nil, fmt.Errorf("LAN host %q resolved to blocked IP: %w", host, err)
+			}
+		}
+		var lastErr error
+		for _, a := range addrs {
+			conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(a.IP.String(), port))
+			if dErr == nil {
+				return conn, nil
+			}
+			lastErr = dErr
+		}
+		return nil, lastErr
+	}
+}
+
+func enterpriseHTTPTransport(tlsPinSHA256 string, isLAN bool) *http.Transport {
+	pin := normalizeEnterpriseTLSPin(tlsPinSHA256)
+	mode, proxyStr := readProxyModeAndURL()
+	var pFn func(*http.Request) (*url.URL, error)
+	proxySig := ""
+	if !isLAN && mode != "direct" && mode != "tun" {
+		if proxyStr == "" {
+			if resolved := netprobe.ResolveProxyFunc(); resolved != nil {
+				pFn = resolved
+				proxySig, _ = netprobe.ResolveProxySignatureAndAddrs(pFn)
+			}
+		} else if u, err := url.Parse(proxyStr); err == nil && u.Host != "" {
+			pFn = http.ProxyURL(u)
+			proxySig = proxyStr
+		}
+	}
+	key := strings.Join([]string{boolKey(isLAN), pin, mode, proxyStr, proxySig}, "\x00")
+
+	transportPoolMu.Lock()
+	if tr, ok := enterpriseTransportPool[key]; ok {
+		transportPoolMu.Unlock()
+		return tr
+	}
+	transportPoolMu.Unlock()
+
+	tr := &http.Transport{
+		TLSClientConfig:       buildEnterpriseTLSConfig(pin, isLAN),
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       45 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		ResponseHeaderTimeout: 300 * time.Second,
+		ForceAttemptHTTP2:     pin == "",
+	}
+	if isLAN {
+		tr.Proxy = nil
+		tr.DialContext = safeEnterpriseLANDialContext(10 * time.Second)
+	} else {
+		safeOpts := netprobe.SafeDialOptions{Timeout: 10 * time.Second, AllowLoopback: false}
+		if pFn != nil {
+			if err := netprobe.ConfigureTransportProxy(tr, pFn, safeOpts); err != nil {
+				tr.Proxy = nil
+				tr.DialContext = netprobe.NewSafeDialContext(safeOpts)
+			}
+		} else {
+			tr.Proxy = nil
+			tr.DialContext = netprobe.NewSafeDialContext(safeOpts)
+		}
+	}
+	if pin == "" {
+		if h2t, err := http2.ConfigureTransports(tr); err == nil && h2t != nil {
+			h2t.ReadIdleTimeout = 30 * time.Second
+			h2t.PingTimeout = 15 * time.Second
+		}
+	}
+
+	transportPoolMu.Lock()
+	if existing, ok := enterpriseTransportPool[key]; ok {
+		transportPoolMu.Unlock()
+		tr.CloseIdleConnections()
+		return existing
+	}
+	if len(enterpriseTransportPool) >= 16 {
+		for _, old := range enterpriseTransportPool {
+			if old != nil {
+				old.CloseIdleConnections()
+			}
+		}
+		clear(enterpriseTransportPool)
+	}
+	enterpriseTransportPool[key] = tr
+	transportPoolMu.Unlock()
+	return tr
 }

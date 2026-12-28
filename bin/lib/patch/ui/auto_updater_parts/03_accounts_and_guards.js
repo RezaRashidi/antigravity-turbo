@@ -32,6 +32,17 @@ function renderAccountsTab(turboState, nodes) {
         showToast(r?.ok ? 'Complete Google login in browser; click Refresh once done' : (r?.error || 'Could not start Google OAuth'), r?.ok ? 'ok' : 'err');
     });
 
+    const addEnterpriseBtn = domEl('button', {
+        className: 'tb-btn sec',
+        type: 'button',
+        text: '+ Enterprise Hub',
+    });
+    addEnterpriseBtn.addEventListener('click', () => {
+        activeTab = 'enterprise';
+        scrollResetPending = true;
+        renderModalBody();
+    });
+
     const sharedBtn = domEl('button', {
         className: isSharedScope ? 'tb-btn' : 'tb-btn warn',
         type: 'button',
@@ -200,7 +211,7 @@ function renderAccountsTab(turboState, nodes) {
     const activeIdeDisp = getTurboAccountNameByEmail(activeIdeEmail) || 'None';
     nodes.push(domEl('div', { className: 'tb-card' }, [
         domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;' }, [
-            domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;' }, [addGoogleBtn, sharedBtn]),
+            domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;' }, [addGoogleBtn, addEnterpriseBtn, sharedBtn]),
             domEl('div', {
                 text: isSharedScope ? 'Shared Vault (:41999) — switching updates both App & IDE' : 'Separate Mode — assign different accounts to App & IDE',
                 style: 'font-size:13.5px;color:var(--tb-muted);',

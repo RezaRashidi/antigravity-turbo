@@ -19,7 +19,10 @@ func resolveActiveGoogleAccount(store *accounts.CachedStore) *accounts.RawAccoun
 		return nil
 	}
 	cand, _ := store.ResolveAccountForCascade("", "")
-	if cand != nil && (cand.Provider == "google_oauth" || cand.Provider == "") {
+	if cand != nil {
+		if cand.Provider != "" && cand.Provider != "google_oauth" {
+			return nil
+		}
 		return cand
 	}
 	for _, g := range store.Ordered {
@@ -40,6 +43,17 @@ func isGRPCHopHeader(k string) bool {
 }
 
 func (d *DaemonServer) handleAiCodeGRPC(w http.ResponseWriter, r *http.Request) {
+	store := accounts.GetCachedStore()
+	if store != nil {
+		// Strict Cross-Provider Isolation: when a non-Google provider is active
+		// (enterprise_hub, codex_oauth, gemini_api_key, custom_endpoint, etc.),
+		// NEVER fall back to personal Google tokens and NEVER dial aicode.googleapis.com.
+		if cand, _ := store.ResolveAccountForCascade("", ""); cand != nil && cand.Provider != "" && cand.Provider != "google_oauth" {
+			writeGRPCUnimplemented(w, "aicode gRPC unavailable for provider "+cand.Provider)
+			return
+		}
+	}
+
 	reqPath := r.URL.Path
 	origin := d.getUpstreamOriginForPath(reqPath)
 	targetURL := origin + reqPath
@@ -65,7 +79,6 @@ func (d *DaemonServer) handleAiCodeGRPC(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	store := accounts.GetCachedStore()
 	if cand := resolveActiveGoogleAccount(store); cand != nil {
 		tok := cand.AccessToken.Raw()
 		if tok == "" || (!cand.Expiry.IsZero() && time.Until(cand.Expiry) < 2*time.Minute) {
@@ -136,6 +149,13 @@ func (d *DaemonServer) handleAiCodeGRPC(w http.ResponseWriter, r *http.Request) 
 func writeGRPCUnavailable(w http.ResponseWriter, msg string) {
 	w.Header().Set("Content-Type", "application/grpc")
 	w.Header().Set("Grpc-Status", "14")
+	w.Header().Set("Grpc-Message", msg)
+	w.WriteHeader(http.StatusOK)
+}
+
+func writeGRPCUnimplemented(w http.ResponseWriter, msg string) {
+	w.Header().Set("Content-Type", "application/grpc")
+	w.Header().Set("Grpc-Status", "12")
 	w.Header().Set("Grpc-Message", msg)
 	w.WriteHeader(http.StatusOK)
 }
