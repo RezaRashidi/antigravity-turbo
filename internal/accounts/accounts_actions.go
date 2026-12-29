@@ -53,12 +53,14 @@ func SmartSwitchTarget(target string) (string, error) {
 	return "", fmt.Errorf("no healthy account with remaining quota found")
 }
 
-// SetPrimary promotes email as primary both via live router and in accounts/*.json.
+// SetPrimary promotes email as primary both via live router and in accounts/*.json,
+// and syncs active default bindings so Startup Default and Active Default stay aligned.
 func SetPrimary(email string) error {
 	target := strings.TrimSpace(email)
 	if target == "" {
 		return fmt.Errorf("email required")
 	}
+	matched := ""
 	for _, fp := range findAccountFiles() {
 		unlock := lockAccountPath(fp)
 		raw, err := os.ReadFile(fp)
@@ -77,9 +79,32 @@ func SetPrimary(email string) error {
 			continue
 		}
 		isTarget := strings.EqualFold(em, target)
+		if isTarget {
+			matched = em
+		}
 		doc["is_primary"] = isTarget
 		_ = writeJSONFileAtomic(fp, doc)
 		unlock()
+	}
+	if matched != "" {
+		_ = mutateBindings(func(b map[string]any) bool {
+			shared := true
+			if v, ok := b["__shared_app_ide"].(bool); ok {
+				shared = v
+			}
+			b["__active_account"] = matched
+			b["__active_app_account"] = matched
+			if shared {
+				b["__active_ide_account"] = matched
+			}
+			b["__default__"] = map[string]any{
+				"cascade_id": "__default__",
+				"email":      matched,
+				"model":      "",
+				"updated_at": time.Now().UTC().Format(time.RFC3339),
+			}
+			return true
+		})
 	}
 	_, _, _ = postRouterJSON("/api/multi-account/set-primary", map[string]string{"email": target}, 2500*time.Millisecond)
 	return nil

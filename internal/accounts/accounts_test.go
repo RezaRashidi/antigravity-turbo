@@ -32,6 +32,24 @@ func TestAccountsLoadSetPrimarySetActiveAndMoveOrder(t *testing.T) {
 	if err := SetPrimary("user2@example.com"); err != nil {
 		t.Fatalf("SetPrimary failed: %v", err)
 	}
+	if snapMid := LoadSnapshot(); snapMid.ActiveDefault != "user2@example.com" || snapMid.ActiveApp != "user2@example.com" {
+		t.Fatalf("expected SetPrimary to sync ActiveDefault/ActiveApp to user2@example.com, got %+v", snapMid)
+	}
+	if err := SetSharedAppIde(false); err != nil {
+		t.Fatalf("SetSharedAppIde failed: %v", err)
+	}
+	if err := SetActiveTarget("user1@example.com", "ide"); err != nil {
+		t.Fatalf("SetActiveTarget(ide) failed: %v", err)
+	}
+	if err := SetPrimary("user2@example.com"); err != nil {
+		t.Fatalf("SetPrimary (unshared) failed: %v", err)
+	}
+	if snapUnshared := LoadSnapshot(); snapUnshared.ActiveApp != "user2@example.com" || snapUnshared.ActiveIde != "user1@example.com" {
+		t.Fatalf("expected SetPrimary to preserve separate IDE account when unshared, got app=%q ide=%q", snapUnshared.ActiveApp, snapUnshared.ActiveIde)
+	}
+	if err := SetSharedAppIde(true); err != nil {
+		t.Fatalf("SetSharedAppIde(true) failed: %v", err)
+	}
 	if err := SetActive("user2@example.com"); err != nil {
 		t.Fatalf("SetActive failed: %v", err)
 	}

@@ -339,7 +339,16 @@ func (d *DaemonServer) handleAccountPrimary(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	accounts.InvalidateCache()
-	writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "accounts": d.accountsLoad().Accounts})
+	after := d.accountsLoad()
+	d.EmitUIEvent(UIEvent{Type: "accounts_updated", Reason: "set_primary"})
+	_ = d.refreshLSModelsAsync()
+	writeJSONDaemon(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"accounts":       after.Accounts,
+		"active_default": after.ActiveDefault,
+		"active_app":     after.ActiveApp,
+		"active_ide":     after.ActiveIde,
+	})
 }
 
 func (d *DaemonServer) handleAccountOrder(w http.ResponseWriter, r *http.Request) {
