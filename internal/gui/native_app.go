@@ -63,6 +63,16 @@ func logStartupEvent(msg string) {
 
 // RunNativeWindow opens the desktop GUI window powered by OS default fonts and Material Design 3 styling.
 func RunNativeWindow(appDirOverride, ideDirOverride string) error {
+	releaseLock := func() {}
+	if os.Getenv("ANTIGRAVITY_ALLOW_MULTI_GUI") != "1" {
+		var ok bool
+		releaseLock, ok = acquireSingleInstanceLock()
+		if !ok {
+			logStartupEvent("Another Antigravity Turbo GUI instance is already running; exiting duplicate launch")
+			return nil
+		}
+	}
+	defer releaseLock()
 	logStartupEvent("RunNativeWindow start v" + version.Current() + " os=" + runtime.GOOS + " arch=" + runtime.GOARCH)
 	errCh := make(chan error, 1)
 	go func() {
@@ -70,6 +80,7 @@ func RunNativeWindow(appDirOverride, ideDirOverride string) error {
 			if r := recover(); r != nil {
 				pErr := fmt.Errorf("gui panic: %v", r)
 				ReportStartupError("Antigravity Turbo Crash", pErr)
+				releaseLock()
 				errCh <- pErr
 				os.Exit(1)
 			}
@@ -111,9 +122,11 @@ func RunNativeWindow(appDirOverride, ideDirOverride string) error {
 		})
 		if err != nil {
 			ReportStartupError("Antigravity Turbo Startup Error", err)
+			releaseLock()
 			errCh <- err
 			os.Exit(1)
 		}
+		releaseLock()
 		errCh <- nil
 		os.Exit(0)
 	}()
