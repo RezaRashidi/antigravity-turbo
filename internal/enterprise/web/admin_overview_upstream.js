@@ -304,11 +304,46 @@
         ]),
       ]),
       enabledUp === 0 ? el('div', { className: 'ent-msg err', text: 'No upstream Google account connected yet. Open "Upstream Pool" to add account(s) to the isolated pool.' }) : null,
-      el('div', { className: 'ent-card' }, [el('h3', { text: 'System Usage Summary' }), stats]),
-      liveCard,
-      el('div', { className: 'ent-card ent-col' }, [el('h3', { text: 'Upstream Account Pool Quotas' }), ...poolCards]),
       el('div', { className: 'ent-card' }, [
-        el('h3', { text: 'Per-User Usage Snapshot' }),
+        el('div', { className: 'ent-turns-hdr' }, [
+          el('div', { className: 'ent-row' }, [
+            el('h3', { text: 'System Usage Summary' }),
+            state.overviewLastUpdated ? el('span', { className: 'ent-turns-status', text: `Updated ${state.overviewLastUpdated}` }) : null,
+          ]),
+        ]),
+        stats,
+      ]),
+      liveCard,
+      el('div', { className: 'ent-card ent-col' }, [
+        el('div', { className: 'ent-turns-hdr' }, [
+          el('div', { className: 'ent-row' }, [
+            el('h3', { text: 'Upstream Account Pool Quotas' }),
+            el('span', { className: 'ent-turns-status', text: state.overviewLastUpdated ? `Backend cache (no Google call) · ${state.overviewLastUpdated}` : 'Backend cache (no Google call)' }),
+          ]),
+          el('div', { className: 'ent-turns-controls' }, [
+            el('button', {
+              className: 'ent-btn sm secondary',
+              text: 'Refresh',
+              onClick: async () => { await refreshOverviewData(); render(); },
+            }),
+          ]),
+        ]),
+        ...poolCards,
+      ]),
+      el('div', { className: 'ent-card' }, [
+        el('div', { className: 'ent-turns-hdr' }, [
+          el('div', { className: 'ent-row' }, [
+            el('h3', { text: 'Per-User Usage Snapshot' }),
+            state.overviewLastUpdated ? el('span', { className: 'ent-turns-status', text: `Updated ${state.overviewLastUpdated}` }) : null,
+          ]),
+          el('div', { className: 'ent-turns-controls' }, [
+            el('button', {
+              className: 'ent-btn sm secondary',
+              text: 'Refresh',
+              onClick: async () => { await refreshOverviewData(); render(); },
+            }),
+          ]),
+        ]),
         userCards.length === 0
           ? el('div', { className: 'ent-muted', text: 'No enterprise users yet.' })
           : el('div', { className: 'ent-user-snap-grid' }, userCards),
@@ -500,6 +535,7 @@
     ]);
   }
 
+  NS.refreshOverviewData = refreshOverviewData;
   NS.renderOverview = renderOverview;
   NS.renderUpstreamAccounts = renderUpstreamAccounts;
   NS.syncOverviewTimer = syncOverviewTimer;

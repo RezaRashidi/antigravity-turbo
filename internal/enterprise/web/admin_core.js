@@ -588,6 +588,9 @@
         state.upstreamIsolatedDir = up.data.isolated_dir || '';
       }
       if (us.data.ok) state.users = us.data.users || [];
+      const dt = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      state.overviewLastUpdated = `${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
     } else if (state.tab === 'upstream') {
       const [up, cfg, px] = await Promise.all([
         api('/enterprise/api/admin/upstream', 'GET'),
@@ -840,8 +843,11 @@
 
     document.addEventListener('visibilitychange', async () => {
       if (document.hidden || !state.authed) return;
-      if (state.tab === 'usage' && state.usageSubTab === 'turns' && state.usageAutoRefresh && (state.usageFilters.page || 1) <= 1) {
-        const NS = window.__agyEntAdmin;
+      const NS = window.__agyEntAdmin;
+      if (state.tab === 'overview' && state.overviewAutoRefresh && NS.refreshOverviewData) {
+        const ok = await NS.refreshOverviewData();
+        if (ok && state.tab === 'overview') render();
+      } else if (state.tab === 'usage' && state.usageSubTab === 'turns' && state.usageAutoRefresh && (state.usageFilters.page || 1) <= 1) {
         await fetchUsageTurns({ silent: true, highlightNew: true });
         if (state.tab === 'usage' && state.usageSubTab === 'turns' && NS.updateUsageTurnsInPlace) {
           NS.updateUsageTurnsInPlace();

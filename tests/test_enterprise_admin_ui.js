@@ -269,6 +269,7 @@ test('all admin UI bundles render overview (with live stream speeds), users, and
     assert.match(ovText, /Live Active Streams \(3\)/);
     assert.match(ovText, /~200 tok\/s total/);
     assert.match(ovText, /thinking 4s/);
+    assert.match(ovText, /Backend cache \(no Google call\)/);
 
     NS.state.tab = 'usage';
     NS.state.usageSubTab = 'analytics';
