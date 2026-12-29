@@ -17,7 +17,7 @@ const (
 	// StrictZeroUnsafeCSP blocks inline scripts, eval, external origins, framing, and base-uri hijacking.
 	StrictZeroUnsafeCSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 
-	maxJSONDepth          = 32
+	maxJSONDepth          = 64
 	maxRateLimiterEntries = 8192
 )
 

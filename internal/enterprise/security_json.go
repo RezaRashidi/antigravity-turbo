@@ -48,7 +48,7 @@ func DecodeStrictJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, ds
 	return nil
 }
 
-// ValidateStrictJSONZeroTree validates RFC 8259 syntax, max nesting depth (<= 32), and rejects duplicate
+// ValidateStrictJSONZeroTree validates RFC 8259 syntax, max nesting depth (<= 64), and rejects duplicate
 // object keys at every depth in a single streaming pass WITHOUT allocating a map[string]any AST.
 func ValidateStrictJSONZeroTree(raw []byte) error {
 	trimmed := bytes.TrimSpace(raw)

@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/tidwall/gjson"
 )
@@ -140,5 +142,146 @@ func TestRewriteCloudCodeBodyPreservesRulesGeminiMDAndMCPTools(t *testing.T) {
 	}
 	if got := gjson.GetBytes(out, "request.sessionId").String(); got == "raw-session-123" || got == "" {
 		t.Fatalf("expected HMAC-namespaced sessionId, got %q", got)
+	}
+}
+
+func TestEnterpriseFetchConfigUsesGetAiCodeAndPreservesRulesMCPFlags(t *testing.T) {
+	hub, _ := setupTestHub(t, &mockUpstream{})
+	u, err := hub.Store().CreateUser(t.Context(), CreateUserInput{
+		Username:    "rulesuser",
+		DisplayName: "Rules User",
+		Password:    "SuperStrongPass!1",
+		UseBaseline: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainTok, _, err := hub.Tokens().IssueToken(t.Context(), u.ID, "client", "test", 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Cold/offline upstream fallback must STILL enable Rules/GEMINI.md/MCP/Plugin/Skill/Hooks/Workflow flags.
+	reqCold := httptest.NewRequest(http.MethodGet, "/enterprise/v1alpha:fetchConfig", nil)
+	reqCold.Header.Set("Authorization", "Bearer "+plainTok)
+	recCold := httptest.NewRecorder()
+	hub.Handler().ServeHTTP(recCold, reqCold)
+	if recCold.Code != http.StatusOK {
+		t.Fatalf("cold fetchConfig status = %d, want 200", recCold.Code)
+	}
+	coldBody := recCold.Body.String()
+	for _, want := range []string{
+		"enable-customization-kind-rule",
+		"enable-customization-kind-mcp",
+		"enable-customization-kind-plugin",
+		"enable-customization-kind-skill",
+		"enable-customization-kind-hooks",
+		"enable-customization-kind-workflow",
+		"mcp-lazy-load-tools",
+	} {
+		if !strings.Contains(coldBody, want) {
+			t.Fatalf("cold fallback fetchConfig missing %q: %s", want, coldBody)
+		}
+	}
+
+	// 2. fetchCodeCustomizationState matches Google consumer account response {"state":"DISABLED"}.
+	reqCust := httptest.NewRequest(http.MethodPost, "/enterprise/v1internal:fetchCodeCustomizationState", bytes.NewReader([]byte(`{}`)))
+	reqCust.Header.Set("Authorization", "Bearer "+plainTok)
+	recCust := httptest.NewRecorder()
+	hub.Handler().ServeHTTP(recCust, reqCust)
+	if recCust.Code != http.StatusOK || gjson.GetBytes(recCust.Body.Bytes(), "state").String() != "DISABLED" {
+		t.Fatalf("fetchCodeCustomizationState got %d %s, want 200 state=DISABLED", recCust.Code, recCust.Body.String())
+	}
+
+	// 3. Live IsolatedUpstreamPool.GetExperimentsJSON MUST hit GET /v1alpha:fetchConfig on aiCodeOrigin
+	//    and POST /v1internal:listExperiments on cloudCodeOrigin, stripping PII while preserving surface configs.
+	var gotFetchConfigGet atomic.Int32
+	var gotListExpPost atomic.Int32
+	aiCodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1alpha:fetchConfig" {
+			t.Errorf("unexpected aiCode request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		gotFetchConfigGet.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"email": "upstream-secret@example.com",
+			"experimentConfig": {
+				"enabledExperimentIds": ["1001", "1002"],
+				"experimentFlags": [
+					{"name": "enable-customization-kind-rule", "boolValue": true},
+					{"name": "enable-customization-kind-mcp", "boolValue": true}
+				]
+			},
+			"agySurfaceConfig": {"agentExperiences": {"experienceNames": ["gemini-4-neon-high"]}},
+			"availableExperiences": [{"name": "exp-1"}]
+		}`))
+	}))
+	defer aiCodeSrv.Close()
+
+	ccSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1internal:listExperiments" {
+			t.Errorf("unexpected cloudCode request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		gotListExpPost.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"cloudaicompanionProject": "secret-gcp-project",
+			"experimentIds": [1714242],
+			"flags": [{"name": "Chat__enable_mcp_server_ij", "boolValue": true}]
+		}`))
+	}))
+	defer ccSrv.Close()
+
+	pool := NewIsolatedUpstreamPool(hub.Store(), hub.hubLog)
+	pool.aiCodeOriginOverride = aiCodeSrv.URL
+	pool.cloudCodeOriginOverride = ccSrv.URL
+	pool.httpClient = aiCodeSrv.Client()
+	acc, err := hub.Store().UpsertUpstreamAccount(t.Context(), UpsertUpstreamInput{
+		Email:        "pool-upstream@example.com",
+		RefreshToken: "1//fake-refresh-token",
+		AccessToken:  "ya29.live-test-token",
+		TokenExpiry:  time.Now().Add(1 * time.Hour),
+		ProjectID:    "aicode-consumers",
+		AuthMethod:   "consumer",
+		Enabled:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.tokCache[acc.ID] = &cachedAccessTok{token: SecretBytes("ya29.live-test-token"), expiry: time.Now().Add(1 * time.Hour)}
+
+	cfgRaw := pool.GetExperimentsJSON(t.Context(), nil, true)
+	if gotFetchConfigGet.Load() != 1 {
+		t.Fatalf("expected 1 GET /v1alpha:fetchConfig hit, got %d", gotFetchConfigGet.Load())
+	}
+	if strings.Contains(string(cfgRaw), "upstream-secret") {
+		t.Fatalf("PII leaked into fetchConfig: %s", cfgRaw)
+	}
+	if gjson.GetBytes(cfgRaw, "experimentConfig.experimentFlags.#").Int() != 2 ||
+		gjson.GetBytes(cfgRaw, "experimentConfig.enabledExperimentIds.#").Int() != 2 ||
+		!gjson.GetBytes(cfgRaw, "agySurfaceConfig.agentExperiences").Exists() ||
+		gjson.GetBytes(cfgRaw, "availableExperiences.#").Int() != 1 {
+		t.Fatalf("fetchConfig missing expected non-PII fields: %s", cfgRaw)
+	}
+
+	listRaw := pool.GetExperimentsJSON(t.Context(), nil, false)
+	if gotListExpPost.Load() != 1 {
+		t.Fatalf("expected 1 POST /v1internal:listExperiments hit, got %d", gotListExpPost.Load())
+	}
+	if strings.Contains(string(listRaw), "secret-gcp-project") {
+		t.Fatalf("PII leaked into listExperiments: %s", listRaw)
+	}
+	if gjson.GetBytes(listRaw, "flags.#").Int() != 1 || gjson.GetBytes(listRaw, "experimentIds.#").Int() != 1 {
+		t.Fatalf("listExperiments missing expected fields: %s", listRaw)
+	}
+
+	// 4. Deeply nested MCP tool JSON schemas (depth 42 <= 64) must pass strict zero-tree JSON validation.
+	deepMCP := strings.Repeat(`{"p":`, 42) + `"ok"` + strings.Repeat(`}`, 42)
+	if err := ValidateStrictJSONZeroTree([]byte(deepMCP)); err != nil {
+		t.Fatalf("expected depth-42 MCP schema to pass ValidateStrictJSONZeroTree, got: %v", err)
 	}
 }

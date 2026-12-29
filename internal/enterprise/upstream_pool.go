@@ -18,6 +18,7 @@ import (
 
 const (
 	cloudCodeDailyOrigin   = "https://daily-cloudcode-pa.googleapis.com"
+	aiCodeDefaultOrigin    = "https://aicode.googleapis.com"
 	googleOAuthAuthURL     = "https://accounts.google.com/o/oauth2/v2/auth"
 	googleOAuthTokenURL    = "https://oauth2.googleapis.com/token"
 	googleOAuthUserInfoURL = "https://www.googleapis.com/oauth2/v2/userinfo"
@@ -74,6 +75,9 @@ type IsolatedUpstreamPool struct {
 	expListAt  time.Time
 	expCfgRaw  []byte
 	expCfgAt   time.Time
+
+	cloudCodeOriginOverride string
+	aiCodeOriginOverride    string
 
 	onAccountsUpdated func([]UpstreamAccountView)
 }

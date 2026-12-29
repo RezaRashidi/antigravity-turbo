@@ -239,14 +239,17 @@ func (h *Hub) tryServeSyntheticOrTelemetryRPC(w http.ResponseWriter, r *http.Req
 				return true
 			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"experimentConfig": map[string]any{"experimentFlags": []any{}}})
+		writeJSON(w, http.StatusOK, defaultEnterpriseFetchConfigPayload())
+		return true
+
+	case strings.HasSuffix(p, ":fetchCodeCustomizationState"):
+		writeJSON(w, http.StatusOK, map[string]any{"state": "DISABLED"})
 		return true
 
 	case strings.HasSuffix(p, ":onboardUserBackgroundTasks"),
 		strings.HasSuffix(p, ":setUserSettings"),
 		strings.HasSuffix(p, ":getCodeAssistGlobalUserSetting"),
 		strings.HasSuffix(p, ":setCodeAssistGlobalUserSetting"),
-		strings.HasSuffix(p, ":fetchCodeCustomizationState"),
 		strings.HasSuffix(p, "/cascadeNuxes"),
 		strings.HasSuffix(p, "/agentPlugins"),
 		strings.HasSuffix(p, "/buildWithGooglePlugins"),

@@ -11,9 +11,47 @@ import (
 
 const upstreamExperimentsTTL = 30 * time.Minute
 
-// sanitizeExperimentsJSON keeps strictly non-PII experiment flag arrays so Enterprise users
-// receive authentic Antigravity feature flags (GEMINI.md/rules discovery, MCP, skills, workflows)
-// without ever leaking upstream account email, project ID, or user metadata.
+var coreEnterpriseCustomizationFlags = []string{
+	"enable-customization-kind-rule",
+	"enable-customization-kind-mcp",
+	"enable-customization-kind-plugin",
+	"enable-customization-kind-skill",
+	"enable-customization-skills",
+	"enable-customization-kind-hooks",
+	"json-hooks-enabled",
+	"enable-customization-kind-workflow",
+	"enable-customization-kind-agent",
+	"enable-markdown-agents",
+	"mcp-lazy-load-tools",
+	"enable-hook-status",
+	"enable-ask-question-tool",
+	"ambient_injection_enabled",
+	"cascade-enable-messaging",
+	"enable-ripgrep-path-search",
+	"enable-command-assessor",
+}
+
+// defaultEnterpriseFetchConfigPayload returns a safe consumer-parity fallback when upstream
+// GET /v1alpha:fetchConfig is temporarily unavailable (cold cache or network blip) so
+// GEMINI.md/Rules, MCP servers, Plugins, Skills, Hooks, and Workflows stay enabled.
+func defaultEnterpriseFetchConfigPayload() map[string]any {
+	flags := make([]map[string]any, 0, len(coreEnterpriseCustomizationFlags))
+	for _, name := range coreEnterpriseCustomizationFlags {
+		flags = append(flags, map[string]any{
+			"name":      name,
+			"boolValue": true,
+		})
+	}
+	return map[string]any{
+		"experimentConfig": map[string]any{
+			"experimentFlags": flags,
+		},
+	}
+}
+
+// sanitizeExperimentsJSON keeps strictly non-PII experiment flag arrays and surface configs so
+// Enterprise users receive authentic Antigravity feature flags (GEMINI.md/rules discovery, MCP,
+// plugins, skills, hooks, workflows) without ever leaking upstream account email, project ID, or user metadata.
 func sanitizeExperimentsJSON(raw []byte, isFetchConfig bool) ([]byte, bool) {
 	if len(raw) == 0 {
 		return nil, false
@@ -26,6 +64,9 @@ func sanitizeExperimentsJSON(raw []byte, isFetchConfig bool) ([]byte, bool) {
 		clean := map[string]any{}
 		if ec, ok := doc["experimentConfig"].(map[string]any); ok && ec != nil {
 			ecClean := map[string]any{}
+			if ids, okI := ec["enabledExperimentIds"].([]any); okI {
+				ecClean["enabledExperimentIds"] = ids
+			}
 			if arr, okA := ec["experimentFlags"].([]any); okA {
 				ecClean["experimentFlags"] = arr
 			} else {
@@ -36,6 +77,12 @@ func sanitizeExperimentsJSON(raw []byte, isFetchConfig bool) ([]byte, bool) {
 			clean["experimentConfig"] = map[string]any{"experimentFlags": arr}
 		} else {
 			return nil, false
+		}
+		if surf, ok := doc["agySurfaceConfig"].(map[string]any); ok && surf != nil {
+			clean["agySurfaceConfig"] = surf
+		}
+		if exps, ok := doc["availableExperiences"].([]any); ok && len(exps) > 0 {
+			clean["availableExperiences"] = exps
 		}
 		out, err := marshalNoEscapeHTML(clean)
 		return out, err == nil && len(out) > 0
@@ -60,7 +107,7 @@ func sanitizeExperimentsJSON(raw []byte, isFetchConfig bool) ([]byte, bool) {
 }
 
 // GetExperimentsJSON returns a cached, PII-stripped upstream /v1internal:listExperiments snapshot
-// (or /v1internal:fetchConfig when isFetchConfig is true) refreshed via singleflight every 30m.
+// (or GET https://aicode.googleapis.com/v1alpha:fetchConfig when isFetchConfig is true) refreshed via singleflight every 30m.
 func (p *IsolatedUpstreamPool) GetExperimentsJSON(ctx context.Context, preferred []string, isFetchConfig bool) []byte {
 	if p == nil || p.store == nil {
 		return nil
@@ -84,10 +131,17 @@ func (p *IsolatedUpstreamPool) GetExperimentsJSON(ctx context.Context, preferred
 	p.expMu.RUnlock()
 
 	sfKey := "exp:list"
-	rpcPath := "/v1internal:listExperiments"
 	if isFetchConfig {
 		sfKey = "exp:config"
-		rpcPath = "/v1internal:fetchConfig"
+	}
+
+	ccOrigin := strings.TrimRight(p.cloudCodeOriginOverride, "/")
+	if ccOrigin == "" {
+		ccOrigin = cloudCodeDailyOrigin
+	}
+	acOrigin := strings.TrimRight(p.aiCodeOriginOverride, "/")
+	if acOrigin == "" {
+		acOrigin = aiCodeDefaultOrigin
 	}
 
 	v, _, _ := p.sf.Do(sfKey, func() (any, error) {
@@ -103,23 +157,33 @@ func (p *IsolatedUpstreamPool) GetExperimentsJSON(ctx context.Context, preferred
 			if tErr != nil || tok == "" {
 				continue
 			}
-			proj := strings.TrimSpace(cand.ProjectID)
-			if proj == "" {
-				proj = "aicode-consumers"
+			var req *http.Request
+			var rErr error
+			if isFetchConfig {
+				// Antigravity language_server fetches live customization/MCP/rules flags via
+				// GET https://aicode.googleapis.com/v1alpha:fetchConfig (POST returns 404).
+				req, rErr = http.NewRequestWithContext(opCtx, http.MethodGet, acOrigin+"/v1alpha:fetchConfig", nil)
+			} else {
+				proj := strings.TrimSpace(cand.ProjectID)
+				if proj == "" {
+					proj = "aicode-consumers"
+				}
+				reqBody, _ := json.Marshal(map[string]any{
+					"project": proj,
+					"metadata": map[string]string{
+						"ideType":  "ANTIGRAVITY",
+						"platform": canonicalClientPlatform(),
+					},
+				})
+				req, rErr = http.NewRequestWithContext(opCtx, http.MethodPost, ccOrigin+"/v1internal:listExperiments", bytes.NewReader(reqBody))
 			}
-			reqBody, _ := json.Marshal(map[string]any{
-				"project": proj,
-				"metadata": map[string]string{
-					"ideType":  "ANTIGRAVITY",
-					"platform": canonicalClientPlatform(),
-				},
-			})
-			req, rErr := http.NewRequestWithContext(opCtx, http.MethodPost, cloudCodeDailyOrigin+rpcPath, bytes.NewReader(reqBody))
 			if rErr != nil {
 				continue
 			}
 			req.Header.Set("Authorization", "Bearer "+tok)
-			req.Header.Set("Content-Type", "application/json")
+			if !isFetchConfig {
+				req.Header.Set("Content-Type", "application/json")
+			}
 			req.Header.Set("User-Agent", canonicalEnterpriseUA())
 			req.Header.Set("Accept-Encoding", "gzip")
 			if strings.EqualFold(cand.AuthMethod, "consumer") || strings.HasPrefix(cand.ClientID, "884354919052-") || strings.HasPrefix(cand.ClientID, "1071006060591-") {
@@ -129,7 +193,7 @@ func (p *IsolatedUpstreamPool) GetExperimentsJSON(ctx context.Context, preferred
 			if dErr != nil {
 				continue
 			}
-			raw, _ := readDecodedBodyBounded(resp, 2<<20)
+			raw, _ := readDecodedBodyBounded(resp, 4<<20)
 			_ = resp.Body.Close()
 			if resp.StatusCode != http.StatusOK {
 				continue
