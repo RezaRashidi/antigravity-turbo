@@ -178,6 +178,11 @@ func TestEnterpriseFetchConfigUsesGetAiCodeAndPreservesRulesMCPFlags(t *testing.
 		"enable-customization-kind-hooks",
 		"enable-customization-kind-workflow",
 		"mcp-lazy-load-tools",
+		"enable-mcp-non-blocking-turn-load",
+		"enable-mcp-apps",
+		"enable-mcp-plugin-auth",
+		"enable-permissions-selector",
+		"consolidate-permission-presets",
 	} {
 		if !strings.Contains(coldBody, want) {
 			t.Fatalf("cold fallback fetchConfig missing %q: %s", want, coldBody)
