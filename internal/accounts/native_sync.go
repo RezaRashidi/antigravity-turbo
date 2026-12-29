@@ -184,15 +184,20 @@ func mergeNativeCandidateIntoDoc(doc map[string]any, c nativeAccountCandidate) b
 	}
 	ls, _ := doc["license_status"].(string)
 	wasBadAuth := ls == "auth_failed" || ls == "verify_required"
-	candFresher := c.ExpiryTimestamp > 0 && (curExp == 0 || c.ExpiryTimestamp > curExp)
-	if c.RefreshToken != "" && curRef != c.RefreshToken && (curExp == 0 || candFresher) && (curRef == "" || len(c.RefreshToken) > 10) {
+	prov, _ := doc["provider"].(string)
+	isGoogleDoc := prov == "" || prov == "google_oauth"
+	curPoisoned := isGoogleDoc && ((curAcc != "" && !isValidGoogleOAuthAccessToken(curAcc)) || (curRef != "" && !isValidGoogleOAuthRefreshToken(curRef)))
+	candValidGoogle := (c.AccessToken == "" || isValidGoogleOAuthAccessToken(c.AccessToken)) && (c.RefreshToken == "" || isValidGoogleOAuthRefreshToken(c.RefreshToken)) && (c.AccessToken != "" || c.RefreshToken != "")
+	forceRepair := curPoisoned && candValidGoogle
+	candFresher := forceRepair || (c.ExpiryTimestamp > 0 && (curExp == 0 || c.ExpiryTimestamp > curExp))
+	if c.RefreshToken != "" && curRef != c.RefreshToken && (forceRepair || curExp == 0 || candFresher) && (curRef == "" || len(c.RefreshToken) > 10) {
 		tokMap["refresh_token"] = c.RefreshToken
 		changed = true
 	}
-	if c.AccessToken != "" && (curAcc == "" || (curAcc != c.AccessToken && (candFresher || (wasBadAuth && curExp == 0)))) {
+	if c.AccessToken != "" && (forceRepair || curAcc == "" || (curAcc != c.AccessToken && (candFresher || (wasBadAuth && curExp == 0)))) {
 		tokMap["access_token"], curAcc, changed = c.AccessToken, c.AccessToken, true
 	}
-	if wasBadAuth && (candFresher || (curExp == 0 && (c.RefreshToken != "" || (c.AccessToken != "" && curAcc != c.AccessToken)))) {
+	if (wasBadAuth || forceRepair) && (forceRepair || candFresher || (curExp == 0 && (c.RefreshToken != "" || (c.AccessToken != "" && curAcc != c.AccessToken)))) {
 		doc["license_status"] = "ok"
 		for _, hk := range []string{"license_message", "error_badge", "reason_code", "verify_url", "appeal_url", "action_url", "unhealthy_source", "unhealthy_at", "unhealthy_until", "unhealthy_token_fp", "rate_limit_error", "refresh_error"} {
 			delete(doc, hk)
@@ -203,7 +208,10 @@ func mergeNativeCandidateIntoDoc(doc map[string]any, c nativeAccountCandidate) b
 		}
 		changed = true
 	}
-	if c.ExpiryTimestamp > 0 && curExp < c.ExpiryTimestamp && (curAcc == c.AccessToken || curAcc == "") {
+	if forceRepair && c.ExpiryTimestamp > 0 {
+		tokMap["expiry_timestamp"] = c.ExpiryTimestamp
+		changed = true
+	} else if c.ExpiryTimestamp > 0 && curExp < c.ExpiryTimestamp && (curAcc == c.AccessToken || curAcc == "") {
 		tokMap["expiry_timestamp"] = c.ExpiryTimestamp
 		changed = true
 	}

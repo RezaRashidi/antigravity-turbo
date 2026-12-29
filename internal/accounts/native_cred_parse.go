@@ -127,11 +127,47 @@ func decodeCredentialTextCandidates(blob []byte) []string {
 
 func isAntigravityCredTarget(targetName string) bool {
 	low := strings.ToLower(strings.TrimSpace(targetName))
+	// Reject third-party plugin / MCP OAuth tokens stored under antigravity.plugins:*
+	// (e.g. Figma/GitHub/Notion/Slack MCP OAuth) so they never poison Google OAuth accounts.
+	for _, deny := range []string{
+		"antigravity.plugins",
+		"mcp-oauth",
+		"/mcp",
+		":plugins:",
+		":plugin:",
+		"figma",
+		"notion",
+		"linear",
+		"slack",
+		"stripe",
+		"sentry",
+		"atlassian",
+		"jira",
+		"gitlab",
+		"github",
+		"vercel",
+		"supabase",
+		"cosyauth",
+		"semgrep",
+		"microsoft-authentication",
+	} {
+		if strings.Contains(low, deny) {
+			return false
+		}
+	}
 	return strings.Contains(low, "antigravity") ||
 		strings.Contains(low, "jetski") ||
 		strings.Contains(low, "agy") ||
 		strings.Contains(low, "google-oauth") ||
 		strings.Contains(low, "codeassist")
+}
+
+func isValidGoogleOAuthAccessToken(tok string) bool {
+	return strings.HasPrefix(strings.TrimSpace(tok), "ya29.")
+}
+
+func isValidGoogleOAuthRefreshToken(tok string) bool {
+	return strings.HasPrefix(strings.TrimSpace(tok), "1//")
 }
 
 func parseOSKeyringBlob(sourcePrefix, targetName string, blob []byte, userHint string, fallbackEmail string) (nativeAccountCandidate, bool) {
@@ -195,6 +231,13 @@ func parseWindowsCredBlob(targetName string, blob []byte, userHint string, fallb
 				tokType, _ := tokMap["token_type"].(string)
 				if tokType == "" {
 					tokType = "Bearer"
+				}
+				// Defense in depth: ignore non-Google OAuth tokens (e.g. figu_/figur_ Figma tokens).
+				if accTok != "" && !isValidGoogleOAuthAccessToken(accTok) {
+					accTok = ""
+				}
+				if refTok != "" && !isValidGoogleOAuthRefreshToken(refTok) {
+					refTok = ""
 				}
 				if accTok == "" && refTok == "" {
 					continue

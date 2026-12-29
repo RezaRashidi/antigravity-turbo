@@ -338,3 +338,51 @@ func TestSyncNativePrefersNewestUnifiedTokenOverStaleLegacyMirror(t *testing.T) 
 		t.Fatalf("expected primary@example.com marked is_primary, got %+v", snap.Accounts)
 	}
 }
+
+func TestParseOSKeyringRejectsPluginMCPAndNonGoogleTokensAndRepairsPoisonedDoc(t *testing.T) {
+	// 1. Plugin / MCP OAuth target (Figma) MUST be rejected even though target contains "antigravity".
+	figmaTarget := "antigravity.plugins:deadbeef1234/mcp-oauth:figma:https://mcp.figma.com/mcp"
+	figmaBlob := []byte(`{"access_token":"figu_TEST_FAKE_FIGMA_TOKEN_1234567890","refresh_token":"figur_TEST_FAKE_REFRESH_1234567890","expiry_timestamp":1804515393}`)
+	if _, ok := parseOSKeyringBlob("wincred", figmaTarget, figmaBlob, "", "user@example.com"); ok {
+		t.Fatal("expected antigravity.plugins MCP OAuth target rejected")
+	}
+
+	// 2. Even on genuine gemini:antigravity target, non-Google token prefixes MUST be rejected.
+	if _, ok := parseOSKeyringBlob("wincred", "gemini:antigravity", figmaBlob, "", "user@example.com"); ok {
+		t.Fatal("expected non-Google figu_/figur_ tokens rejected on gemini:antigravity target")
+	}
+
+	// 3. Genuine gemini:antigravity target with ya29./1// Google tokens MUST succeed.
+	realBlob := []byte(`{"access_token":"ya29.TEST_GOOGLE_ACCESS_TOKEN","refresh_token":"1//0g-TEST_GOOGLE_REFRESH_TOKEN","expiry_timestamp":1798600000}`)
+	cand, ok := parseOSKeyringBlob("wincred", "gemini:antigravity", realBlob, "", "user@example.com")
+	if !ok || cand.Email != "user@example.com" || cand.AccessToken != "ya29.TEST_GOOGLE_ACCESS_TOKEN" {
+		t.Fatalf("expected genuine Google token accepted, got ok=%v cand=%+v", ok, cand)
+	}
+
+	// 4. mergeNativeCandidateIntoDoc MUST repair a poisoned account even when poisoned expiry is far in the future.
+	poisoned := map[string]any{
+		"email":          "user@example.com",
+		"provider":       "google_oauth",
+		"license_status": "auth_failed",
+		"error_badge":    "401",
+		"reason_code":    "HTTP_401",
+		"token": map[string]any{
+			"access_token":     "figu_TEST_FAKE_FIGMA_TOKEN_1234567890",
+			"refresh_token":    "figur_TEST_FAKE_REFRESH_1234567890",
+			"expiry_timestamp": int64(1804515393),
+		},
+	}
+	if !mergeNativeCandidateIntoDoc(poisoned, cand) {
+		t.Fatal("expected poisoned non-Google token repaired by valid Google candidate")
+	}
+	tokMap := poisoned["token"].(map[string]any)
+	if tokMap["access_token"] != "ya29.TEST_GOOGLE_ACCESS_TOKEN" || tokMap["refresh_token"] != "1//0g-TEST_GOOGLE_REFRESH_TOKEN" {
+		t.Fatalf("expected real Google tokens written, got %+v", tokMap)
+	}
+	if poisoned["license_status"] != "ok" {
+		t.Fatalf("expected license_status repaired to ok, got %v", poisoned["license_status"])
+	}
+	if _, hasErr := poisoned["error_badge"]; hasErr {
+		t.Fatalf("expected error_badge cleared, got %v", poisoned["error_badge"])
+	}
+}
