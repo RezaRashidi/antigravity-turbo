@@ -112,7 +112,7 @@ func (d *DaemonServer) tryInterceptInChatCommand(w http.ResponseWriter, r *http.
 	isNonLocalOrGuest := strings.TrimSpace(r.Header.Get("X-Agy-Remote-Gateway")) == "1" ||
 		(r.Host != "" && !isLoopbackHost(r.Host)) ||
 		!isAllowedLocalOrigin(strings.TrimSpace(r.Header.Get("Origin"))) ||
-		strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") ||
+		isBlockedCrossSite(r) ||
 		d.isCascadeInActiveShare(cascadeID)
 
 	snap := store.Snapshot

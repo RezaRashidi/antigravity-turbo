@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/checksums"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
@@ -102,6 +103,8 @@ func newPatchCmd(appDirOv, ideDirOv *string) *cobra.Command {
 					return fmt.Errorf("Antigravity IDE not found (checked %s)", ideInfo.Dir)
 				}
 			}
+			_, _ = accounts.SyncNativeAccounts()
+			paths.ChownToSudoOwner(paths.ConfigDir())
 			return nil
 		},
 	}

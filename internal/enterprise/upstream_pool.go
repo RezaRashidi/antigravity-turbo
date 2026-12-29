@@ -69,6 +69,12 @@ type IsolatedUpstreamPool struct {
 	catalogRaw []byte
 	catalogAt  time.Time
 
+	expMu      sync.RWMutex
+	expListRaw []byte
+	expListAt  time.Time
+	expCfgRaw  []byte
+	expCfgAt   time.Time
+
 	onAccountsUpdated func([]UpstreamAccountView)
 }
 
@@ -103,6 +109,12 @@ func (p *IsolatedUpstreamPool) InvalidateCatalogCache() {
 	p.catalogRaw = nil
 	p.catalogAt = time.Time{}
 	p.catalogMu.Unlock()
+	p.expMu.Lock()
+	p.expListRaw = nil
+	p.expListAt = time.Time{}
+	p.expCfgRaw = nil
+	p.expCfgAt = time.Time{}
+	p.expMu.Unlock()
 }
 
 // Close releases idle upstream HTTP connections and zeroes cached access tokens in memory.

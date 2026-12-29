@@ -47,7 +47,7 @@ func (d *DaemonServer) aclMiddleware() gin.HandlerFunc {
 		}
 		orig := strings.TrimSpace(r.Header.Get("Origin"))
 		remoteGW := strings.TrimSpace(r.Header.Get("X-Agy-Remote-Gateway")) == "1"
-		crossSite := strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site")
+		crossSite := isBlockedCrossSite(r)
 		scope := RouteScope(cleanDaemonPath(r.URL.Path))
 		validHost := isLoopbackHost(r.Host) || r.Host == ""
 		if scope == ScopeLocalLS {
@@ -201,7 +201,7 @@ func (d *DaemonServer) isAuthorizedCompatLocal(r *http.Request) bool {
 	if r.Host != "" && !isLoopbackHost(r.Host) {
 		return false
 	}
-	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+	if isBlockedCrossSite(r) {
 		return false
 	}
 	if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" && !isAllowedLocalOrigin(orig) {

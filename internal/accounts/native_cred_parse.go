@@ -13,35 +13,58 @@ func readWindowsAppStorageEmail(appDataDir string) string {
 	if strings.TrimSpace(appDataDir) == "" {
 		return ""
 	}
-	for _, appName := range []string{"Antigravity", "Antigravity IDE"} {
-		p := filepath.Join(appDataDir, appName, "app_storage.json")
-		raw, err := os.ReadFile(p)
-		if err != nil {
+	return readNativeFallbackEmail([]string{appDataDir})
+}
+
+func readNativeFallbackEmail(configRoots []string) string {
+	appDirs := []string{"Antigravity", "Antigravity IDE", "Antigravity - Insiders", "antigravity", "antigravity-ide"}
+	for _, root := range configRoots {
+		if strings.TrimSpace(root) == "" {
 			continue
 		}
-		raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
-		var obj map[string]any
-		if json.Unmarshal(raw, &obj) != nil || obj == nil {
-			continue
-		}
-		for _, k := range []string{
-			"agy.onboarding.lastLoginUsername",
-			"antigravity.onboarding.lastLoginUsername",
-			"lastLoginUsername",
-			"email",
-		} {
-			if v, ok := obj[k].(string); ok {
-				em := strings.TrimSpace(v)
-				if strings.Contains(em, "@") {
-					return em
+		for _, appName := range appDirs {
+			p := filepath.Join(root, appName, "app_storage.json")
+			raw, err := os.ReadFile(p)
+			if err != nil {
+				continue
+			}
+			raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+			var obj map[string]any
+			if json.Unmarshal(raw, &obj) != nil || obj == nil {
+				continue
+			}
+			for _, k := range []string{
+				"agy.onboarding.lastLoginUsername",
+				"antigravity.onboarding.lastLoginUsername",
+				"lastLoginUsername",
+				"email",
+			} {
+				if v, ok := obj[k].(string); ok {
+					em := strings.TrimSpace(v)
+					if strings.Contains(em, "@") {
+						return em
+					}
+				}
+			}
+			for _, v := range obj {
+				if s, ok := v.(string); ok {
+					em := strings.TrimSpace(s)
+					if strings.Contains(em, "@") && !strings.ContainsAny(em, " \t\r\n/\\") {
+						return em
+					}
 				}
 			}
 		}
-		for _, v := range obj {
-			if s, ok := v.(string); ok {
-				em := strings.TrimSpace(s)
-				if strings.Contains(em, "@") && !strings.ContainsAny(em, " \t\r\n/\\") {
-					return em
+		for _, appName := range appDirs {
+			dbPath := filepath.Join(root, appName, "User", "globalStorage", "state.vscdb")
+			items, err := readSQLiteItemTableKeys(dbPath, []string{"antigravityAuthStatus"})
+			if err != nil {
+				continue
+			}
+			if authRaw := strings.TrimSpace(items["antigravityAuthStatus"]); authRaw != "" {
+				var authObj struct{ Email string }
+				if json.Unmarshal([]byte(authRaw), &authObj) == nil && strings.Contains(strings.TrimSpace(authObj.Email), "@") {
+					return strings.TrimSpace(authObj.Email)
 				}
 			}
 		}
@@ -86,7 +109,22 @@ func isAntigravityCredTarget(targetName string) bool {
 	return strings.Contains(low, "antigravity") ||
 		strings.Contains(low, "jetski") ||
 		strings.Contains(low, "agy") ||
-		strings.Contains(low, "google-oauth")
+		strings.Contains(low, "google-oauth") ||
+		strings.Contains(low, "codeassist")
+}
+
+func parseOSKeyringBlob(sourcePrefix, targetName string, blob []byte, userHint string, fallbackEmail string) (nativeAccountCandidate, bool) {
+	cand, ok := parseWindowsCredBlob(targetName, blob, userHint, fallbackEmail)
+	if !ok {
+		return nativeAccountCandidate{}, false
+	}
+	if sourcePrefix != "" {
+		cand.SourcePath = sourcePrefix + ":" + targetName
+		if sourcePrefix != "wincred" && cand.AuthMethod == "native_credman" {
+			cand.AuthMethod = "native_keyring"
+		}
+	}
+	return cand, true
 }
 
 func parseWindowsCredBlob(targetName string, blob []byte, userHint string, fallbackEmail string) (nativeAccountCandidate, bool) {

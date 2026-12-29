@@ -24,10 +24,18 @@ type InstallInfo struct {
 	Version    string `json:"version"`
 }
 
-// HomeDir returns REAL_HOME if set, falling back to os.UserHomeDir and os/user lookup.
+// HomeDir returns REAL_HOME if set, falling back to SUDO_USER's home when running via sudo,
+// then os.UserHomeDir and os/user lookup.
 func HomeDir() string {
 	if rh := strings.TrimSpace(os.Getenv("REAL_HOME")); rh != "" {
 		return rh
+	}
+	if runtime.GOOS != "windows" && os.Geteuid() == 0 {
+		if su := strings.TrimSpace(os.Getenv("SUDO_USER")); su != "" && su != "root" {
+			if u, err := user.Lookup(su); err == nil && strings.TrimSpace(u.HomeDir) != "" {
+				return strings.TrimSpace(u.HomeDir)
+			}
+		}
 	}
 	h, err := os.UserHomeDir()
 	if err == nil && strings.TrimSpace(h) != "" {

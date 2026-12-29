@@ -19,7 +19,7 @@ func buildAppMultiAccountUiSnippet() string {
         __agyCachedBundle = parts.join('\n;\n');
         return __agyCachedBundle;
     };
-    const __injectMultiAccountUI = () => {
+    const __injectMultiAccountUI = async () => {
         try {
             if (!win || !win.webContents || win.webContents.isDestroyed?.()) return;
             const curUrl = typeof win.webContents.getURL === 'function' ? win.webContents.getURL() : '';
@@ -32,16 +32,55 @@ func buildAppMultiAccountUiSnippet() string {
             }
             if (__agyLastJsUrl !== curUrl || !curUrl) {
                 __agyLastJsUrl = curUrl || '__loaded__';
+                const __rp = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
+                let __cli = null;
+                try { __cli = require('./agy_turbo_client.js'); } catch (_) {}
+                try {
+                    if (globalThis.__agyRouterStartPromise) {
+                        await Promise.race([globalThis.__agyRouterStartPromise, new Promise(r => setTimeout(r, 1800))]);
+                    } else if (__cli && typeof __cli.ensureGoDaemonRunning === 'function') {
+                        await Promise.race([__cli.ensureGoDaemonRunning(__rp, 1200), new Promise(r => setTimeout(r, 1300))]);
+                    }
+                } catch (_) {}
+                if (!win || !win.webContents || win.webContents.isDestroyed?.()) return;
                 let __tokBoot = '';
-                try { __tokBoot = require('./agy_turbo_client.js').buildRendererSessionBootstrapJS(Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999) + '\n;\n'; } catch (_) {}
-                void win.webContents.executeJavaScript(__tokBoot + __getAgyBundle()).catch(e => console.error('[MultiAccount] UI bundle error:', e.message));
+                try { __tokBoot = __cli ? (__cli.buildRendererSessionBootstrapJS(__rp) + '\n;\n') : ''; } catch (_) {}
+                let __initStateJs = '';
+                try {
+                    if (__cli && typeof __cli.daemonFetch === 'function') {
+                        const __st = await Promise.race([
+                            __cli.daemonFetch('/api/multi-account/state', undefined, __rp),
+                            new Promise(r => setTimeout(() => r(null), 900))
+                        ]);
+                        if (__st && Array.isArray(__st.accounts) && __st.accounts.length > 0) {
+                            __initStateJs = 'window.__AGY_INITIAL_STATE__ = ' + JSON.stringify(__st) + ';\n';
+                        }
+                    }
+                } catch (_) {}
+                if (!win || !win.webContents || win.webContents.isDestroyed?.()) return;
+                void win.webContents.executeJavaScript(__tokBoot + __initStateJs + __getAgyBundle()).catch(e => console.error('[MultiAccount] UI bundle error:', e.message));
             }
         } catch (e) { console.error('[MultiAccount] UI injection error:', e.message); }
     };
     if (win && win.webContents && !win._agyMultiAccountUiAttached) {
         win._agyMultiAccountUiAttached = true;
         win.webContents.on('did-start-loading', () => { __agyLastJsUrl = null; });
-        win.webContents.on('did-finish-load', __injectMultiAccountUI);
+        win.webContents.on('did-finish-load', () => { void __injectMultiAccountUI(); });
+        let __lastPushedTok = '';
+        const __tokSyncTimer = setInterval(() => {
+            try {
+                if (!win || !win.webContents || win.webContents.isDestroyed?.()) { clearInterval(__tokSyncTimer); return; }
+                const __rp = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
+                const __cli = require('./agy_turbo_client.js');
+                const __t = __cli.getRouterSessionToken();
+                if (__t && __t !== __lastPushedTok) {
+                    __lastPushedTok = __t;
+                    void win.webContents.executeJavaScript(__cli.buildRendererSessionBootstrapJS(__rp)).catch(() => {});
+                }
+            } catch (_) {}
+        }, 6000);
+        if (__tokSyncTimer && typeof __tokSyncTimer.unref === 'function') __tokSyncTimer.unref();
+        if (typeof win.once === 'function') win.once('closed', () => { clearInterval(__tokSyncTimer); });
     }
     /* MULTI_ACCOUNT_UI_END */`
 }

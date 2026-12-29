@@ -56,6 +56,11 @@ func (d *DaemonServer) handleEnterpriseClientLogin(w http.ResponseWriter, r *htt
 	}
 	accounts.InvalidateCache()
 	_ = accounts.GetCachedStore()
+	em := ""
+	if acc != nil {
+		em = acc.Email
+	}
+	d.getUIBridge().publish(uiBridgeEvent{Type: "accounts_updated", Provider: "enterprise_hub", Email: em})
 	writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "account": acc})
 }
 

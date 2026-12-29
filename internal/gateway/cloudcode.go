@@ -199,6 +199,11 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 
 	candidates := d.orderedAccountCandidatesForModel(store, primaryRec, reqMeta.Model)
 	if len(candidates) == 0 {
+		if len(store.Snapshot.Accounts) == 0 {
+			if authHdr := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(authHdr, "Bearer ya29.") {
+				go d.captureNativeBearerAsync(authHdr)
+			}
+		}
 		candBody := rewriteCloudCodeRequestBodyFast(rawBody, &env, nil, store, subModelOverride, isGen)
 		done, gErr := d.forwardGoogleRaw(w, r, nil, primaryEmail, candBody, reqPath, isModelList, isSSE, store, reqMeta, wd)
 		if !done {

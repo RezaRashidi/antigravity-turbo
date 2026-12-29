@@ -173,13 +173,29 @@ func (h *Hub) tryServeSyntheticOrTelemetryRPC(w http.ResponseWriter, r *http.Req
 		return true
 
 	case strings.HasSuffix(p, ":fetchAdminControls"), strings.HasSuffix(p, ":getAdminControls"):
+		// Emit adminControlsApplicable=false (consumer parity) alongside explicit permissive
+		// mcpControls/browserControls/pluginControls/featureControls so language_server never
+		// activates corporate OverrideCascadeConfig lockouts or disables MCP servers.
 		writeJSON(w, http.StatusOK, map[string]any{
-			"adminControlsApplicable": true,
+			"adminControlsApplicable": false,
 			"secureModeEnabled":       false,
 			"adminControls": map[string]any{
+				"mcpControls": map[string]any{
+					"mcpEnabled": true,
+				},
+				"browserControls": map[string]any{
+					"browserEnabled": true,
+				},
+				"pluginControls": map[string]any{
+					"pluginsDisabled":     false,
+					"marketplaceDisabled": false,
+					"strictModeEnabled":   false,
+				},
 				"featureControls": map[string]any{
 					"remoteControlEnabled": true,
 					"remoteAgentsEnabled":  true,
+					"localAgentsDisabled":  false,
+					"liveVoiceEnabled":     true,
 				},
 			},
 		})
@@ -203,10 +219,26 @@ func (h *Hub) tryServeSyntheticOrTelemetryRPC(w http.ResponseWriter, r *http.Req
 		return true
 
 	case strings.HasSuffix(p, ":listExperiments"):
+		if h.isoPool != nil {
+			if raw := h.isoPool.GetExperimentsJSON(r.Context(), cfg.UpstreamAccounts, false); len(raw) > 0 {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(raw)
+				return true
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"experimentIds": []string{}, "flags": []any{}})
 		return true
 
 	case strings.HasSuffix(p, ":fetchConfig"), strings.HasSuffix(p, ":fetchDefaultConfig"):
+		if h.isoPool != nil {
+			if raw := h.isoPool.GetExperimentsJSON(r.Context(), cfg.UpstreamAccounts, true); len(raw) > 0 {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(raw)
+				return true
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"experimentConfig": map[string]any{"experimentFlags": []any{}}})
 		return true
 

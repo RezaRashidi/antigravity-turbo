@@ -57,16 +57,41 @@ func buildOfflineLSContractRegistry(t *testing.T) protoreflect.MessageType {
 				},
 			},
 			{
+				Name: strPtr("McpControls"),
+				Field: []*descriptorpb.FieldDescriptorProto{
+					{Name: strPtr("mcp_enabled"), Number: int32Ptr(1), Label: labelPtr(descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL), Type: typePtr(descriptorpb.FieldDescriptorProto_TYPE_BOOL)},
+				},
+			},
+			{
+				Name: strPtr("BrowserControls"),
+				Field: []*descriptorpb.FieldDescriptorProto{
+					{Name: strPtr("browser_enabled"), Number: int32Ptr(1), Label: labelPtr(descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL), Type: typePtr(descriptorpb.FieldDescriptorProto_TYPE_BOOL)},
+				},
+			},
+			{
+				Name: strPtr("PluginControls"),
+				Field: []*descriptorpb.FieldDescriptorProto{
+					{Name: strPtr("plugins_disabled"), Number: int32Ptr(1), Label: labelPtr(descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL), Type: typePtr(descriptorpb.FieldDescriptorProto_TYPE_BOOL)},
+					{Name: strPtr("marketplace_disabled"), Number: int32Ptr(2), Label: labelPtr(descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL), Type: typePtr(descriptorpb.FieldDescriptorProto_TYPE_BOOL)},
+					{Name: strPtr("strict_mode_enabled"), Number: int32Ptr(3), Label: labelPtr(descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL), Type: typePtr(descriptorpb.FieldDescriptorProto_TYPE_BOOL)},
+				},
+			},
+			{
 				Name: strPtr("FeatureControls"),
 				Field: []*descriptorpb.FieldDescriptorProto{
 					{Name: strPtr("remote_control_enabled"), Number: int32Ptr(1), Label: labelPtr(descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL), Type: typePtr(descriptorpb.FieldDescriptorProto_TYPE_BOOL)},
 					{Name: strPtr("remote_agents_enabled"), Number: int32Ptr(2), Label: labelPtr(descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL), Type: typePtr(descriptorpb.FieldDescriptorProto_TYPE_BOOL)},
+					{Name: strPtr("local_agents_disabled"), Number: int32Ptr(3), Label: labelPtr(descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL), Type: typePtr(descriptorpb.FieldDescriptorProto_TYPE_BOOL)},
+					{Name: strPtr("live_voice_enabled"), Number: int32Ptr(4), Label: labelPtr(descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL), Type: typePtr(descriptorpb.FieldDescriptorProto_TYPE_BOOL)},
 				},
 			},
 			{
 				Name: strPtr("AdminControls"),
 				Field: []*descriptorpb.FieldDescriptorProto{
 					{Name: strPtr("feature_controls"), Number: int32Ptr(1), Label: labelPtr(descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL), Type: typePtr(descriptorpb.FieldDescriptorProto_TYPE_MESSAGE), TypeName: strPtr(".agyls.FeatureControls")},
+					{Name: strPtr("mcp_controls"), Number: int32Ptr(2), Label: labelPtr(descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL), Type: typePtr(descriptorpb.FieldDescriptorProto_TYPE_MESSAGE), TypeName: strPtr(".agyls.McpControls")},
+					{Name: strPtr("browser_controls"), Number: int32Ptr(3), Label: labelPtr(descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL), Type: typePtr(descriptorpb.FieldDescriptorProto_TYPE_MESSAGE), TypeName: strPtr(".agyls.BrowserControls")},
+					{Name: strPtr("plugin_controls"), Number: int32Ptr(4), Label: labelPtr(descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL), Type: typePtr(descriptorpb.FieldDescriptorProto_TYPE_MESSAGE), TypeName: strPtr(".agyls.PluginControls")},
 				},
 			},
 			{

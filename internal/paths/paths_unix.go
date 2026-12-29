@@ -5,7 +5,27 @@ package paths
 import (
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 )
+
+// ChownToSudoOwner recursively restores SUDO_UID:SUDO_GID ownership on root-created config files when invoked via sudo.
+func ChownToSudoOwner(root string) {
+	if os.Geteuid() != 0 || strings.TrimSpace(root) == "" {
+		return
+	}
+	uid, errU := strconv.Atoi(strings.TrimSpace(os.Getenv("SUDO_UID")))
+	gid, errG := strconv.Atoi(strings.TrimSpace(os.Getenv("SUDO_GID")))
+	if errU != nil || errG != nil || uid <= 0 || gid <= 0 {
+		return
+	}
+	_ = filepath.WalkDir(root, func(p string, _ os.DirEntry, err error) error {
+		if err == nil {
+			_ = os.Lchown(p, uid, gid)
+		}
+		return nil
+	})
+}
 
 func candidateAppDirs(overrideDir string) []string {
 	home := HomeDir()

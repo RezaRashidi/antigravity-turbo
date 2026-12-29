@@ -337,8 +337,10 @@ func TestGatewayParityV240Fixes(t *testing.T) {
 	}
 	var admDoc map[string]any
 	_ = json.Unmarshal(admRec.Body.Bytes(), &admDoc)
-	admFC, _ := admDoc["adminControls"].(map[string]any)["featureControls"].(map[string]any)
-	if admDoc["adminControlsApplicable"] != true || admDoc["secureModeEnabled"] != false || admFC["remoteControlEnabled"] != true || admFC["remoteAgentsEnabled"] != true {
+	admObj, _ := admDoc["adminControls"].(map[string]any)
+	admFC, _ := admObj["featureControls"].(map[string]any)
+	admMCP, _ := admObj["mcpControls"].(map[string]any)
+	if admDoc["adminControlsApplicable"] != false || admDoc["secureModeEnabled"] != false || admFC["remoteControlEnabled"] != true || admFC["remoteAgentsEnabled"] != true || admMCP["mcpEnabled"] != true {
 		t.Fatalf("unexpected fetchAdminControls JSON: %s", admRec.Body.String())
 	}
 	if _, topLevel := admDoc["remoteControlEnabled"]; topLevel {

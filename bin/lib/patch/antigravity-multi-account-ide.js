@@ -191,7 +191,7 @@ function registerIpc() {
 }
 registerIpc();
 
-function getInjectionScripts() {
+function getInjectionScripts(initialState = null) {
     const cssPath = path.join(__dirname, 'ui', 'styles.css');
     let cssCode = '';
     if (fs.existsSync(cssPath)) {
@@ -199,7 +199,10 @@ function getInjectionScripts() {
     }
     let tokBoot = '';
     try { tokBoot = require('./agy_turbo_client.js').buildRendererSessionBootstrapJS(ROUTER_PORT) + '\n;\n'; } catch (_) {}
-    const initStateScript = `${tokBoot}window.__AGY_ROUTER_HOST__ = ${JSON.stringify(ROUTER_BASE)};`;
+    const initStateBlock = (initialState && Array.isArray(initialState.accounts) && initialState.accounts.length > 0)
+        ? `window.__AGY_INITIAL_STATE__ = ${JSON.stringify(initialState)};\n`
+        : '';
+    const initStateScript = `${tokBoot}${initStateBlock}window.__AGY_ROUTER_HOST__ = ${JSON.stringify(ROUTER_BASE)};`;
     const bridge = `if (!window.antigravityMultiAccount) {
         const __rb = window.__AGY_ROUTER_HOST__ || ${JSON.stringify(ROUTER_BASE)};
         const __agyHdr = (extra) => {
@@ -246,7 +249,7 @@ function tryInjectTarget(target) {
     try {
         if (target._agyInjected) return;
         const url = (typeof target.getURL === 'function' ? target.getURL() : target.url) || '';
-        const isTarget = url.includes('127.0.0.1') || url.includes('localhost') || url.includes('workbench') || url.includes('vscode-app') || url.includes('vscode-webview') || url === '';
+        const isTarget = url.includes('127.0.0.1') || url.includes('localhost') || url.includes('workbench') || url.includes('vscode-app') || url.startsWith('vscode-file:') || url.includes('vscode-webview') || url === '';
         if (!isTarget) return;
 
         const checkScript = `(function() {
@@ -260,12 +263,23 @@ function tryInjectTarget(target) {
         })()`;
 
         if (typeof target.executeJavaScript === 'function') {
-            target.executeJavaScript(checkScript).then(status => {
+            target.executeJavaScript(checkScript).then(async (status) => {
                 if (status === 'active') {
                     target._agyInjected = true;
                 } else if (status === 'inject') {
                     target._agyInjected = true;
-                    const payload = getInjectionScripts();
+                    await ensureIdeRouterAlive().catch(() => {});
+                    let initialState = null;
+                    try {
+                        const cli = getTurboClient();
+                        if (cli && typeof cli.daemonFetch === 'function') {
+                            initialState = await Promise.race([
+                                cli.daemonFetch('/api/multi-account/state', undefined, ROUTER_PORT),
+                                new Promise((r) => setTimeout(() => r(null), 850)),
+                            ]);
+                        }
+                    } catch (_) {}
+                    const payload = getInjectionScripts(initialState);
                     target.executeJavaScript(payload).catch(() => {});
                 }
             }).catch(() => {});

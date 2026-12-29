@@ -862,16 +862,33 @@ function renderEnterpriseTab(turboState, nodes) {
         entState.busy = true;
         renderModalBody();
         try {
-            const resp = await agyFetch(`${getRouterBase()}/api/enterprise/client/login`, {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-            }).then((x) => x.json()).catch(() => ({ ok: false, error: 'Daemon unreachable' }));
+            let resp = null;
+            try {
+                const rawRes = await agyFetch(`${getRouterBase()}/api/enterprise/client/login`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+                });
+                const body = await rawRes.json().catch(() => null);
+                if (body && typeof body === 'object') {
+                    resp = body;
+                    if (!rawRes.ok && resp.ok !== false) resp.ok = false;
+                    if (!rawRes.ok && !resp.error) resp.error = `HTTP ${rawRes.status}`;
+                } else {
+                    resp = { ok: rawRes.ok, error: rawRes.ok ? '' : `HTTP ${rawRes.status} (check daemon/token)` };
+                }
+            } catch (netErr) {
+                resp = { ok: false, error: netErr?.message ? `Daemon unreachable (${netErr.message})` : 'Daemon unreachable' };
+            }
             if (resp?.ok) {
                 entState.link = ''; entState.pass = ''; entState.totp = '';
                 showToast('Enterprise account added to Account Selector!', 'ok');
                 await fetchCheck(true);
-                window.dispatchEvent(new CustomEvent('antigravity:accounts-updated', {
-                    detail: { provider: 'enterprise_hub', email: resp?.account?.email || '' },
-                }));
+                const evDet = { provider: 'enterprise_hub', email: resp?.account?.email || '' };
+                window.dispatchEvent(new CustomEvent('antigravity:accounts-updated', { detail: evDet }));
+                void agyFetch(`${getRouterBase()}/api/turbo/ui-bridge`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ type: 'accounts_updated', ...evDet }),
+                }).catch(() => {});
             } else {
                 showToast(resp?.error || 'Enterprise login failed', 'err');
             }

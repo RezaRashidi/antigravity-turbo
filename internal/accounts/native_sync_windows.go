@@ -33,14 +33,14 @@ type winCredential struct {
 	UserName           *uint16
 }
 
-func discoverWindowsCredentialCandidates() []nativeAccountCandidate {
-	appData := strings.TrimSpace(os.Getenv("APPDATA"))
-	if appData == "" {
-		if h := strings.TrimSpace(os.Getenv("USERPROFILE")); h != "" {
-			appData = filepath.Join(h, "AppData", "Roaming")
-		}
+func discoverOSKeyringCandidates() []nativeAccountCandidate {
+	roots := nativeConfigRoots()
+	if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+		roots = append([]string{appData}, roots...)
+	} else if h := strings.TrimSpace(os.Getenv("USERPROFILE")); h != "" {
+		roots = append([]string{filepath.Join(h, "AppData", "Roaming")}, roots...)
 	}
-	fallbackEmail := readWindowsAppStorageEmail(appData)
+	fallbackEmail := readNativeFallbackEmail(roots)
 
 	var count uint32
 	var creds *winCredential

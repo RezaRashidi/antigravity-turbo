@@ -1,7 +1,7 @@
-//go:build !windows
+//go:build !windows && !linux && !darwin
 
 package accounts
 
-func discoverWindowsCredentialCandidates() []nativeAccountCandidate {
+func discoverOSKeyringCandidates() []nativeAccountCandidate {
 	return nil
 }

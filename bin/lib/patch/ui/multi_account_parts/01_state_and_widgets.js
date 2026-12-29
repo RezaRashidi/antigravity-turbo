@@ -198,12 +198,17 @@ async function fetchState(force = false, waitRefresh = false, targetEmail = null
             const tid = ac ? setTimeout(() => ac.abort(), waitRefresh ? 8500 : 2500) : null;
             const r = await agyFetch(apiH() + "/api/multi-account/state" + qs, ac ? { signal: ac.signal } : undefined);
             if (tid) clearTimeout(tid);
-            res = await r.json();
-            if (emKey) lastAccRefresh[emKey] = Date.now();
+            if (r && r.ok) {
+                res = await r.json().catch(() => null);
+                if (emKey) lastAccRefresh[emKey] = Date.now();
+            } else {
+                res = null;
+            }
         } catch (_) {
+            res = null;
         }
-        if (!res?.accounts?.length && !force && window.antigravityMultiAccount?.getState) {
-            try { res = await Promise.race([window.antigravityMultiAccount.getState(), new Promise((_, r) => setTimeout(() => r(0), 1000))]); } catch (_) {}
+        if (!res?.accounts?.length && window.antigravityMultiAccount?.getState) {
+            try { res = await Promise.race([window.antigravityMultiAccount.getState(), new Promise((_, r) => setTimeout(() => r(0), 1500))]); } catch (_) {}
         }
         if (res?.accounts?.length) {
             const seen = new Set();

@@ -483,7 +483,16 @@ function render() {
                 const epId = mc.getAttribute("data-email") || "";
                 dd?.classList.remove("open");
                 fly?.classList.remove("visible");
-                window.dispatchEvent(new CustomEvent('antigravity:open-turbo-tab', { detail: { tab: 'models', endpointId: epId } }));
+                if (window.__antigravityAutoUpdaterUiInit) {
+                    window.dispatchEvent(new CustomEvent('antigravity:open-turbo-tab', { detail: { tab: 'models', endpointId: epId } }));
+                } else {
+                    void agyFetch(apiH() + '/api/turbo/ui-bridge', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ type: 'open_tab', tab: 'models', endpointId: epId }),
+                    }).catch(() => {});
+                    window.dispatchEvent(new CustomEvent('antigravity:open-turbo-tab', { detail: { tab: 'models', endpointId: epId } }));
+                }
                 return;
             }
             const lb = e.target.closest(".agy-flyout-logout-btn");
@@ -1025,7 +1034,18 @@ function render() {
             fly?.classList.remove("visible");
             const menu = document.getElementById('agy-provider-menu');
             if (menu) menu.style.display = 'none';
-            if (targetTab) window.dispatchEvent(new CustomEvent('antigravity:open-turbo-tab', { detail: { tab: targetTab } }));
+            if (targetTab) {
+                if (window.__antigravityAutoUpdaterUiInit) {
+                    window.dispatchEvent(new CustomEvent('antigravity:open-turbo-tab', { detail: { tab: targetTab } }));
+                } else {
+                    void agyFetch(apiH() + '/api/turbo/ui-bridge', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ type: 'open_tab', tab: targetTab }),
+                    }).catch(() => {});
+                    window.dispatchEvent(new CustomEvent('antigravity:open-turbo-tab', { detail: { tab: targetTab } }));
+                }
+            }
         });
         document.getElementById("agy-acc-proxy")?.addEventListener("click", (e) => {
             e.stopPropagation();

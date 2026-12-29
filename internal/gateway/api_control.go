@@ -96,6 +96,11 @@ func (d *DaemonServer) handleAccountState(w http.ResponseWriter, r *http.Request
 		}
 	}
 	snap := d.accountsLoad()
+	if len(snap.Accounts) == 0 && !r.URL.Query().Has("refresh") {
+		if d.trySyncNativeWhenEmpty() {
+			snap = d.accountsLoad()
+		}
+	}
 	patches := cachedInstalledPatches()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSONDaemon(w, http.StatusOK, map[string]any{

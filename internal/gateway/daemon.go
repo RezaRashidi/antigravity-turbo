@@ -103,6 +103,8 @@ type DaemonServer struct {
 	evMu         sync.Mutex
 	uiEvents     []UIEvent
 	uiNextSeq    atomic.Int64
+	uiBridge     *uiBridgeHub
+	uiBridgeOnce sync.Once
 	autoExit     bool
 	idleGrace    time.Duration
 	shutdownFn   func()
@@ -335,11 +337,10 @@ func isAllowedLSHost(raw, orig string) bool {
 	}
 }
 
-func isAllowedLocalOrigin(orig string) bool {
-	if orig == "" {
-		return true
-	}
-	if strings.EqualFold(orig, "null") {
+// isTrustedDesktopSchemeOrigin returns true ONLY for browser-forbidden desktop app schemes
+// (Electron VS Code IDE workbench / webview / local app shells) that external web pages cannot spoof.
+func isTrustedDesktopSchemeOrigin(orig string) bool {
+	if orig == "" || strings.EqualFold(orig, "null") {
 		return false
 	}
 	u, err := url.Parse(orig)
@@ -349,6 +350,36 @@ func isAllowedLocalOrigin(orig string) bool {
 	switch strings.ToLower(u.Scheme) {
 	case "vscode-file", "vscode-webview", "file", "app":
 		return true
+	default:
+		return false
+	}
+}
+
+// isBlockedCrossSite rejects Sec-Fetch-Site: cross-site for web origins (http/https),
+// while permitting trusted Electron desktop schemes (vscode-file://, vscode-webview://)
+// whose requests to 127.0.0.1 Chromium marks as cross-site due to scheme/host difference.
+func isBlockedCrossSite(r *http.Request) bool {
+	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+		return false
+	}
+	return !isTrustedDesktopSchemeOrigin(strings.TrimSpace(r.Header.Get("Origin")))
+}
+
+func isAllowedLocalOrigin(orig string) bool {
+	if orig == "" {
+		return true
+	}
+	if strings.EqualFold(orig, "null") {
+		return false
+	}
+	if isTrustedDesktopSchemeOrigin(orig) {
+		return true
+	}
+	u, err := url.Parse(orig)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
 	case "http", "https":
 		return isLoopbackHost(u.Hostname())
 	default:
@@ -360,7 +391,7 @@ func (d *DaemonServer) isAuthorizedLocal(r *http.Request) bool {
 	if r.Host != "" && !isLoopbackHost(r.Host) {
 		return false
 	}
-	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+	if isBlockedCrossSite(r) {
 		return false
 	}
 	if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" && !isAllowedLocalOrigin(orig) {
@@ -438,6 +469,11 @@ func (d *DaemonServer) Start(ctx context.Context) (string, error) {
 		_ = d.server.Shutdown(sCtx)
 	}()
 	go func() { _ = d.server.Serve(ln) }()
+	go func() {
+		if imp, sErr := accounts.SyncNativeAccounts(); sErr == nil && imp > 0 {
+			accounts.InvalidateCache()
+		}
+	}()
 	go func() { _ = usage.LivePricingSync(ctx) }()
 	go d.StartSleepWatchdog(ctx)
 	go d.StartCacheJanitor(ctx)

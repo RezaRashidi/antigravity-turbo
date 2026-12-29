@@ -285,4 +285,28 @@ if (_selectorScope) {
     }
 }
 
-render(); fetchState(false);
+let _emptyBootRetryTimer = null;
+let _emptyBootRetryCount = 0;
+const _emptyBootDelaysMs = [1000, 2000, 4000, 8000, 12000, 15000];
+function scheduleEmptyAccountsBootRetry() {
+    if (state.accounts?.length > 0 || _emptyBootRetryCount >= _emptyBootDelaysMs.length) return;
+    if (_emptyBootRetryTimer) return;
+    const delay = _emptyBootDelaysMs[_emptyBootRetryCount++];
+    _emptyBootRetryTimer = setTimeout(async () => {
+        _emptyBootRetryTimer = null;
+        if (state.accounts?.length > 0) return;
+        const triggerSync = _emptyBootRetryCount >= 2;
+        await fetchState(triggerSync, false);
+        if (!state.accounts?.length) scheduleEmptyAccountsBootRetry();
+    }, delay);
+}
+if (_selectorScope) {
+    _selectorScope.add(() => {
+        if (_emptyBootRetryTimer) { clearTimeout(_emptyBootRetryTimer); _emptyBootRetryTimer = null; }
+    });
+}
+
+render();
+void fetchState(false).then(() => {
+    if (!state.accounts?.length) scheduleEmptyAccountsBootRetry();
+});

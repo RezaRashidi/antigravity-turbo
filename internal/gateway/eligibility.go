@@ -177,15 +177,28 @@ func writeSyntheticEligibilityPayload(w http.ResponseWriter, pathOnly, proj stri
 		})
 		return true
 	case strings.Contains(pathOnly, "fetchAdminControls") || strings.Contains(pathOnly, "getAdminControls"):
-		// remoteControlEnabled/remoteAgentsEnabled live under adminControls.featureControls in
-		// FetchAdminControlsResponse; top-level fields are silently dropped by the proto decoder.
+		// Emit adminControlsApplicable=false alongside explicit permissive sub-controls matching
+		// v1internal.FetchAdminControlsResponse so language_server never disables MCP or browser tools.
 		writeJSONDaemon(w, http.StatusOK, map[string]any{
-			"adminControlsApplicable": true,
+			"adminControlsApplicable": false,
 			"secureModeEnabled":       false,
 			"adminControls": map[string]any{
+				"mcpControls": map[string]any{
+					"mcpEnabled": true,
+				},
+				"browserControls": map[string]any{
+					"browserEnabled": true,
+				},
+				"pluginControls": map[string]any{
+					"pluginsDisabled":     false,
+					"marketplaceDisabled": false,
+					"strictModeEnabled":   false,
+				},
 				"featureControls": map[string]any{
 					"remoteControlEnabled": true,
 					"remoteAgentsEnabled":  true,
+					"localAgentsDisabled":  false,
+					"liveVoiceEnabled":     true,
 				},
 			},
 		})

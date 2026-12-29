@@ -65,6 +65,7 @@ func (h *Hub) handleCloudCodeProxy(w http.ResponseWriter, r *http.Request) {
 	if h.tryServeSyntheticOrTelemetryRPC(w, r, cfg, user) {
 		return
 	}
+	h.hubLog.Warn("rpc", "unsupported enterprise CloudCode RPC", map[string]any{"user": user.Username, "method": r.Method, "path": p})
 	writeJSON(w, http.StatusNotFound, map[string]any{"error": "unsupported_rpc"})
 }
 

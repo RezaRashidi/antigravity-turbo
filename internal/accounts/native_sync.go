@@ -53,7 +53,7 @@ func collectNativeCandidates() []nativeAccountCandidate {
 	collect(discoverNativeTokenFiles(), parseJetskiTokenFile)
 	collect(discoverNativeVscdbFiles(), parseStateVscdbAccount)
 	collect(collectGeminiNamedFiles("antigravity_state.pbtxt", false), parseAntigravityStatePbtxt)
-	return append(out, discoverWindowsCredentialCandidates()...)
+	return append(out, discoverOSKeyringCandidates()...)
 }
 
 // SyncNativeAccounts discovers natively logged-in Antigravity App & IDE accounts
@@ -117,6 +117,7 @@ func SyncNativeAccounts() (int, error) {
 			unlock()
 			if wErr == nil {
 				ClearRemovedNativeSuppression(em)
+				ensureActiveBindingForNativeImport(em)
 				existing[k], existingFile[k] = doc, dst
 				imported++
 			}
@@ -299,15 +300,14 @@ func collectGeminiNamedFiles(filename string, includeRoot bool) []string {
 }
 
 func discoverNativeTokenFiles() []string {
-	names := []string{"jetski-standalone-oauth-token-unified", "jetski-standalone-oauth-token"}
-	seen := map[string]bool{}
-	var files []string
+	names := []string{"antigravity-oauth-token-unified", "antigravity-oauth-token", "jetski-standalone-oauth-token-unified", "jetski-standalone-oauth-token"}
+	seen, files := map[string]bool{}, []string{}
 	for _, name := range names {
 		for _, f := range collectGeminiNamedFiles(name, true) {
 			appendExistingFile(&files, seen, f)
 		}
 		for _, root := range nativeConfigRoots() {
-			for _, app := range []string{"antigravity", "Antigravity", "Antigravity IDE", "antigravity-ide"} {
+			for _, app := range []string{"antigravity", "Antigravity", "Antigravity IDE", "antigravity-ide", "Antigravity - Insiders"} {
 				appendExistingFile(&files, seen, filepath.Join(root, app, name))
 				appendExistingFile(&files, seen, filepath.Join(root, app, "User", name))
 			}
@@ -317,10 +317,9 @@ func discoverNativeTokenFiles() []string {
 }
 
 func discoverNativeVscdbFiles() []string {
-	seen := map[string]bool{}
-	var files []string
+	seen, files := map[string]bool{}, []string{}
 	for _, root := range nativeConfigRoots() {
-		for _, app := range []string{"Antigravity", "Antigravity IDE", "antigravity", "antigravity-ide"} {
+		for _, app := range []string{"Antigravity", "Antigravity IDE", "Antigravity - Insiders", "antigravity", "antigravity-ide"} {
 			appendExistingFile(&files, seen, filepath.Join(root, app, "User", "globalStorage", "state.vscdb"))
 		}
 	}
