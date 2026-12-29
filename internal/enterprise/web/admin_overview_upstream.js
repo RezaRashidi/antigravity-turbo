@@ -216,12 +216,20 @@
     const fmtLiveSpeed = (s) => {
       const tps = Number(s.live_tok_per_sec || 0);
       const estTok = Number(s.est_tokens || 0);
+      const phase = s.phase || (s.waiting_content ? 'waiting' : 'streaming');
       const prefix = s.exact_tokens ? '' : '~';
-      if (Number(s.stalled_sec || 0) >= 5) {
+      const stallThresh = phase === 'streaming' ? 15 : 30;
+      if (Number(s.stalled_sec || 0) >= stallThresh) {
         return tps > 0 ? `${prefix}${tps.toFixed(0)} tok/s · stalled ${s.stalled_sec}s` : `stalled ${s.stalled_sec}s`;
       }
-      if (s.waiting_content || (tps <= 0 && estTok <= 0)) {
+      if (phase === 'waiting') {
+        return `waiting ${fmtElapsed(s.elapsed_sec)}`;
+      }
+      if (phase === 'thinking' && tps <= 0) {
         return `thinking ${fmtElapsed(s.elapsed_sec)}`;
+      }
+      if (tps <= 0) {
+        return `streaming ${fmtElapsed(s.elapsed_sec)}`;
       }
       return estTok > 0 ? `${prefix}${tps.toFixed(0)} tok/s (${prefix}${fmtTok(estTok)})` : `${prefix}${tps.toFixed(0)} tok/s`;
     };
@@ -250,7 +258,7 @@
       })]),
       el('td', { className: 'ent-mono', text: s.model_id || '-' }),
       el('td', { className: 'ent-muted', text: s.upstream_account || 'selecting...' }),
-      el('td', { className: Number(s.stalled_sec || 0) >= 5 ? 'ent-err' : 'ent-muted', text: fmtLiveSpeed(s) }),
+      el('td', { className: Number(s.stalled_sec || 0) >= ((s.phase === 'streaming') ? 15 : 30) ? 'ent-err' : 'ent-muted', text: fmtLiveSpeed(s) }),
       el('td', { text: fmtElapsed(s.elapsed_sec) }),
     ]));
 

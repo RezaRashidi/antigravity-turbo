@@ -54,8 +54,19 @@ type SSEMeterResult struct {
 	UpstreamErr         bool
 }
 
+// StreamProgress carries throttled live phase and token progress for an in-flight SSE stream.
+type StreamProgress struct {
+	BytesStreamed int64
+	AnswerTokens  int64
+	ThoughtTokens int64
+	ExactTokens   bool
+	HasContent    bool
+	HasAnswer     bool
+	Phase         string // "waiting", "thinking", "streaming"
+}
+
 // StreamProgressFn receives throttled live stream progress (zero allocation/blocking on hot path).
-type StreamProgressFn func(bytesStreamed, estTokens int64, exactTokens, hasContent bool)
+type StreamProgressFn func(p StreamProgress)
 
 // CopySSEAndMeter forwards an upstream SSE stream to w with zero response buffering,
 // handling >32 KiB SSE lines cleanly so usageMetadata (including cachedContentTokenCount) is never dropped.
@@ -77,7 +88,8 @@ func CopySSEAndMeterFromWithProgress(ctx context.Context, w http.ResponseWriter,
 	}
 	var firstByteAt time.Time
 	var lastEmit time.Time
-	var estContentChars int64
+	var answerChars, thoughtChars int64
+	phase := "waiting"
 	rc := http.NewResponseController(w)
 	flusher, hasFlusher := w.(http.Flusher)
 
@@ -92,7 +104,7 @@ func CopySSEAndMeterFromWithProgress(ctx context.Context, w http.ResponseWriter,
 		}
 	}()
 
-	emitProgress := func(hasContent, force bool) {
+	emitProgress := func(force bool) {
 		if onProgress == nil {
 			return
 		}
@@ -101,16 +113,33 @@ func CopySSEAndMeterFromWithProgress(ctx context.Context, w http.ResponseWriter,
 			return
 		}
 		lastEmit = now
-		estTok := estContentChars / 4
-		if estContentChars > 0 && estTok == 0 {
-			estTok = 1
+		ansTok := answerChars / 4
+		if answerChars > 0 && ansTok == 0 {
+			ansTok = 1
+		}
+		thTok := thoughtChars / 4
+		if thoughtChars > 0 && thTok == 0 {
+			thTok = 1
 		}
 		exact := false
-		if exactOut := res.OutputTokens + res.ThoughtsTokens; exactOut > 0 {
-			estTok = exactOut
+		if res.OutputTokens > 0 || res.ThoughtsTokens > 0 {
+			if res.OutputTokens > 0 {
+				ansTok = res.OutputTokens
+			}
+			if res.ThoughtsTokens > 0 {
+				thTok = res.ThoughtsTokens
+			}
 			exact = true
 		}
-		onProgress(res.BytesStreamed, estTok, exact, hasContent)
+		onProgress(StreamProgress{
+			BytesStreamed: res.BytesStreamed,
+			AnswerTokens:  ansTok,
+			ThoughtTokens: thTok,
+			ExactTokens:   exact,
+			HasContent:    !firstByteAt.IsZero(),
+			HasAnswer:     phase == "streaming",
+			Phase:         phase,
+		})
 	}
 
 	var longLine []byte
@@ -140,7 +169,7 @@ func CopySSEAndMeterFromWithProgress(ctx context.Context, w http.ResponseWriter,
 				} else if len(longLine)+len(line) <= maxSSELineCap {
 					longLine = append(longLine, line...)
 				}
-				emitProgress(!firstByteAt.IsZero(), false)
+				emitProgress(false)
 				if rc.Flush() != nil && hasFlusher {
 					flusher.Flush()
 				}
@@ -166,21 +195,30 @@ func CopySSEAndMeterFromWithProgress(ctx context.Context, w http.ResponseWriter,
 				extractUsageMetadataFromTail(tail, &res)
 			}
 
-			chars := countSSEContentChars(completed)
-			hasContent := chars > 0
-			if hasContent {
-				estContentChars += chars
+			ansC, thC := countSSEPartChars(completed)
+			prevPhase := phase
+			if ansC > 0 || res.OutputTokens > 0 {
+				answerChars += ansC
+				thoughtChars += thC
+				phase = "streaming"
 				if firstByteAt.IsZero() {
 					firstByteAt = time.Now()
-					emitProgress(true, true)
-				} else {
-					emitProgress(true, false)
 				}
-			} else if firstByteAt.IsZero() && (res.HasUsageMeta || (res.OutputTokens+res.ThoughtsTokens) > 0) {
+				emitProgress(prevPhase != phase)
+			} else if thC > 0 || res.ThoughtsTokens > 0 {
+				thoughtChars += thC
+				if phase == "waiting" {
+					phase = "thinking"
+				}
+				if firstByteAt.IsZero() {
+					firstByteAt = time.Now()
+				}
+				emitProgress(prevPhase != phase)
+			} else if firstByteAt.IsZero() && res.HasUsageMeta {
 				firstByteAt = time.Now()
-				emitProgress(true, true)
+				emitProgress(true)
 			} else {
-				emitProgress(!firstByteAt.IsZero(), false)
+				emitProgress(false)
 			}
 
 			if rc.Flush() != nil && hasFlusher {
@@ -207,46 +245,50 @@ func CopySSEAndMeterFromWithProgress(ctx context.Context, w http.ResponseWriter,
 	}
 }
 
-func countSSEContentChars(line []byte) int64 {
+func countSSEPartChars(line []byte) (answerChars, thoughtChars int64) {
 	trimmed := bytes.TrimSpace(line)
 	if len(trimmed) == 0 || trimmed[0] == ':' {
-		return 0
+		return 0, 0
 	}
 	if bytes.HasPrefix(trimmed, []byte("data:")) {
 		trimmed = bytes.TrimSpace(trimmed[5:])
 	}
 	if len(trimmed) < 2 || trimmed[0] != '{' || bytes.Equal(trimmed, []byte("[DONE]")) {
-		return 0
+		return 0, 0
 	}
 	if !bytes.Contains(trimmed, []byte(`"text"`)) &&
 		!bytes.Contains(trimmed, []byte(`"thinking"`)) &&
 		!bytes.Contains(trimmed, []byte(`"functionCall"`)) &&
 		!bytes.Contains(trimmed, []byte(`"partial_json"`)) {
-		return 0
+		return 0, 0
 	}
 	root := gjson.ParseBytes(trimmed)
-	var chars int64
 	parts := root.Get("response.candidates.0.content.parts")
 	if !parts.Exists() {
 		parts = root.Get("candidates.0.content.parts")
 	}
 	if parts.IsArray() {
 		parts.ForEach(func(_, p gjson.Result) bool {
+			isThought := p.Get("thought").Bool()
 			if t := p.Get("text").String(); t != "" {
-				chars += int64(len(t))
+				if isThought {
+					thoughtChars += int64(len(t))
+				} else {
+					answerChars += int64(len(t))
+				}
 			}
 			if fc := p.Get("functionCall"); fc.Exists() {
-				chars += int64(len(fc.Raw))
+				answerChars += int64(len(fc.Raw))
 			}
 			return true
 		})
 	}
 	if d := root.Get("delta"); d.Exists() {
-		chars += int64(len(d.Get("text").String()))
-		chars += int64(len(d.Get("thinking").String()))
-		chars += int64(len(d.Get("partial_json").String()))
+		answerChars += int64(len(d.Get("text").String()))
+		thoughtChars += int64(len(d.Get("thinking").String()))
+		answerChars += int64(len(d.Get("partial_json").String()))
 	}
-	return chars
+	return answerChars, thoughtChars
 }
 
 func appendTail(tail, chunk []byte, maxLen int) []byte {

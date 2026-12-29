@@ -102,62 +102,77 @@ func TestLiveStreamsSnapshot_LiveSpeedAndKeepaliveTTFT(t *testing.T) {
 	start := time.Now().Add(-150 * time.Millisecond)
 	var seenProgress bool
 	var gotTok int64
-	res := CopySSEAndMeterFromWithProgress(ctx, rec, strings.NewReader(stream), start, func(b, est int64, exact, hasContent bool) {
-		if hasContent {
+	res := CopySSEAndMeterFromWithProgress(ctx, rec, strings.NewReader(stream), start, func(p StreamProgress) {
+		if p.HasAnswer {
 			seenProgress = true
-			gotTok = est
+			gotTok = p.AnswerTokens
 		}
 	})
 	if !seenProgress || gotTok <= 0 {
-		t.Fatalf("expected live progress callback with positive est tokens, seen=%v tok=%d", seenProgress, gotTok)
+		t.Fatalf("expected live progress callback with positive answer tokens, seen=%v tok=%d", seenProgress, gotTok)
 	}
 	if res.TTFTMs < 100 {
 		t.Fatalf("expected TTFTMs >= 100ms relative to start, got %d", res.TTFTMs)
 	}
 
-	qe := &QuotaEngine{users: map[string]*userQuotaState{}, nowFn: func() time.Time { return start.Add(10 * time.Second) }}
+	qe := &QuotaEngine{users: map[string]*userQuotaState{}, nowFn: func() time.Time { return start.Add(12 * time.Second) }}
 	st := qe.getOrCreateUserState("u1")
 	st.activeStreams = 3
 	st.liveStreams = map[uint64]LiveStreamInfo{
-		1: {UserID: "u1", Username: "a", ModelID: "m", StartedAt: start.Format(time.RFC3339Nano), EstTokens: 1000, firstContentAt: start.Add(1 * time.Second), lastChunkAt: start.Add(9 * time.Second)},
-		2: {UserID: "u1", Username: "b", ModelID: "m", StartedAt: start.Format(time.RFC3339Nano), EstTokens: 1000, firstContentAt: start.Add(1 * time.Second), lastChunkAt: start.Add(9 * time.Second)},
-		3: {UserID: "u1", Username: "c", ModelID: "m", StartedAt: start.Format(time.RFC3339Nano), firstContentAt: time.Time{}},
+		// Stream 1: thought for 10s, then emitted 120 answer tokens in 2s -> live decode speed = 60.0 tok/s (not 10.0!).
+		1: {UserID: "u1", Username: "a", ModelID: "m", Phase: "streaming", StartedAt: start.Format(time.RFC3339Nano), EstTokens: 120, firstContentAt: start.Add(2 * time.Second), firstAnswerAt: start.Add(10 * time.Second), lastChunkAt: start.Add(11 * time.Second)},
+		// Stream 2: thinking with 9s quiet pause -> must NOT show fake tok/s or false stalled (< 30s).
+		2: {UserID: "u1", Username: "b", ModelID: "m", Phase: "thinking", StartedAt: start.Format(time.RFC3339Nano), EstTokens: 0, firstContentAt: start.Add(2 * time.Second), lastChunkAt: start.Add(3 * time.Second)},
+		// Stream 3: waiting for first chunk.
+		3: {UserID: "u1", Username: "c", ModelID: "m", Phase: "waiting", StartedAt: start.Format(time.RFC3339Nano)},
 	}
 	total, _, _, details := qe.ActiveStreamsSnapshot()
 	if total != 3 || len(details) != 3 {
 		t.Fatalf("expected 3 live streams, got total=%d details=%d", total, len(details))
 	}
-	var sumTPS float64
-	var waiting int
 	for _, d := range details {
-		if d.WaitingContent {
-			waiting++
-		} else {
-			sumTPS += d.LiveTokPerSec
+		switch d.Username {
+		case "a":
+			if d.LiveTokPerSec != 60.0 || d.StalledSec != 0 {
+				t.Fatalf("expected streaming answer speed 60.0 (no thinking penalty) and stalled=0, got speed=%.1f stalled=%d", d.LiveTokPerSec, d.StalledSec)
+			}
+		case "b":
+			if d.LiveTokPerSec != 0 || d.StalledSec != 0 || d.Phase != "thinking" {
+				t.Fatalf("expected thinking phase with speed=0 and no false 9s stall, got %+v", d)
+			}
+		case "c":
+			if !d.WaitingContent || d.Phase != "waiting" {
+				t.Fatalf("expected waiting stream, got %+v", d)
+			}
 		}
-	}
-	if waiting != 1 || sumTPS < 195 || sumTPS > 205 {
-		t.Fatalf("expected 1 waiting stream and ~200 tok/s combined live speed, got waiting=%d sumTPS=%.1f", waiting, sumTPS)
 	}
 
-	// Short 2-char chunk must yield estTokens >= 1 (never 0) and attemptStartAt must anchor live speed.
+	// Short 2-char answer chunk must yield AnswerTokens >= 1 (never 0), and thought:true chunk stays in thinking phase.
 	rec2 := httptest.NewRecorder()
 	var shortTok int64
-	CopySSEAndMeterFromWithProgress(ctx, rec2, strings.NewReader("data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hi\"}]}}]}}\n\n"), start, func(_, est int64, _, hasContent bool) {
-		if hasContent {
-			shortTok = est
+	var thoughtPhase string
+	CopySSEAndMeterFromWithProgress(ctx, rec2, strings.NewReader(
+		"data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"reasoning summary\"}]}}]}}\n\n"+
+			"data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hi\"}]}}]}}\n\n",
+	), start, func(p StreamProgress) {
+		if p.Phase == "thinking" {
+			thoughtPhase = p.Phase
+		}
+		if p.HasAnswer {
+			shortTok = p.AnswerTokens
 		}
 	})
-	if shortTok != 1 {
-		t.Fatalf("expected short 2-char chunk estTokens=1, got %d", shortTok)
+	if thoughtPhase != "thinking" || shortTok != 1 {
+		t.Fatalf("expected thoughtPhase=thinking and shortTok=1, got phase=%q tok=%d", thoughtPhase, shortTok)
 	}
 	st.liveStreams[1] = LiveStreamInfo{
-		UserID: "u1", Username: "a", ModelID: "m",
+		UserID: "u1", Username: "a", ModelID: "m", Phase: "streaming", ExactTokens: true,
 		StartedAt:      start.Format(time.RFC3339Nano),
-		attemptStartAt: start.Add(5 * time.Second),
+		attemptStartAt: start.Add(7 * time.Second),
 		EstTokens:      500,
-		firstContentAt: start.Add(6 * time.Second),
-		lastChunkAt:    start.Add(9 * time.Second),
+		firstContentAt: start.Add(8 * time.Second),
+		firstAnswerAt:  start.Add(8 * time.Second),
+		lastChunkAt:    start.Add(11 * time.Second),
 	}
 	_, _, _, det2 := qe.ActiveStreamsSnapshot()
 	for _, d := range det2 {

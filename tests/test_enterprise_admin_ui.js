@@ -225,9 +225,9 @@ test('all admin UI bundles render overview (with live stream speeds), users, and
         active_streams: 3,
         active_stream_users: 2,
         live_streams: [
-            { user_id: 'u1', username: 'alice', model_id: 'gemini-4-neon-high', upstream_account: 'up@example.com', elapsed_sec: 8, live_tok_per_sec: 100, est_tokens: 800, exact_tokens: false, waiting_content: false },
-            { user_id: 'u1', username: 'alice', model_id: 'gemini-4-neon-high', upstream_account: 'up@example.com', elapsed_sec: 8, live_tok_per_sec: 100, est_tokens: 800, exact_tokens: false, waiting_content: false },
-            { user_id: 'u2', username: 'bob', model_id: 'gemini-helium-high', upstream_account: 'up@example.com', elapsed_sec: 4, waiting_content: true },
+            { user_id: 'u1', username: 'alice', model_id: 'gemini-4-neon-high', upstream_account: 'up@example.com', phase: 'streaming', elapsed_sec: 8, live_tok_per_sec: 100, est_tokens: 800, exact_tokens: false, waiting_content: false },
+            { user_id: 'u1', username: 'alice', model_id: 'gemini-4-neon-high', upstream_account: 'up@example.com', phase: 'streaming', elapsed_sec: 8, live_tok_per_sec: 100, est_tokens: 800, exact_tokens: false, waiting_content: false },
+            { user_id: 'u2', username: 'bob', model_id: 'gemini-helium-high', upstream_account: 'up@example.com', phase: 'thinking', elapsed_sec: 4, live_tok_per_sec: 0, waiting_content: false },
         ],
     };
     NS.state.usageSummary = {

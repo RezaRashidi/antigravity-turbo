@@ -21,9 +21,11 @@ type LiveStreamInfo struct {
 	LiveTokPerSec  float64   `json:"live_tok_per_sec"`
 	TTFTMs         int64     `json:"ttft_ms"`
 	WaitingContent bool      `json:"waiting_content"`
+	Phase          string    `json:"phase"`
 	StalledSec     int64     `json:"stalled_sec"`
 	attemptStartAt time.Time `json:"-"`
 	firstContentAt time.Time `json:"-"`
+	firstAnswerAt  time.Time `json:"-"`
 	lastChunkAt    time.Time `json:"-"`
 }
 
@@ -86,7 +88,7 @@ func (qe *QuotaEngine) SetStreamAttemptStart(res *QuotaReservation, t time.Time)
 }
 
 // UpdateStreamProgress records throttled in-memory streaming progress for live UI speed display.
-func (qe *QuotaEngine) UpdateStreamProgress(res *QuotaReservation, bytesStreamed, estTokens int64, exactTokens, hasContent bool) {
+func (qe *QuotaEngine) UpdateStreamProgress(res *QuotaReservation, p StreamProgress) {
 	if res == nil {
 		return
 	}
@@ -94,15 +96,23 @@ func (qe *QuotaEngine) UpdateStreamProgress(res *QuotaReservation, bytesStreamed
 		now := qe.nowFn().UTC()
 		st.mu.Lock()
 		if info, ok := st.liveStreams[res.StreamSeq]; ok {
-			info.BytesStreamed = bytesStreamed
-			if estTokens > info.EstTokens || exactTokens {
-				info.EstTokens = estTokens
+			info.BytesStreamed = p.BytesStreamed
+			if p.Phase != "" {
+				info.Phase = p.Phase
 			}
-			if exactTokens {
+			if p.ExactTokens {
 				info.ExactTokens = true
+				if tot := p.AnswerTokens + p.ThoughtTokens; tot > 0 {
+					info.EstTokens = tot
+				}
+			} else if p.HasAnswer && p.AnswerTokens > info.EstTokens {
+				info.EstTokens = p.AnswerTokens
 			}
-			if hasContent && info.firstContentAt.IsZero() {
+			if p.HasContent && info.firstContentAt.IsZero() {
 				info.firstContentAt = now
+			}
+			if p.HasAnswer && info.firstAnswerAt.IsZero() {
+				info.firstAnswerAt = now
 			}
 			info.lastChunkAt = now
 			st.liveStreams[res.StreamSeq] = info
@@ -212,11 +222,28 @@ func (qe *QuotaEngine) ActiveStreamsSnapshot() (total int, byUser map[string]int
 				} else {
 					info.WaitingContent = true
 				}
-				if speedElMs >= 200 && info.EstTokens > 0 {
+				if info.Phase == "" {
+					if !info.firstAnswerAt.IsZero() {
+						info.Phase = "streaming"
+					} else if !info.firstContentAt.IsZero() {
+						info.Phase = "thinking"
+					} else {
+						info.Phase = "waiting"
+					}
+				}
+				if info.Phase == "streaming" && !info.firstAnswerAt.IsZero() && info.EstTokens > 0 && !info.ExactTokens {
+					if ansMs := now.Sub(info.firstAnswerAt).Milliseconds(); ansMs >= 300 {
+						info.LiveTokPerSec = round1(float64(info.EstTokens) * 1000.0 / float64(ansMs))
+					}
+				} else if info.ExactTokens && info.EstTokens > 0 && speedElMs >= 300 {
 					info.LiveTokPerSec = round1(float64(info.EstTokens) * 1000.0 / float64(speedElMs))
 				}
+				stallThresh := int64(30)
+				if info.Phase == "streaming" {
+					stallThresh = 15
+				}
 				if !info.lastChunkAt.IsZero() {
-					if stSec := int64(now.Sub(info.lastChunkAt).Seconds()); stSec >= 5 {
+					if stSec := int64(now.Sub(info.lastChunkAt).Seconds()); stSec >= stallThresh {
 						info.StalledSec = stSec
 					}
 				}
