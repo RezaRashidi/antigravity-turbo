@@ -384,11 +384,18 @@
             el('h3', { text: 'Ultra Quota Burn Correlation' }),
             el('span', { className: 'ent-turns-status', text: 'Polling: 5m during active traffic' }),
           ]),
-          lowConfCount > 0 ? el('button', {
-            className: 'ent-btn sm secondary',
-            text: showLowConf ? 'Hide Low-Confidence' : `Show Low-Confidence (${lowConfCount})`,
-            onClick: () => { state.showLowConfidenceBurn = !showLowConf; render(); },
-          }) : null,
+          el('div', { className: 'ent-turns-controls' }, [
+            el('button', {
+              className: 'ent-btn sm secondary',
+              text: 'Refresh',
+              onClick: async () => { await fetchUsageSummary(); render(); },
+            }),
+            lowConfCount > 0 ? el('button', {
+              className: 'ent-btn sm secondary',
+              text: showLowConf ? 'Hide Low-Confidence' : `Show Low-Confidence (${lowConfCount})`,
+              onClick: () => { state.showLowConfidenceBurn = !showLowConf; render(); },
+            }) : null,
+          ]),
         ]),
         ultraSummaryCards.length ? el('div', { className: 'ent-grid ent-ultra-summary-grid' }, ultraSummaryCards) : null,
         ultraRows.length === 0

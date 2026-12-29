@@ -97,3 +97,70 @@ func TestComputeUltraBurnReport_WeeklyResetAndJitterAndConfidence(t *testing.T) 
 		t.Fatalf("expected weekly/5h ratio 2.9, got %v", summary[0]["ratio_weekly_to_5h"])
 	}
 }
+
+func TestComputeUltraBurnReport_ClaudeIdle100BaselineAnchored(t *testing.T) {
+	store, _, _, _, _ := setupTestEnv(t)
+	h := &Hub{store: store}
+	ctx := context.Background()
+
+	u, err := store.CreateUser(ctx, CreateUserInput{
+		Username: "reza", DisplayName: "Reza", Password: "StrongPassphrase!2026", UseBaseline: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	insSnap := func(win, resetAt string, rem float64, inT, cT, effT int64, at string) {
+		t.Helper()
+		_, err := store.writerDB.ExecContext(ctx, `
+			INSERT INTO enterprise_upstream_quota_snapshots (
+				account_id, email, family, window, remaining_frac, reset_at,
+				sum_input_tokens, sum_cached_tokens, sum_effective_tokens, recorded_at
+			) VALUES ('up1', 'ultra@example.com', 'claude', ?, ?, ?, ?, ?, ?, ?)
+		`, win, rem, resetAt, inT, cT, effT, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, _ = store.writerDB.ExecContext(ctx, `
+		INSERT INTO enterprise_usage_ledger (
+			user_id, token_id, model_id, family, input_tokens, output_tokens, effective_tokens, cost_usd_display, upstream_account_id, upstream_account, status_code, created_at
+		) VALUES (?, 't1', 'claude-opus-5-5-medium', 'claude', 9271287, 66205, 17094225, 6.53, 'up1', 'ultra@example.com', 200, '2026-12-29T13:12:00Z')
+	`, u.ID)
+
+	// Multiple idle 100% snapshots with empty reset_at followed by first real Claude burn (exact live pattern).
+	for _, ts := range []string{"2026-12-29T12:55:52Z", "2026-12-29T13:00:52Z", "2026-12-29T13:05:52Z"} {
+		insSnap("5h", "", 1.0, 0, 0, 0, ts)
+		insSnap("weekly", "", 1.0, 0, 0, 0, ts)
+	}
+	insSnap("5h", "2026-12-29T18:09:40Z", 0.8469, 1_118_615, 403_233, 6_710_878, "2026-12-29T13:10:52Z")
+	insSnap("5h", "2026-12-29T18:09:40Z", 0.7991, 3_305_691, 2_495_377, 9_936_850, "2026-12-29T13:15:52Z")
+	insSnap("5h", "2026-12-29T18:09:40Z", 0.7368, 6_916_097, 6_051_061, 14_570_522, "2026-12-29T13:20:52Z")
+	insSnap("5h", "2026-12-29T18:09:40Z", 0.7065, 9_271_287, 8_390_006, 17_094_225, "2026-12-29T13:25:52Z")
+
+	insSnap("weekly", "2027-01-05T13:09:40Z", 0.9235, 1_118_615, 403_233, 6_710_878, "2026-12-29T13:10:52Z")
+	insSnap("weekly", "2027-01-05T13:09:40Z", 0.8996, 3_305_691, 2_495_377, 9_936_850, "2026-12-29T13:15:52Z")
+	insSnap("weekly", "2027-01-05T13:09:40Z", 0.8684, 6_916_097, 6_051_061, 14_570_522, "2026-12-29T13:20:52Z")
+	insSnap("weekly", "2027-01-05T13:09:40Z", 0.8533, 9_271_287, 8_390_006, 17_094_225, "2026-12-29T13:25:52Z")
+
+	segs, summary := h.computeUltraBurnReport(ctx, time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC))
+	if len(segs) != 2 || len(summary) != 1 {
+		t.Fatalf("expected 2 claude segments (5h + weekly) and 1 summary, got segs=%d summary=%d", len(segs), len(summary))
+	}
+	for _, s := range segs {
+		if s["from_at"] != "2026-12-29T13:05:52Z" {
+			t.Fatalf("expected latest idle 100%% anchor 13:05:52Z, got %v", s["from_at"])
+		}
+		if s["sample_count"].(int) != 5 || s["confidence"] != "high" {
+			t.Fatalf("expected 5 samples and high confidence, got %+v", s)
+		}
+		if s["window"] == "5h" && s["gross_drop_pct"].(float64) != 29.4 {
+			t.Fatalf("expected full 5h drop 29.4%% from 100%% baseline, got %v", s["gross_drop_pct"])
+		}
+		if s["window"] == "weekly" && s["gross_drop_pct"].(float64) != 14.7 {
+			t.Fatalf("expected full weekly drop 14.7%% from 100%% baseline, got %v", s["gross_drop_pct"])
+		}
+	}
+	if summary[0]["ratio_weekly_to_5h"].(float64) != 2.0 {
+		t.Fatalf("expected exact claude weekly/5h ratio 2.0, got %v", summary[0]["ratio_weekly_to_5h"])
+	}
+}

@@ -280,6 +280,7 @@ test('all admin UI bundles render overview (with live stream speeds), users, and
     assert.match(usText, /GEMINI Weekly \(MEDIUM\)/);
     assert.match(usText, /~2\.9× of 5h/);
     assert.match(usText, /Polling: 5m during active traffic/);
+    assert.match(usText, /Refresh/);
     assert.match(usText, /Show Low-Confidence \(1\)/);
     assert.doesNotMatch(usText, /1350M/);
 

@@ -31,8 +31,31 @@ func splitUltraSegments(list []ultraSnapRow) [][]ultraSnapRow {
 	cur := []ultraSnapRow{list[0]}
 	for i := 1; i < len(list); i++ {
 		prev, next := list[i-1], list[i]
-		// Break segment on genuine reset/refresh (> +2% jump) or ledger window reset even if reset_at is unchanged.
-		if (next.rem-prev.rem) > 0.02 || next.sumEff < prev.sumEff {
+		// Collapse consecutive idle 100% snapshots (reset_at="") so only the latest 100% anchor precedes active burn.
+		if prev.resetAt == "" && next.resetAt == "" {
+			cur = []ultraSnapRow{next}
+			continue
+		}
+		// Transition from active window back to idle (reset_at=""): close active segment and keep idle anchor.
+		if prev.resetAt != "" && next.resetAt == "" {
+			if len(cur) >= 2 {
+				segs = append(segs, cur)
+			}
+			cur = []ultraSnapRow{next}
+			continue
+		}
+		// Transition from idle 100% baseline (reset_at="") into first active burn snapshot (reset_at!=""):
+		// keep the 100% baseline as segment start so the initial burn is never lost.
+		if prev.resetAt == "" && next.resetAt != "" {
+			if prev.rem >= 0.999 && next.rem < prev.rem && next.sumEff >= prev.sumEff {
+				cur = append(cur, next)
+			} else {
+				cur = []ultraSnapRow{next}
+			}
+			continue
+		}
+		// Break segment on reset_at boundary, genuine reset/refresh (> +2% jump), or ledger window reset.
+		if prev.resetAt != next.resetAt || (next.rem-prev.rem) > 0.02 || next.sumEff < prev.sumEff {
 			if len(cur) >= 2 {
 				segs = append(segs, cur)
 			}
@@ -53,7 +76,7 @@ func (h *Hub) computeUltraBurnReport(ctx context.Context, since time.Time) ([]ma
 		       sum_input_tokens, sum_cached_tokens, sum_effective_tokens, recorded_at
 		FROM enterprise_upstream_quota_snapshots
 		WHERE recorded_at >= ?
-		ORDER BY account_id, family, window, reset_at, recorded_at ASC
+		ORDER BY account_id, family, window, recorded_at ASC
 		LIMIT 5000
 	`, since.Format(time.RFC3339))
 	if err != nil {
@@ -65,7 +88,7 @@ func (h *Hub) computeUltraBurnReport(ctx context.Context, since time.Time) ([]ma
 	for rows.Next() {
 		var r ultraSnapRow
 		if rows.Scan(&r.accID, &r.email, &r.fam, &r.win, &r.rem, &r.resetAt, &r.sumIn, &r.sumCache, &r.sumEff, &r.at) == nil {
-			k := r.accID + "|" + r.fam + "|" + r.win + "|" + r.resetAt
+			k := r.accID + "|" + r.fam + "|" + r.win
 			grouped[k] = append(grouped[k], r)
 		}
 	}
