@@ -239,7 +239,17 @@ test('all admin UI bundles render overview (with live stream speeds), users, and
         by_model: [{ key: 'gemini-4-neon-high', requests: 10, input_tokens: 10000, cache_hit_pct: 80, p50_ttft_ms: 2500, e2e_tok_per_sec: 119.0, effective_tokens: 2500, cache_savings_usd: 0.1 }],
         by_upstream: [{ key: 'up@example.com', requests: 10, input_tokens: 10000, cache_hit_pct: 80, p50_ttft_ms: 2500, e2e_tok_per_sec: 119.0, effective_tokens: 2500, cache_savings_usd: 0.1 }],
         timeline: [],
-        ultra_burn: [],
+        ultra_capacity_summary: [{
+            account_email: 'up@example.com',
+            family: 'gemini',
+            ratio_weekly_to_5h: 2.9,
+            window_5h: { est_100pct_eff_gross: 1120000000, est_100pct_eff_net: 1320000000, est_100pct_raw_gross: 1170000000, est_100pct_usd_gross: 274, est_100pct_usd_net: 324, sample_count: 32, confidence: 'high' },
+            window_weekly: { est_100pct_eff_gross: 3130000000, est_100pct_eff_net: 4320000000, est_100pct_raw_gross: 3240000000, est_100pct_usd_gross: 773, est_100pct_usd_net: 1065, sample_count: 25, confidence: 'medium' },
+        }],
+        ultra_burn: [
+            { account_email: 'up@example.com', family: 'gemini', window: '5h', from_at: '2026-12-29T06:30:00Z', to_at: '2026-12-29T11:26:00Z', gross_drop_pct: 12.7, net_drop_pct: 10.7, tokens_per_1pct: 11100000, est_100pct_tokens: 1110000000, est_100pct_usd: 274, avg_cache_hit_pct: 95.1, confidence: 'high', sample_count: 32 },
+            { account_email: 'up@example.com', family: 'gemini', window: '5h', from_at: '2026-12-28T19:19:00Z', to_at: '2026-12-28T19:29:00Z', gross_drop_pct: 0.2, net_drop_pct: 0.2, tokens_per_1pct: 13500000, est_100pct_tokens: 1350000000, avg_cache_hit_pct: 98.4, confidence: 'low', sample_count: 2 },
+        ],
     };
     NS.state.usageTurns = {
         total: 1, page: 1, limit: 50,
@@ -266,6 +276,17 @@ test('all admin UI bundles render overview (with live stream speeds), users, and
     const usText = collectText(NS.app);
     assert.match(usText, /119\.0 tok\/s/);
     assert.match(usText, /TTFT p50 2500ms/);
+    assert.match(usText, /GEMINI 5h \(HIGH\)/);
+    assert.match(usText, /GEMINI Weekly \(MEDIUM\)/);
+    assert.match(usText, /~2\.9× of 5h/);
+    assert.match(usText, /Polling: 5m active \(10:00–18:00 Tehran\)/);
+    assert.match(usText, /Show Low-Confidence \(1\)/);
+    assert.doesNotMatch(usText, /1350M/);
+
+    NS.state.showLowConfidenceBurn = true;
+    NS.render();
+    assert.match(collectText(NS.app), /Hide Low-Confidence/);
+    assert.match(collectText(NS.app), /1350M/);
 
     NS.state.usageSubTab = 'turns';
     NS.render();

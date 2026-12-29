@@ -1,7 +1,6 @@
 package enterprise
 
 import (
-	"context"
 	"encoding/csv"
 	"fmt"
 	"math"
@@ -254,7 +253,7 @@ func (h *Hub) handleAdminUsageSummary(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	ultraBurn := h.computeUltraBurnAnalytics(r.Context(), f.From)
+	ultraBurn, ultraSummary := h.computeUltraBurnReport(r.Context(), f.From)
 
 	// Populate dropdown filter choices cleanly.
 	usersList, _ := h.store.ListUsers(r.Context())
@@ -293,75 +292,14 @@ func (h *Hub) handleAdminUsageSummary(w http.ResponseWriter, r *http.Request) {
 			"peak_concurrent": spd.PeakConcurrent, "avg_concurrent": spd.AvgConcurrent,
 			"exclude_utility": excludeUtil, "aborted_count": abortCnt, "error_count": errCnt,
 		},
-		"timeline":    timeline,
-		"by_user":     byUser,
-		"by_model":    byModel,
-		"by_upstream": byUpstream,
-		"ultra_burn":  ultraBurn,
-		"filters":     map[string]any{"users": uOpts, "models": mOpts, "upstreams": upOpts},
+		"timeline":               timeline,
+		"by_user":                byUser,
+		"by_model":               byModel,
+		"by_upstream":            byUpstream,
+		"ultra_burn":             ultraBurn,
+		"ultra_capacity_summary": ultraSummary,
+		"filters":                map[string]any{"users": uOpts, "models": mOpts, "upstreams": upOpts},
 	})
-}
-
-func (h *Hub) computeUltraBurnAnalytics(ctx context.Context, since time.Time) []map[string]any {
-	rows, err := h.store.readerDB.QueryContext(ctx, `
-		SELECT account_id, email, family, window, remaining_frac, reset_at,
-		       sum_input_tokens, sum_cached_tokens, sum_effective_tokens, recorded_at
-		FROM enterprise_upstream_quota_snapshots
-		WHERE recorded_at >= ?
-		ORDER BY account_id, family, window, reset_at, recorded_at ASC
-		LIMIT 1000
-	`, since.Format(time.RFC3339))
-	if err != nil {
-		return []map[string]any{}
-	}
-	defer rows.Close()
-
-	type snapRow struct {
-		accID, email, fam, win, resetAt, at string
-		rem                                 float64
-		sumIn, sumCache, sumEff             int64
-	}
-	grouped := map[string][]snapRow{}
-	for rows.Next() {
-		var r snapRow
-		if rows.Scan(&r.accID, &r.email, &r.fam, &r.win, &r.rem, &r.resetAt, &r.sumIn, &r.sumCache, &r.sumEff, &r.at) == nil {
-			k := r.accID + "|" + r.fam + "|" + r.win + "|" + r.resetAt
-			grouped[k] = append(grouped[k], r)
-		}
-	}
-	out := make([]map[string]any, 0, len(grouped))
-	for _, list := range grouped {
-		if len(list) < 2 {
-			continue
-		}
-		first, last := list[0], list[len(list)-1]
-		deltaPct := (first.rem - last.rem) * 100.0
-		deltaIn := last.sumIn - first.sumIn
-		deltaCache := last.sumCache - first.sumCache
-		deltaEff := last.sumEff - first.sumEff
-		if deltaPct <= 0.1 || deltaEff <= 0 {
-			continue
-		}
-		tokPer1Pct := int64(math.Round(float64(deltaEff) / deltaPct))
-		cachePct := 0.0
-		if deltaIn > 0 {
-			cachePct = math.Round((float64(deltaCache)*100.0/float64(deltaIn))*10) / 10
-		}
-		out = append(out, map[string]any{
-			"account_email":     last.email,
-			"family":            last.fam,
-			"window":            last.win,
-			"delta_pct":         math.Round(deltaPct*10) / 10,
-			"delta_tokens":      deltaEff,
-			"tokens_per_1pct":   tokPer1Pct,
-			"est_100pct_tokens": tokPer1Pct * 100,
-			"avg_cache_hit_pct": cachePct,
-			"sample_count":      len(list),
-			"from_at":           first.at,
-			"to_at":             last.at,
-		})
-	}
-	return out
 }
 
 func (h *Hub) handleAdminUsageTurns(w http.ResponseWriter, r *http.Request) {

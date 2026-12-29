@@ -398,13 +398,11 @@ func (h *Hub) Start(ctx context.Context) error {
 	g.Go(func() error {
 		ticker := time.NewTicker(5 * time.Minute)
 		defer ticker.Stop()
-		tickCount := 0
 		for {
 			select {
 			case <-gCtx.Done():
 				return nil
 			case <-ticker.C:
-				tickCount++
 				now := time.Now().UTC()
 				h.rateLimit.PruneExpired()
 				h.userRL.PruneExpired()
@@ -417,7 +415,7 @@ func (h *Hub) Start(ctx context.Context) error {
 				c := h.GetConfig()
 				_ = h.store.PruneRetention(gCtx, c.LedgerRetentionDays)
 				_ = h.store.CheckpointWAL(gCtx)
-				if tickCount%2 == 0 && h.isoPool != nil {
+				if h.isoPool != nil && isTehranBusinessHours(now) {
 					h.isoPool.RefreshActiveAccountsBackground(gCtx)
 				}
 			}

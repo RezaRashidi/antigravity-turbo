@@ -283,15 +283,61 @@
       statCard(exclUtil ? 'Speed (e2e, excl. tab)' : 'Speed (e2e, all)', `${e2eTPS.toFixed(1)} tok/s`, speedSub),
     ]);
 
-    const ultraRows = (s.ultra_burn || []).map((u) => el('tr', {}, [
-      el('td', { text: u.account_email || u.account || u.email || u.upstream_account || '-' }),
-      el('td', {}, [el('span', { className: 'ent-badge ' + (u.family === 'claude' ? 'warn' : 'accent'), text: (u.family || '-').toUpperCase() })]),
-      el('td', { text: u.window || '-' }),
-      el('td', { text: Number(u.delta_pct ?? u.quota_drop_pct ?? u.drop_pct ?? 0).toFixed(1) + '%' }),
-      el('td', { text: fmtTok(u.tokens_per_1pct || u.tokens_per_pct || 0) }),
-      el('td', { text: fmtM(u.est_100pct_tokens || u.est_100pct_capacity || u.est_capacity_tokens || 0) }),
-      el('td', { text: Number(u.avg_cache_hit_pct || u.cache_hit_pct || 0).toFixed(1) + '%' }),
-    ]));
+    const showLowConf = Boolean(state.showLowConfidenceBurn);
+    const allUltra = s.ultra_burn || [];
+    const filteredUltra = showLowConf ? allUltra : allUltra.filter((u) => String(u.confidence || 'medium') !== 'low');
+    const lowConfCount = allUltra.length - allUltra.filter((u) => String(u.confidence || 'medium') !== 'low').length;
+    const ultraSummaryCards = [];
+    for (const cs of (s.ultra_capacity_summary || [])) {
+      const fam = String(cs.family || '-').toUpperCase();
+      const fmtRangeEff = (w) => {
+        const g = Number(w.est_100pct_eff_gross || 0);
+        const n = Number(w.est_100pct_eff_net || 0);
+        return (n > 0 && n !== g) ? `${fmtM(Math.min(g, n))}–${fmtM(Math.max(g, n))}` : fmtM(g);
+      };
+      const fmtRangeUSD = (w) => {
+        const g = Number(w.est_100pct_usd_gross || 0);
+        const n = Number(w.est_100pct_usd_net || 0);
+        return (n > 0 && Math.abs(n - g) >= 1) ? `$${Math.min(g, n).toFixed(0)}–$${Math.max(g, n).toFixed(0)}` : `$${g.toFixed(0)}`;
+      };
+      if (cs.window_5h) {
+        const w = cs.window_5h;
+        ultraSummaryCards.push(statCard(
+          `${fam} 5h (${String(w.confidence || 'medium').toUpperCase()})`,
+          fmtRangeEff(w),
+          `${fmtRangeUSD(w)} API · ${fmtM(w.est_100pct_raw_gross || 0)} raw · ${w.sample_count || 0} samples`,
+        ));
+      }
+      if (cs.window_weekly) {
+        const w = cs.window_weekly;
+        const rat = Number(cs.ratio_weekly_to_5h || 0) > 0 ? ` · ~${Number(cs.ratio_weekly_to_5h).toFixed(1)}× of 5h` : '';
+        ultraSummaryCards.push(statCard(
+          `${fam} Weekly (${String(w.confidence || 'medium').toUpperCase()})`,
+          fmtRangeEff(w),
+          `${fmtRangeUSD(w)} API${rat} · ${w.sample_count || 0} samples`,
+        ));
+      }
+    }
+
+    const ultraRows = filteredUltra.map((u) => {
+      const conf = String(u.confidence || 'medium').toLowerCase();
+      const confCls = conf === 'high' ? 'ok' : (conf === 'medium' ? 'warn' : '');
+      const grossDrop = Number(u.gross_drop_pct ?? u.delta_pct ?? 0);
+      const netDrop = Number(u.net_drop_pct ?? grossDrop);
+      const estUSD = Number(u.est_100pct_usd || 0);
+      return el('tr', {}, [
+        el('td', { text: u.account_email || u.account || u.email || u.upstream_account || '-' }),
+        el('td', {}, [el('span', { className: 'ent-badge ' + (u.family === 'claude' ? 'warn' : 'accent'), text: (u.family || '-').toUpperCase() })]),
+        el('td', { text: u.window || '-' }),
+        el('td', { className: 'ent-muted', text: `${fmtDateTime(u.from_at)} → ${fmtDateTime(u.to_at)}` }),
+        el('td', { text: Math.abs(grossDrop - netDrop) >= 0.1 ? `${netDrop.toFixed(1)}% / ${grossDrop.toFixed(1)}%` : `${grossDrop.toFixed(1)}%` }),
+        el('td', { text: fmtTok(u.tokens_per_1pct || u.tokens_per_pct || 0) }),
+        el('td', { text: estUSD > 0 ? `${fmtM(u.est_100pct_tokens || 0)} ($${estUSD.toFixed(0)})` : fmtM(u.est_100pct_tokens || 0) }),
+        el('td', { text: Number(u.avg_cache_hit_pct || u.cache_hit_pct || 0).toFixed(1) + '%' }),
+        el('td', {}, [el('span', { className: 'ent-badge ' + confCls, text: conf.toUpperCase() })]),
+        el('td', { className: 'ent-muted', text: String(u.sample_count || '-') }),
+      ]);
+    });
 
     const byUserRows = (s.by_user || []).map((r) => el('tr', {}, [
       el('td', {}, [el('strong', { text: r.key || r.username || '-' })]),
@@ -333,15 +379,27 @@
         renderTimelineChart(s.timeline || []),
       ]),
       el('div', { className: 'ent-card' }, [
-        el('h3', { text: 'Ultra Quota Burn Correlation' }),
+        el('div', { className: 'ent-turns-hdr' }, [
+          el('div', { className: 'ent-row' }, [
+            el('h3', { text: 'Ultra Quota Burn Correlation' }),
+            el('span', { className: 'ent-turns-status', text: 'Polling: 5m active (10:00–18:00 Tehran)' }),
+          ]),
+          lowConfCount > 0 ? el('button', {
+            className: 'ent-btn sm secondary',
+            text: showLowConf ? 'Hide Low-Confidence' : `Show Low-Confidence (${lowConfCount})`,
+            onClick: () => { state.showLowConfidenceBurn = !showLowConf; render(); },
+          }) : null,
+        ]),
+        ultraSummaryCards.length ? el('div', { className: 'ent-grid', style: 'margin-bottom:10px;' }, ultraSummaryCards) : null,
         ultraRows.length === 0
-          ? el('div', { className: 'ent-muted', text: 'No Ultra quota burn correlation samples yet for this filter.' })
+          ? el('div', { className: 'ent-muted', text: 'No medium/high-confidence Ultra quota burn samples yet for this filter.' })
           : el('div', { className: 'ent-table-wrap' }, [
               el('table', { className: 'ent-table' }, [
                 el('thead', {}, [el('tr', {}, [
                   el('th', { text: 'Account' }), el('th', { text: 'Family' }), el('th', { text: 'Window' }),
-                  el('th', { text: 'Quota Drop %' }), el('th', { text: 'Tokens / 1%' }),
-                  el('th', { text: 'Est 100% Capacity' }), el('th', { text: 'Avg Cache Hit %' }),
+                  el('th', { text: 'Period' }), el('th', { text: 'Drop (Net/Gross)' }),
+                  el('th', { text: 'Eff / 1%' }), el('th', { text: 'Est 100% (Eff / $)' }),
+                  el('th', { text: 'Cache %' }), el('th', { text: 'Conf.' }), el('th', { text: 'Samples' }),
                 ])]),
                 el('tbody', {}, ultraRows),
               ]),
