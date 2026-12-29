@@ -13,6 +13,8 @@
     toM,
     fromM,
     setMsg,
+    syncRouteHash,
+    stopAllPollTimers,
     getEffectiveServerURL,
     buildConnectLink,
     buildUserSetupMessage,
@@ -20,6 +22,64 @@
     loadTabData,
     render,
   } = NS;
+
+  function findQuotaBucket(q, family, win) {
+    return ((q && q.quotas) || []).find((b) => b.family === family && b.window === win) || {};
+  }
+
+  function userQuotaSortMetrics(row) {
+    const q = (row && row.quota) || {};
+    const g5 = findQuotaBucket(q, 'gemini', '5h');
+    const gw = findQuotaBucket(q, 'gemini', 'weekly');
+    const c5 = findQuotaBucket(q, 'claude', '5h');
+    const cw = findQuotaBucket(q, 'claude', 'weekly');
+    const used5h = Number(g5.used_tokens || 0) + Number(c5.used_tokens || 0);
+    const usedWeekly = Number(gw.used_tokens || 0) + Number(cw.used_tokens || 0);
+    const pct = (b) => {
+      const lim = Number(b.limit_tokens || 0);
+      if (lim <= 0) return 0;
+      return Math.min(100, Math.max(0, (Number(b.used_tokens || 0) / lim) * 100));
+    };
+    const maxUsedPct = Math.max(pct(g5), pct(gw), pct(c5), pct(cw));
+    return {
+      used5h,
+      usedWeekly,
+      maxUsedPct,
+      streams: Number((row && row.active_streams) || 0),
+    };
+  }
+
+  function sortUserRows(rows, sortMode) {
+    const list = rows.slice();
+    list.sort((a, b) => {
+      const ma = userQuotaSortMetrics(a);
+      const mb = userQuotaSortMetrics(b);
+      const ua = String((a.user && a.user.username) || '');
+      const ub = String((b.user && b.user.username) || '');
+      if (sortMode === 'used_weekly_desc') return (mb.usedWeekly - ma.usedWeekly) || ua.localeCompare(ub);
+      if (sortMode === 'used_pct_desc') return (mb.maxUsedPct - ma.maxUsedPct) || (mb.usedWeekly - ma.usedWeekly) || ua.localeCompare(ub);
+      if (sortMode === 'streams_desc') return (mb.streams - ma.streams) || (mb.used5h - ma.used5h) || ua.localeCompare(ub);
+      if (sortMode === 'username_asc') return ua.localeCompare(ub);
+      return (mb.used5h - ma.used5h) || (mb.usedWeekly - ma.usedWeekly) || ua.localeCompare(ub);
+    });
+    return list;
+  }
+
+  function renderCompactQuotaBar(label, bucket) {
+    const used = Number(bucket.used_tokens || 0);
+    const limit = Number(bucket.limit_tokens || 0);
+    const remPct = limit > 0
+      ? Math.max(0, Math.min(100, Math.round(((limit - used) / limit) * 100)))
+      : Math.max(0, Math.min(100, Math.round(Number(bucket.percent ?? 100))));
+    const cls = remPct >= 50 ? 'ok' : (remPct >= 20 ? 'warn' : 'err');
+    return el('div', { className: 'ent-mini-bar-row' }, [
+      el('div', { className: 'ent-mini-bar-meta' }, [
+        el('span', { text: `${label}: ${fmtM(used)} / ${fmtM(limit)}` }),
+        el('span', { className: 'ent-mini-bar-pct', text: `${remPct}%` }),
+      ]),
+      el('progress', { className: 'ent-progress ' + cls, max: 100, value: remPct }),
+    ]);
+  }
 
   function makeDraftFromProfile(p) {
     const groups = state.modelGroups || [];
@@ -170,8 +230,24 @@
       className: 'ent-input', placeholder: 'Search users...', value: state.search,
       onInput: (e) => { state.search = e.target.value; render(); },
     });
+    const sortSel = el('select', {
+      className: 'ent-select',
+      'data-users-sort': '1',
+      onChange: (e) => { state.userSort = e.target.value; render(); },
+    }, [
+      ['used_5h_desc', 'Sort: Most Used (5h)'],
+      ['used_weekly_desc', 'Sort: Most Used (Weekly)'],
+      ['used_pct_desc', 'Sort: Highest Quota %'],
+      ['streams_desc', 'Sort: Live Streams'],
+      ['username_asc', 'Sort: Username (A-Z)'],
+    ].map(([v, t]) => {
+      const o = el('option', { value: v, text: t });
+      if ((state.userSort || 'used_5h_desc') === v) o.selected = true;
+      return o;
+    }));
     const qLower = (state.search || '').toLowerCase();
-    const rows = (state.users || []).filter((r) => !qLower || r.user.username.toLowerCase().includes(qLower) || (r.user.display_name || '').toLowerCase().includes(qLower));
+    const filtered = (state.users || []).filter((r) => !qLower || r.user.username.toLowerCase().includes(qLower) || (r.user.display_name || '').toLowerCase().includes(qLower));
+    const rows = sortUserRows(filtered, state.userSort || 'used_5h_desc');
     const trNodes = [];
     for (const row of rows) {
       trNodes.push(renderUserRow(row));
@@ -214,7 +290,10 @@
       guideCard,
       createCard,
       el('div', { className: 'ent-card' }, [
-        el('div', { className: 'ent-row ent-between' }, [el('h3', { text: `Team Members (${rows.length})` }), searchIn]),
+        el('div', { className: 'ent-row ent-between' }, [
+          el('h3', { text: `Team Members (${rows.length})` }),
+          el('div', { className: 'ent-users-toolbar' }, [sortSel, searchIn]),
+        ]),
         el('div', { className: 'ent-table-wrap' }, [
           el('table', { className: 'ent-table' }, [
             el('thead', {}, [el('tr', {}, [
@@ -284,21 +363,35 @@
       }),
     ]);
 
-    const g5 = (q.quotas || []).find((b) => b.family === 'gemini' && b.window === '5h') || {};
-    const gw = (q.quotas || []).find((b) => b.family === 'gemini' && b.window === 'weekly') || {};
-    const c5 = (q.quotas || []).find((b) => b.family === 'claude' && b.window === '5h') || {};
-    const cw = (q.quotas || []).find((b) => b.family === 'claude' && b.window === 'weekly') || {};
+    const g5 = findQuotaBucket(q, 'gemini', '5h');
+    const gw = findQuotaBucket(q, 'gemini', 'weekly');
+    const c5 = findQuotaBucket(q, 'claude', '5h');
+    const cw = findQuotaBucket(q, 'claude', 'weekly');
+    const streams = Number(row.active_streams || 0);
 
-    return el('tr', {}, [
+    return el('tr', { 'data-user-row-id': u.id }, [
       el('td', {}, [
-        el('strong', { text: u.username }),
+        el('div', { className: 'ent-row' }, [
+          el('strong', { text: u.username }),
+          streams > 0 ? el('span', { className: 'ent-badge accent', text: `${streams} live` }) : null,
+        ]),
         u.display_name && u.display_name !== u.username ? el('div', { text: u.display_name, className: 'ent-muted' }) : null,
       ]),
       el('td', {}, [el('span', { className: 'ent-badge accent', text: assignedProf ? assignedProf.name : 'Standard' })]),
       el('td', {}, [el('span', { className: 'ent-badge ' + (u.status === 'active' ? 'ok' : 'err'), text: u.status })]),
-      el('td', {}, [
-        el('div', { text: `G: ${fmtM(g5.used_tokens)}/${fmtM(g5.limit_tokens)} (5h) · ${fmtM(gw.used_tokens)}/${fmtM(gw.limit_tokens)} (W)` }),
-        el('div', { text: `C: ${fmtM(c5.used_tokens)}/${fmtM(c5.limit_tokens)} (5h) · ${fmtM(cw.used_tokens)}/${fmtM(cw.limit_tokens)} (W)`, className: 'ent-muted' }),
+      el('td', { className: 'ent-user-quota-cell' }, [
+        el('div', { className: 'ent-user-quota-grid' }, [
+          el('div', { className: 'ent-user-pool-col' }, [
+            el('div', { className: 'ent-user-pool-title gemini', text: 'Gemini' }),
+            renderCompactQuotaBar('5h', g5),
+            renderCompactQuotaBar('Wk', gw),
+          ]),
+          el('div', { className: 'ent-user-pool-col' }, [
+            el('div', { className: 'ent-user-pool-title claude', text: 'Claude' }),
+            renderCompactQuotaBar('5h', c5),
+            renderCompactQuotaBar('Wk', cw),
+          ]),
+        ]),
       ]),
       el('td', {}, [actions]),
     ]);
@@ -384,15 +477,32 @@
           el('div', { className: 'ent-muted', text: `Gemini ${fmtM(g5.used_tokens)}/${fmtM(g5.limit_tokens)} (5h) · Claude ${fmtM(c5.used_tokens)}/${fmtM(c5.limit_tokens)} (5h)` }),
         ]),
       ]),
-      el('button', {
-        className: 'ent-btn sm secondary', text: 'Close',
-        onClick: () => {
-          state.expandedUser[u.id] = '';
-          delete state.confirmSuspendUser[u.id];
-          delete state.confirmDeleteUser[u.id];
-          render();
-        },
-      }),
+      el('div', { className: 'ent-row' }, [
+        el('button', {
+          className: 'ent-btn sm secondary',
+          text: 'Usage & Turns',
+          onClick: async () => {
+            stopAllPollTimers();
+            state.usageFilters.user_id = u.id;
+            state.usageFilters.page = 1;
+            state.usageSeenTurnKeys = new Set();
+            state.usageNewTurnKeys = new Set();
+            state.tab = 'usage';
+            state.usageSubTab = 'turns';
+            syncRouteHash(true);
+            await loadTabData();
+          },
+        }),
+        el('button', {
+          className: 'ent-btn sm secondary', text: 'Close',
+          onClick: () => {
+            state.expandedUser[u.id] = '';
+            delete state.confirmSuspendUser[u.id];
+            delete state.confirmDeleteUser[u.id];
+            render();
+          },
+        }),
+      ]),
     ]);
 
     const tabsBar = el('div', { className: 'ent-seg' }, [
@@ -1076,4 +1186,6 @@
   NS.renderUsers = renderUsers;
   NS.renderUserRow = renderUserRow;
   NS.renderProfiles = renderProfiles;
+  NS.userQuotaSortMetrics = userQuotaSortMetrics;
+  NS.sortUserRows = sortUserRows;
 })();

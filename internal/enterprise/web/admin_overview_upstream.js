@@ -11,19 +11,77 @@
     statCard,
     fmtM,
     setMsg,
+    syncRouteHash,
     stopLogTimer,
+    stopOverviewTimer,
+    stopAllPollTimers,
+    loadUserManageData,
     loadTabData,
     render,
   } = NS;
+
+  function fmtElapsed(sec) {
+    const s = Math.max(0, Math.round(Number(sec || 0)));
+    if (s >= 60) {
+      const m = Math.floor(s / 60);
+      return `${m}m ${s % 60}s`;
+    }
+    return `${s}s`;
+  }
+
+  async function refreshOverviewData() {
+    if (!state.authed || state.overviewInFlight) return false;
+    state.overviewInFlight = true;
+    try {
+      const [ov, up, us] = await Promise.all([
+        api('/enterprise/api/admin/overview', 'GET'),
+        api('/enterprise/api/admin/upstream', 'GET'),
+        api('/enterprise/api/admin/users', 'GET'),
+      ]);
+      if (ov.data && ov.data.ok) state.overview = ov.data;
+      if (up.data && up.data.ok) {
+        state.upstreamAccounts = up.data.accounts || [];
+        state.upstreamIsolatedDir = up.data.isolated_dir || '';
+      }
+      if (us.data && us.data.ok) state.users = us.data.users || [];
+      const dt = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      state.overviewLastUpdated = `${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      state.overviewInFlight = false;
+    }
+  }
+
+  function syncOverviewTimer() {
+    stopOverviewTimer();
+    if (!state.authed || state.tab !== 'overview' || !state.overviewAutoRefresh) return;
+    state.overviewPollTimer = setInterval(async () => {
+      if (!state.authed || state.tab !== 'overview' || !state.overviewAutoRefresh) {
+        stopOverviewTimer();
+        return;
+      }
+      if (document.hidden || state.overviewInFlight) return;
+      const ok = await refreshOverviewData();
+      if (ok && state.authed && state.tab === 'overview') {
+        render();
+      }
+    }, 3000);
+  }
 
   function renderOverview() {
     const ov = state.overview || {};
     const upList = state.upstreamAccounts || [];
     const enabledUp = upList.filter((a) => a.enabled).length;
+    const byUpstream = ov.active_by_upstream || {};
+    const liveList = Array.isArray(ov.live_streams) ? ov.live_streams : [];
 
     const stats = el('div', { className: 'ent-grid' }, [
       statCard('Pool Accounts', `${enabledUp} / ${upList.length}`, enabledUp === 0 ? 'Add one in Upstream Pool' : 'Isolated from host desktop'),
-      statCard('Active Users', `${ov.users_active || 0} / ${ov.users_total || 0}`, `${ov.active_streams || 0} active streams`),
+      statCard('Live Connections', `${ov.active_stream_users || 0} users`, `${ov.active_streams || 0} active streams`),
+      statCard('Enabled Accounts', `${ov.users_active || 0} / ${ov.users_total || 0}`, `${ov.users_suspended || 0} suspended`),
       statCard('System Usage (5h)', fmtM(ov.tokens_5h), 'Effective tokens across team'),
       statCard('System Usage (Weekly)', fmtM(ov.tokens_weekly), `Est. $${Number(ov.cost_usd_display || 0).toFixed(2)} display`),
       statCard('Prompt Cache Hit', Number(ov.cache_hit_pct || 0).toFixed(1) + '%', 'Across all team turns'),
@@ -31,18 +89,22 @@
 
     const poolCards = upList.length === 0
       ? [el('div', { className: 'ent-muted', text: 'No Google pool accounts connected yet. Open "Upstream Pool" to add accounts.' })]
-      : upList.map((a) => el('div', { className: 'ent-acct-card ent-col' }, [
-          el('div', { className: 'ent-row ent-between' }, [
-            el('div', { className: 'ent-row' }, [
-              el('strong', { text: a.email }),
-              el('span', { className: 'ent-badge accent', text: a.tier || 'Google Account' }),
-              el('span', { className: 'ent-badge ' + (a.enabled ? 'ok' : 'warn'), text: a.enabled ? 'ENABLED' : 'DISABLED' }),
-              a.license_status && a.license_status !== 'ok' ? el('span', { className: 'ent-badge err', text: a.license_status }) : null,
+      : upList.map((a) => {
+          const upLive = Number(byUpstream[a.email] || 0);
+          return el('div', { className: 'ent-acct-card ent-col' }, [
+            el('div', { className: 'ent-row ent-between' }, [
+              el('div', { className: 'ent-row' }, [
+                el('strong', { text: a.email }),
+                upLive > 0 ? el('span', { className: 'ent-badge accent', text: `${upLive} live` }) : null,
+                el('span', { className: 'ent-badge accent', text: a.tier || 'Google Account' }),
+                el('span', { className: 'ent-badge ' + (a.enabled ? 'ok' : 'warn'), text: a.enabled ? 'ENABLED' : 'DISABLED' }),
+                a.license_status && a.license_status !== 'ok' ? el('span', { className: 'ent-badge err', text: a.license_status }) : null,
+              ]),
+              el('span', { className: 'ent-muted', text: `${a.plan || '-'} · ${a.model_count || 0} models` }),
             ]),
-            el('span', { className: 'ent-muted', text: `${a.plan || '-'} · ${a.model_count || 0} models` }),
-          ]),
-          renderPoolQuotaGrid(a.quotas),
-        ]));
+            renderPoolQuotaGrid(a.quotas),
+          ]);
+        });
 
     const renderMiniBar = (label, bucket) => {
       const used = Number(bucket.used_tokens || 0);
@@ -69,10 +131,39 @@
       const c5 = (q.quotas || []).find((b) => b.family === 'claude' && b.window === '5h') || {};
       const cw = (q.quotas || []).find((b) => b.family === 'claude' && b.window === 'weekly') || {};
       const streams = Number(row.active_streams || 0);
+      const openUserDetails = async () => {
+        stopAllPollTimers();
+        state.tab = 'users';
+        state.msg = '';
+        state.expandedUser[u.id] = 'manage';
+        if (!state.manageUserTab[u.id]) state.manageUserTab[u.id] = 'quota';
+        state.userDrafts[u.id] = {
+          display_name: u.display_name || u.username || '',
+          quota_profile_id: u.quota_profile_id || '',
+          max_concurrent_streams: String(u.max_concurrent_streams || 2),
+          allowed_cidrs: (u.allowed_cidrs || []).join(', '),
+          anchor_upstream_id: u.anchor_upstream_id || '',
+          notes: u.notes || '',
+        };
+        syncRouteHash(true);
+        await loadTabData();
+        await loadUserManageData(u.id);
+        render();
+        const targetRow = document.querySelector(`[data-user-row-id="${u.id}"]`);
+        if (targetRow && typeof targetRow.scrollIntoView === 'function') {
+          targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      };
       return el('div', { className: 'ent-user-snap-card' }, [
         el('div', { className: 'ent-user-snap-hdr' }, [
           el('div', {}, [
-            el('div', { className: 'ent-user-snap-name', text: u.username }),
+            el('button', {
+              className: 'ent-user-link-btn',
+              type: 'button',
+              title: `Open ${u.username} settings, quota & usage`,
+              text: u.username,
+              onClick: openUserDetails,
+            }),
             u.display_name && u.display_name !== u.username ? el('div', { className: 'ent-muted', text: u.display_name }) : null,
           ]),
           el('div', { className: 'ent-row' }, [
@@ -95,13 +186,95 @@
       ]);
     });
 
+    const openUserById = async (userId, username) => {
+      stopAllPollTimers();
+      state.tab = 'users';
+      state.msg = '';
+      state.expandedUser[userId] = 'manage';
+      if (!state.manageUserTab[userId]) state.manageUserTab[userId] = 'quota';
+      const found = (state.users || []).find((x) => x.user && x.user.id === userId);
+      const uObj = found ? found.user : { id: userId, username };
+      state.userDrafts[userId] = {
+        display_name: uObj.display_name || uObj.username || '',
+        quota_profile_id: uObj.quota_profile_id || '',
+        max_concurrent_streams: String(uObj.max_concurrent_streams || 2),
+        allowed_cidrs: (uObj.allowed_cidrs || []).join(', '),
+        anchor_upstream_id: uObj.anchor_upstream_id || '',
+        notes: uObj.notes || '',
+      };
+      syncRouteHash(true);
+      await loadTabData();
+      await loadUserManageData(userId);
+      render();
+      const targetRow = document.querySelector(`[data-user-row-id="${userId}"]`);
+      if (targetRow && typeof targetRow.scrollIntoView === 'function') {
+        targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    };
+
+    const liveRows = liveList.map((s) => el('tr', {}, [
+      el('td', {}, [el('button', {
+        className: 'ent-user-link-btn',
+        type: 'button',
+        text: s.username || s.user_id || '-',
+        onClick: () => openUserById(s.user_id, s.username),
+      })]),
+      el('td', { className: 'ent-mono', text: s.model_id || '-' }),
+      el('td', { className: 'ent-muted', text: s.upstream_account || 'selecting...' }),
+      el('td', { text: fmtElapsed(s.elapsed_sec) }),
+    ]));
+
+    const liveCard = el('div', { className: 'ent-card' }, [
+      el('div', { className: 'ent-turns-hdr' }, [
+        el('div', { className: 'ent-row' }, [
+          el('h3', { text: `Live Active Streams (${liveList.length})` }),
+          state.overviewLastUpdated ? el('span', { className: 'ent-turns-status', text: `Updated ${state.overviewLastUpdated}` }) : null,
+        ]),
+        el('div', { className: 'ent-turns-controls' }, [
+          el('button', {
+            className: 'ent-btn sm secondary',
+            text: 'Refresh',
+            onClick: async () => { await refreshOverviewData(); render(); },
+          }),
+        ]),
+      ]),
+      liveList.length === 0
+        ? el('div', { className: 'ent-muted', text: 'No active streams right now.' })
+        : el('div', { className: 'ent-table-wrap' }, [
+            el('table', { className: 'ent-table' }, [
+              el('thead', {}, [el('tr', {}, [
+                el('th', { text: 'User' }),
+                el('th', { text: 'Model' }),
+                el('th', { text: 'Upstream Pool Account' }),
+                el('th', { text: 'Elapsed' }),
+              ])]),
+              el('tbody', {}, liveRows),
+            ]),
+          ]),
+    ]);
+
     return el('div', {}, [
       el('div', { className: 'ent-page-hdr' }, [
         el('h2', { className: 'ent-page-title', text: 'Overview' }),
-        el('button', { className: 'ent-btn sm secondary', text: 'Refresh', onClick: () => loadTabData() }),
+        el('div', { className: 'ent-turns-controls' }, [
+          el('button', {
+            className: 'ent-btn sm secondary', text: 'Refresh',
+            onClick: async () => { await refreshOverviewData(); render(); },
+          }),
+          el('button', {
+            className: 'ent-btn sm ' + (state.overviewAutoRefresh ? 'ok' : 'secondary'),
+            text: state.overviewAutoRefresh ? 'Live: ON (3s)' : 'Live: OFF',
+            onClick: () => {
+              state.overviewAutoRefresh = !state.overviewAutoRefresh;
+              syncOverviewTimer();
+              render();
+            },
+          }),
+        ]),
       ]),
       enabledUp === 0 ? el('div', { className: 'ent-msg err', text: 'No upstream Google account connected yet. Open "Upstream Pool" to add account(s) to the isolated pool.' }) : null,
       el('div', { className: 'ent-card' }, [el('h3', { text: 'System Usage Summary' }), stats]),
+      liveCard,
       el('div', { className: 'ent-card ent-col' }, [el('h3', { text: 'Upstream Account Pool Quotas' }), ...poolCards]),
       el('div', { className: 'ent-card' }, [
         el('h3', { text: 'Per-User Usage Snapshot' }),
@@ -282,7 +455,7 @@
           ]),
           el('button', {
             className: 'ent-btn sm secondary', text: 'Configure SOCKS5 / HTTP Proxy',
-            onClick: async () => { stopLogTimer(); state.tab = 'network'; state.msg = ''; await loadTabData(); },
+            onClick: async () => { stopAllPollTimers(); state.tab = 'network'; state.msg = ''; syncRouteHash(true); await loadTabData(); },
           }),
         ]),
         el('div', { className: 'ent-row' }, [addOAuthBtn, toggleImportBtn, el('label', { className: 'ent-row' }, ['Routing: ', modeSel])]),
@@ -298,4 +471,5 @@
 
   NS.renderOverview = renderOverview;
   NS.renderUpstreamAccounts = renderUpstreamAccounts;
+  NS.syncOverviewTimer = syncOverviewTimer;
 })();

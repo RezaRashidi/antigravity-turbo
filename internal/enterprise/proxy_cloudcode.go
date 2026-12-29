@@ -254,7 +254,7 @@ func (h *Hub) serveGenerateProxy(w http.ResponseWriter, r *http.Request, cfg Con
 	}
 	streamCtx, cancel := context.WithTimeout(r.Context(), maxDur)
 	defer cancel()
-	h.quota.RegisterStreamCancel(res, cancel)
+	h.quota.RegisterLiveStream(res, user.Username, cancel)
 
 	startTime := time.Now()
 	outcome := CommitOutcome{
@@ -294,6 +294,9 @@ func (h *Hub) serveGenerateProxy(w http.ResponseWriter, r *http.Request, cfg Con
 		UpstreamMode:       cfg.UpstreamMode,
 		Stream:             isStream,
 		Headers:            r.Header,
+		OnAccountSelected: func(em string) {
+			h.quota.SetStreamUpstream(res, em)
+		},
 	})
 	if upErr != nil {
 		outcome.UpstreamErr = true
@@ -311,6 +314,7 @@ func (h *Hub) serveGenerateProxy(w http.ResponseWriter, r *http.Request, cfg Con
 
 	outcome.UpstreamAccountID = upResp.UpstreamAccountID
 	outcome.UpstreamAccount = upResp.UpstreamAccount
+	h.quota.SetStreamUpstream(res, upResp.UpstreamAccount)
 	outcome.Upstream5hRemPct = upResp.Upstream5hRemPct
 	outcome.UpstreamWeekRemPct = upResp.UpstreamWeekRemPct
 	outcome.StatusCode = upResp.StatusCode

@@ -13,6 +13,10 @@
     msg: '',
     msgErr: false,
     overview: null,
+    overviewAutoRefresh: true,
+    overviewPollTimer: null,
+    overviewInFlight: false,
+    overviewLastUpdated: '',
     config: null,
     secDraft: null,
     confirmRevokeSessions: false,
@@ -56,6 +60,15 @@
     },
     usageSummary: null,
     usageTurns: { rows: [], total: 0, page: 1, limit: 50 },
+    usageAutoRefresh: true,
+    usagePollIntervalMs: 5000,
+    usagePollTimer: null,
+    usageTurnsInFlight: false,
+    usageTurnsRefreshing: false,
+    usageTurnsLastUpdated: '',
+    usageTurnsSyncErr: '',
+    usageSeenTurnKeys: new Set(),
+    usageNewTurnKeys: new Set(),
     auditFilters: {
       actor: '',
       category: 'all',
@@ -71,6 +84,7 @@
     auditTotal: 0,
     templates: null,
     search: '',
+    userSort: 'used_5h_desc',
     expandedUser: {},
     confirmUpstreamDel: {},
     lastCreatedLink: '',
@@ -105,12 +119,84 @@
     ['logs', 'Logs'],
   ];
 
+  const VALID_TABS = new Set(NAV_ITEMS.map((item) => item[0]));
+  const VALID_USAGE_SUBTABS = new Set(['analytics', 'turns', 'audit']);
+
+  function parseRouteFromHash(rawHash) {
+    const clean = String(rawHash || '').replace(/^#/, '').trim().toLowerCase();
+    if (!clean) return { tab: 'overview', usageSubTab: 'analytics' };
+    const parts = clean.split('/');
+    const tab = parts[0];
+    if (!VALID_TABS.has(tab)) {
+      return { tab: 'overview', usageSubTab: 'analytics' };
+    }
+    if (tab === 'usage') {
+      const sub = parts.length > 1 ? parts[1] : 'analytics';
+      return {
+        tab: 'usage',
+        usageSubTab: VALID_USAGE_SUBTABS.has(sub) ? sub : 'analytics',
+      };
+    }
+    return { tab, usageSubTab: state.usageSubTab && VALID_USAGE_SUBTABS.has(state.usageSubTab) ? state.usageSubTab : 'analytics' };
+  }
+
+  function buildRouteHash(tab, usageSubTab) {
+    const safeTab = VALID_TABS.has(tab) ? tab : 'overview';
+    if (safeTab === 'usage') {
+      const safeSub = VALID_USAGE_SUBTABS.has(usageSubTab) ? usageSubTab : 'analytics';
+      return 'usage/' + safeSub;
+    }
+    return safeTab;
+  }
+
+  function syncRouteHash(replace) {
+    const nextHash = '#' + buildRouteHash(state.tab, state.usageSubTab);
+    if (window.location.hash === nextHash) return;
+    if (replace !== false && window.history && typeof window.history.replaceState === 'function') {
+      window.history.replaceState(null, '', nextHash);
+    } else {
+      window.location.hash = nextHash;
+    }
+  }
+
   function stopLogTimer() {
     if (state.logTimer) {
       clearInterval(state.logTimer);
       state.logTimer = null;
     }
     state.logAutoRefresh = false;
+  }
+
+  function stopOverviewTimer() {
+    if (state.overviewPollTimer) {
+      clearInterval(state.overviewPollTimer);
+      state.overviewPollTimer = null;
+    }
+  }
+
+  function stopUsageTurnsTimer() {
+    if (state.usagePollTimer) {
+      clearInterval(state.usagePollTimer);
+      state.usagePollTimer = null;
+    }
+  }
+
+  function stopAllPollTimers() {
+    stopLogTimer();
+    stopOverviewTimer();
+    stopUsageTurnsTimer();
+  }
+
+  function turnRowKey(r) {
+    if (!r || typeof r !== 'object') return '';
+    if (r.id !== undefined && r.id !== null && String(r.id) !== '') return String(r.id);
+    return [r.created_at || '', r.user_id || '', r.model_id || '', r.effective_tokens || 0, r.status_code || 0, r.aborted ? 1 : 0].join('|');
+  }
+
+  function fmtTimeHMS(d) {
+    const dt = d instanceof Date ? d : new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
   }
 
   function el(tag, props, children) {
@@ -348,7 +434,7 @@
     const resp = await fetch(path, opts);
     const data = await resp.json().catch(() => ({ ok: false, error: 'HTTP ' + resp.status }));
     if (resp.status === 401 && path !== '/enterprise/api/auth/admin/login' && !path.startsWith('/enterprise/api/auth/me')) {
-      stopLogTimer();
+      stopAllPollTimers();
       state.authed = false;
       render();
     }
@@ -401,16 +487,51 @@
     }
   }
 
-  async function fetchUsageTurns() {
-    const qs = buildUsageQueryParams(true);
-    const r = await api('/enterprise/api/admin/usage/turns?' + qs.toString(), 'GET');
-    if (r.data && r.data.ok) {
-      state.usageTurns = {
-        rows: r.data.turns || r.data.rows || [],
-        total: Number(r.data.total || 0),
-        page: Number(r.data.page || state.usageFilters.page || 1),
-        limit: Number(r.data.limit || state.usageFilters.limit || 50),
-      };
+  async function fetchUsageTurns(opts) {
+    if (state.usageTurnsInFlight) return false;
+    const silent = Boolean(opts && opts.silent);
+    const highlightNew = Boolean(opts && opts.highlightNew);
+    state.usageTurnsInFlight = true;
+    try {
+      const qs = buildUsageQueryParams(true);
+      const r = await api('/enterprise/api/admin/usage/turns?' + qs.toString(), 'GET');
+      if (r && r.data && r.data.ok) {
+        const rows = r.data.turns || r.data.rows || [];
+        const hadPrior = state.usageSeenTurnKeys.size > 0;
+        const freshKeys = new Set();
+        for (const row of rows) {
+          const k = turnRowKey(row);
+          if (!k) continue;
+          if (highlightNew && hadPrior && !state.usageSeenTurnKeys.has(k)) {
+            freshKeys.add(k);
+          }
+          state.usageSeenTurnKeys.add(k);
+        }
+        if (state.usageSeenTurnKeys.size > 500) {
+          state.usageSeenTurnKeys = new Set(rows.map(turnRowKey).filter(Boolean));
+        }
+        state.usageNewTurnKeys = freshKeys;
+        state.usageTurns = {
+          rows,
+          total: Number(r.data.total || 0),
+          page: Number(r.data.page || state.usageFilters.page || 1),
+          limit: Number(r.data.limit || state.usageFilters.limit || 50),
+        };
+        state.usageTurnsLastUpdated = fmtTimeHMS(new Date());
+        state.usageTurnsSyncErr = '';
+        return true;
+      }
+      if (r && r.status !== 401) {
+        if (silent) state.usageTurnsSyncErr = 'Sync failed — retrying';
+        else state.usageTurnsSyncErr = (r.data && r.data.error) || 'Failed to load turns';
+      }
+      return false;
+    } catch (_) {
+      if (silent) state.usageTurnsSyncErr = 'Sync failed — retrying';
+      else state.usageTurnsSyncErr = 'Network error';
+      return false;
+    } finally {
+      state.usageTurnsInFlight = false;
     }
   }
 
@@ -564,6 +685,15 @@
       if (tpl.data.ok) state.templates = tpl.data;
     }
     render();
+    const NS = window.__agyEntAdmin;
+    if (state.authed && state.tab === 'overview' && NS.syncOverviewTimer) {
+      NS.syncOverviewTimer();
+    } else if (state.authed && state.tab === 'usage' && state.usageSubTab === 'turns' && NS.syncUsageTurnsTimer) {
+      NS.syncUsageTurnsTimer();
+    } else {
+      stopOverviewTimer();
+      stopUsageTurnsTimer();
+    }
   }
 
   function renderLogin() {
@@ -627,11 +757,12 @@
       'data-nav-id': id,
       text: label,
       onClick: async () => {
-        stopLogTimer();
+        stopAllPollTimers();
         state.tab = id;
         state.msg = '';
         state.confirmClearLogs = false;
         state.confirmRevokeSessions = false;
+        syncRouteHash(true);
         await loadTabData();
       },
     })));
@@ -659,7 +790,7 @@
         el('button', {
           className: 'ent-btn sm secondary ent-full', text: 'Sign Out',
           onClick: async () => {
-            stopLogTimer();
+            stopAllPollTimers();
             await api('/enterprise/api/auth/logout?role=admin', 'POST', {});
             state.authed = false;
             render();
@@ -690,6 +821,32 @@
   }
 
   async function init() {
+    const initialRoute = parseRouteFromHash(window.location.hash);
+    state.tab = initialRoute.tab;
+    state.usageSubTab = initialRoute.usageSubTab;
+
+    window.addEventListener('hashchange', async () => {
+      const next = parseRouteFromHash(window.location.hash);
+      if (next.tab === state.tab && next.usageSubTab === state.usageSubTab) return;
+      stopAllPollTimers();
+      state.tab = next.tab;
+      state.usageSubTab = next.usageSubTab;
+      state.msg = '';
+      if (state.authed) await loadTabData();
+      else render();
+    });
+
+    document.addEventListener('visibilitychange', async () => {
+      if (document.hidden || !state.authed) return;
+      if (state.tab === 'usage' && state.usageSubTab === 'turns' && state.usageAutoRefresh && (state.usageFilters.page || 1) <= 1) {
+        const NS = window.__agyEntAdmin;
+        await fetchUsageTurns({ silent: true, highlightNew: true });
+        if (state.tab === 'usage' && state.usageSubTab === 'turns' && NS.updateUsageTurnsInPlace) {
+          NS.updateUsageTurnsInPlace();
+        }
+      }
+    });
+
     const [info, me] = await Promise.all([
       api('/enterprise/api/auth/info', 'GET'),
       api('/enterprise/api/auth/me?role=admin', 'GET'),
@@ -702,6 +859,7 @@
       state.csrf = me.data.csrf_token || '';
       state.username = me.data.username || 'admin';
       state.orgName = me.data.org_name || state.orgName;
+      syncRouteHash(true);
       await loadTabData();
     }
     render();
@@ -725,7 +883,15 @@
     toM,
     fromM,
     setMsg,
+    parseRouteFromHash,
+    buildRouteHash,
+    syncRouteHash,
     stopLogTimer,
+    stopOverviewTimer,
+    stopUsageTurnsTimer,
+    stopAllPollTimers,
+    turnRowKey,
+    fetchUsageTurns,
     getEffectiveServerURL,
     buildConnectLink,
     buildUserSetupMessage,

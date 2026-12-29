@@ -13,7 +13,11 @@
     fmtM,
     fmtDateTime,
     setMsg,
+    syncRouteHash,
     stopLogTimer,
+    stopUsageTurnsTimer,
+    stopAllPollTimers,
+    turnRowKey,
     buildUsageQueryParams,
     buildAuditQueryParams,
     fetchUsageSummary,
@@ -359,19 +363,19 @@
     ]);
   }
 
-  function renderUsageTurnsSubTab() {
-    const f = state.usageFilters;
-    const ut = state.usageTurns || { rows: [], total: 0, page: 1, limit: 50 };
-    const totalPages = Math.max(1, Math.ceil((ut.total || 0) / (ut.limit || 50)));
-
-    const rows = (ut.rows || []).map((r) => {
+  function buildUsageTurnRows(rawRows) {
+    if (!rawRows || !rawRows.length) {
+      return [el('tr', {}, [el('td', { colspan: 10, className: 'ent-muted', text: 'No request turns found for this filter.' })])];
+    }
+    return rawRows.map((r) => {
       const cStatus = String(r.cache_status || 'MISS').toUpperCase();
       const cBadge = cStatus === 'HIT' ? 'ok' : (cStatus === 'MISS' ? 'warn' : '');
       const stCode = Number(r.status_code || 0);
       const stBadge = r.aborted ? 'warn' : (stCode >= 200 && stCode < 300 ? 'ok' : 'err');
       const rem5 = r.upstream_5h_rem_pct !== undefined && r.upstream_5h_rem_pct !== null ? `${Math.round(Number(r.upstream_5h_rem_pct))}%` : '-';
       const uncached = r.uncached_input_tokens !== undefined ? r.uncached_input_tokens : Math.max(0, Number(r.input_tokens || 0) - Number(r.cache_read_tokens || 0));
-      return el('tr', {}, [
+      const isNew = state.usageNewTurnKeys && state.usageNewTurnKeys.has(turnRowKey(r));
+      return el('tr', { className: isNew ? 'ent-row-new' : '' }, [
         el('td', { className: 'ent-muted', text: fmtDateTime(r.created_at) }),
         el('td', { text: r.username || r.user_id || '-' }),
         el('td', { className: 'ent-mono', text: r.model_id || '-' }),
@@ -389,11 +393,141 @@
         el('td', {}, [el('span', { className: 'ent-badge ' + stBadge, text: r.aborted ? 'ABORTED' : String(stCode || '-') })]),
       ]);
     });
+  }
+
+  function usageTurnsStatusText() {
+    const f = state.usageFilters;
+    if (state.usageTurnsSyncErr) return state.usageTurnsSyncErr;
+    if ((f.page || 1) > 1 && state.usageAutoRefresh) return `Paused on page ${f.page}`;
+    if (state.usageTurnsLastUpdated) return `Updated ${state.usageTurnsLastUpdated}`;
+    return '';
+  }
+
+  function updateUsageTurnsInPlace() {
+    const ut = state.usageTurns || { rows: [], total: 0, page: 1, limit: 50 };
+    const f = state.usageFilters;
+    const rows = ut.rows || [];
+    const total = ut.total || rows.length;
+    const totalPages = Math.max(1, Math.ceil((ut.total || 0) / (ut.limit || 50)));
+
+    const titleEl = document.querySelector('[data-usage-turns-title]');
+    if (titleEl) titleEl.textContent = `Request Ledger (${total} turns)`;
+
+    const statusEl = document.querySelector('[data-usage-turns-status]');
+    if (statusEl) {
+      statusEl.textContent = usageTurnsStatusText();
+      statusEl.className = 'ent-turns-status' + (state.usageTurnsSyncErr ? ' err' : '');
+    }
+
+    const tbody = document.querySelector('[data-usage-turns-tbody]');
+    if (tbody) {
+      tbody.textContent = '';
+      for (const tr of buildUsageTurnRows(rows)) {
+        tbody.appendChild(tr);
+      }
+    }
+
+    const pagerText = document.querySelector('[data-usage-turns-pager-text]');
+    if (pagerText) pagerText.textContent = `Page ${f.page} of ${totalPages} (${ut.total || 0} total)`;
+
+    const prevBtn = document.querySelector('[data-usage-turns-prev]');
+    if (prevBtn) prevBtn.disabled = f.page <= 1;
+
+    const nextBtn = document.querySelector('[data-usage-turns-next]');
+    if (nextBtn) nextBtn.disabled = f.page >= totalPages;
+
+    const refBtn = document.querySelector('[data-usage-turns-refresh]');
+    if (refBtn) {
+      refBtn.disabled = Boolean(state.usageTurnsRefreshing);
+      refBtn.textContent = state.usageTurnsRefreshing ? 'Refreshing...' : 'Refresh';
+    }
+
+    const liveBtn = document.querySelector('[data-usage-turns-live]');
+    if (liveBtn) {
+      liveBtn.className = 'ent-btn sm ' + (state.usageAutoRefresh ? 'ok' : 'secondary');
+      liveBtn.textContent = state.usageAutoRefresh ? 'Live: ON (5s)' : 'Live: OFF';
+    }
+  }
+
+  function syncUsageTurnsTimer() {
+    stopUsageTurnsTimer();
+    if (!state.authed || state.tab !== 'usage' || state.usageSubTab !== 'turns') return;
+    if (!state.usageAutoRefresh || (state.usageFilters.page || 1) > 1) return;
+    const intervalMs = Math.max(2000, Number(state.usagePollIntervalMs || 5000));
+    state.usagePollTimer = setInterval(async () => {
+      if (!state.authed || state.tab !== 'usage' || state.usageSubTab !== 'turns' || !state.usageAutoRefresh || (state.usageFilters.page || 1) > 1) {
+        stopUsageTurnsTimer();
+        return;
+      }
+      if (document.hidden || state.usageTurnsInFlight) return;
+      await fetchUsageTurns({ silent: true, highlightNew: true });
+      if (state.authed && state.tab === 'usage' && state.usageSubTab === 'turns') {
+        updateUsageTurnsInPlace();
+      }
+    }, intervalMs);
+  }
+
+  function renderUsageTurnsSubTab() {
+    const f = state.usageFilters;
+    const ut = state.usageTurns || { rows: [], total: 0, page: 1, limit: 50 };
+    const totalPages = Math.max(1, Math.ceil((ut.total || 0) / (ut.limit || 50)));
+    const rows = buildUsageTurnRows(ut.rows || []);
+
+    const refreshBtn = el('button', {
+      className: 'ent-btn sm',
+      'data-usage-turns-refresh': '1',
+      disabled: Boolean(state.usageTurnsRefreshing),
+      text: state.usageTurnsRefreshing ? 'Refreshing...' : 'Refresh',
+      onClick: async () => {
+        if (state.usageTurnsRefreshing) return;
+        state.usageTurnsRefreshing = true;
+        updateUsageTurnsInPlace();
+        try {
+          await fetchUsageTurns({ silent: true, highlightNew: true });
+        } finally {
+          state.usageTurnsRefreshing = false;
+          updateUsageTurnsInPlace();
+        }
+      },
+    });
+
+    const liveBtn = el('button', {
+      className: 'ent-btn sm ' + (state.usageAutoRefresh ? 'ok' : 'secondary'),
+      'data-usage-turns-live': '1',
+      text: state.usageAutoRefresh ? 'Live: ON (5s)' : 'Live: OFF',
+      onClick: async () => {
+        state.usageAutoRefresh = !state.usageAutoRefresh;
+        if (state.usageAutoRefresh) {
+          syncUsageTurnsTimer();
+          if ((f.page || 1) <= 1) {
+            await fetchUsageTurns({ silent: true, highlightNew: true });
+          }
+        } else {
+          stopUsageTurnsTimer();
+        }
+        updateUsageTurnsInPlace();
+      },
+    });
 
     return el('div', { className: 'ent-col' }, [
-      renderUsageFilterBar(fetchUsageTurns),
+      renderUsageFilterBar(async () => {
+        state.usageSeenTurnKeys = new Set();
+        state.usageNewTurnKeys = new Set();
+        await fetchUsageTurns({ highlightNew: false });
+        syncUsageTurnsTimer();
+      }),
       el('div', { className: 'ent-card' }, [
-        el('h3', { text: `Request Ledger (${ut.total || rows.length} turns)` }),
+        el('div', { className: 'ent-turns-hdr' }, [
+          el('div', { className: 'ent-row' }, [
+            el('h3', { 'data-usage-turns-title': '1', text: `Request Ledger (${ut.total || (ut.rows || []).length} turns)` }),
+            el('span', {
+              'data-usage-turns-status': '1',
+              className: 'ent-turns-status' + (state.usageTurnsSyncErr ? ' err' : ''),
+              text: usageTurnsStatusText(),
+            }),
+          ]),
+          el('div', { className: 'ent-turns-controls' }, [refreshBtn, liveBtn]),
+        ]),
         el('div', { className: 'ent-table-wrap' }, [
           el('table', { className: 'ent-table' }, [
             el('thead', {}, [el('tr', {}, [
@@ -403,19 +537,31 @@
               el('th', { text: 'TTFT / tok/s' }), el('th', { text: 'Upstream + Rem%' }),
               el('th', { text: 'Status' }),
             ])]),
-            el('tbody', {}, rows.length ? rows : [el('tr', {}, [el('td', { colspan: 10, className: 'ent-muted', text: 'No request turns found for this filter.' })])]),
+            el('tbody', { 'data-usage-turns-tbody': '1' }, rows),
           ]),
         ]),
         el('div', { className: 'ent-pager' }, [
-          el('span', { className: 'ent-muted', text: `Page ${f.page} of ${totalPages} (${ut.total || 0} total)` }),
+          el('span', { 'data-usage-turns-pager-text': '1', className: 'ent-muted', text: `Page ${f.page} of ${totalPages} (${ut.total || 0} total)` }),
           el('div', { className: 'ent-row' }, [
             el('button', {
-              className: 'ent-btn sm secondary', text: 'Prev', disabled: f.page <= 1,
-              onClick: async () => { f.page = Math.max(1, f.page - 1); await fetchUsageTurns(); render(); },
+              className: 'ent-btn sm secondary', 'data-usage-turns-prev': '1', text: 'Prev', disabled: f.page <= 1,
+              onClick: async () => {
+                f.page = Math.max(1, f.page - 1);
+                state.usageNewTurnKeys = new Set();
+                await fetchUsageTurns({ highlightNew: false });
+                syncUsageTurnsTimer();
+                render();
+              },
             }),
             el('button', {
-              className: 'ent-btn sm secondary', text: 'Next', disabled: f.page >= totalPages,
-              onClick: async () => { f.page = f.page + 1; await fetchUsageTurns(); render(); },
+              className: 'ent-btn sm secondary', 'data-usage-turns-next': '1', text: 'Next', disabled: f.page >= totalPages,
+              onClick: async () => {
+                f.page = f.page + 1;
+                state.usageNewTurnKeys = new Set();
+                await fetchUsageTurns({ highlightNew: false });
+                syncUsageTurnsTimer();
+                render();
+              },
             }),
           ]),
         ]),
@@ -539,11 +685,14 @@
       className: 'ent-seg-btn' + (state.usageSubTab === id ? ' active' : ''),
       text: label,
       onClick: async () => {
+        stopUsageTurnsTimer();
         state.usageSubTab = id;
-        if (id === 'turns') await fetchUsageTurns();
+        syncRouteHash(true);
+        if (id === 'turns') await fetchUsageTurns({ highlightNew: false });
         else if (id === 'audit') await fetchAuditLog();
         else await fetchUsageSummary();
         render();
+        if (id === 'turns') syncUsageTurnsTimer();
       },
     })));
 
@@ -1079,4 +1228,6 @@
   NS.renderNetworkProxy = renderNetworkProxy;
   NS.renderLogs = renderLogs;
   NS.updateLogConsoleInPlace = updateLogConsoleInPlace;
+  NS.updateUsageTurnsInPlace = updateUsageTurnsInPlace;
+  NS.syncUsageTurnsTimer = syncUsageTurnsTimer;
 })();

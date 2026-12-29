@@ -24,7 +24,8 @@ func (h *Hub) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 			suspendedUsers++
 		}
 	}
-	totalStreams, _ := h.quota.ActiveStreamCounts()
+	totalStreams, byUser, byUpstream, liveStreams := h.quota.ActiveStreamsSnapshot()
+	activeStreamUsers := len(byUser)
 	var upStates map[string]UpstreamQuotaState
 	var upModels []UpstreamModelMeta
 	if h.upstream != nil {
@@ -47,22 +48,25 @@ func (h *Hub) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		cacheHitPct = float64(sumCache) * 100.0 / float64(sumIn)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":                true,
-		"org_name":          cfg.OrgName,
-		"public_url":        cfg.PublicURL,
-		"upstream_mode":     cfg.UpstreamMode,
-		"upstream_accounts": cfg.UpstreamAccounts,
-		"upstream_states":   upStates,
-		"upstream_models":   upModels,
-		"users_total":       len(users),
-		"users_active":      activeUsers,
-		"users_suspended":   suspendedUsers,
-		"active_streams":    totalStreams,
-		"tokens_5h":         sum5hTok,
-		"tokens_weekly":     sumWeekTok,
-		"cost_usd_display":  sumWeekUSD,
-		"cache_hit_pct":     cacheHitPct,
-		"boost_policy":      cfg.Boost,
+		"ok":                  true,
+		"org_name":            cfg.OrgName,
+		"public_url":          cfg.PublicURL,
+		"upstream_mode":       cfg.UpstreamMode,
+		"upstream_accounts":   cfg.UpstreamAccounts,
+		"upstream_states":     upStates,
+		"upstream_models":     upModels,
+		"users_total":         len(users),
+		"users_active":        activeUsers,
+		"users_suspended":     suspendedUsers,
+		"active_streams":      totalStreams,
+		"active_stream_users": activeStreamUsers,
+		"active_by_upstream":  byUpstream,
+		"live_streams":        liveStreams,
+		"tokens_5h":           sum5hTok,
+		"tokens_weekly":       sumWeekTok,
+		"cost_usd_display":    sumWeekUSD,
+		"cache_hit_pct":       cacheHitPct,
+		"boost_policy":        cfg.Boost,
 	})
 }
 

@@ -2,17 +2,60 @@ package enterprise
 
 import (
 	"context"
+	"sort"
 	"time"
 )
 
+// LiveStreamInfo captures lightweight in-memory metadata for an active streaming request.
+type LiveStreamInfo struct {
+	UserID        string `json:"user_id"`
+	Username      string `json:"username"`
+	ModelID       string `json:"model_id"`
+	Family        string `json:"family"`
+	UpstreamEmail string `json:"upstream_account,omitempty"`
+	StartedAt     string `json:"started_at"`
+	ElapsedSec    int64  `json:"elapsed_sec"`
+}
+
 // RegisterStreamCancel binds a live stream's CancelFunc so Suspend/Revoke/Shutdown terminates it immediately.
 func (qe *QuotaEngine) RegisterStreamCancel(res *QuotaReservation, cancel context.CancelFunc) {
+	qe.RegisterLiveStream(res, "", cancel)
+}
+
+// RegisterLiveStream binds a live stream's CancelFunc and lightweight UI metadata (zero DB writes).
+func (qe *QuotaEngine) RegisterLiveStream(res *QuotaReservation, username string, cancel context.CancelFunc) {
 	if res == nil || cancel == nil {
 		return
 	}
 	if st := qe.getUserState(res.UserID); st != nil {
+		now := qe.nowFn().UTC()
 		st.mu.Lock()
 		st.streamCancels[res.StreamSeq] = cancel
+		if st.liveStreams == nil {
+			st.liveStreams = make(map[uint64]LiveStreamInfo, 2)
+		}
+		st.liveStreams[res.StreamSeq] = LiveStreamInfo{
+			UserID:    res.UserID,
+			Username:  username,
+			ModelID:   res.ModelID,
+			Family:    res.Family,
+			StartedAt: now.Format(time.RFC3339Nano),
+		}
+		st.mu.Unlock()
+	}
+}
+
+// SetStreamUpstream updates the upstream Google pool account currently serving an active stream.
+func (qe *QuotaEngine) SetStreamUpstream(res *QuotaReservation, upstreamEmail string) {
+	if res == nil || upstreamEmail == "" {
+		return
+	}
+	if st := qe.getUserState(res.UserID); st != nil {
+		st.mu.Lock()
+		if info, ok := st.liveStreams[res.StreamSeq]; ok {
+			info.UpstreamEmail = upstreamEmail
+			st.liveStreams[res.StreamSeq] = info
+		}
 		st.mu.Unlock()
 	}
 }
@@ -66,6 +109,13 @@ func (qe *QuotaEngine) CancelAllStreams() int {
 
 // ActiveStreamCounts returns total active streams and per-user active stream counts.
 func (qe *QuotaEngine) ActiveStreamCounts() (total int, byUser map[string]int) {
+	total, byUser, _, _ = qe.ActiveStreamsSnapshot()
+	return total, byUser
+}
+
+// ActiveStreamsSnapshot returns total active streams, counts per user and upstream account, and live stream details.
+func (qe *QuotaEngine) ActiveStreamsSnapshot() (total int, byUser map[string]int, byUpstream map[string]int, details []LiveStreamInfo) {
+	now := qe.nowFn().UTC()
 	qe.mu.RLock()
 	entries := make([]struct {
 		uid string
@@ -80,16 +130,35 @@ func (qe *QuotaEngine) ActiveStreamCounts() (total int, byUser map[string]int) {
 	qe.mu.RUnlock()
 
 	byUser = make(map[string]int, len(entries))
+	byUpstream = make(map[string]int, 4)
+	details = make([]LiveStreamInfo, 0, 8)
 	for _, e := range entries {
 		e.st.mu.Lock()
 		n := e.st.activeStreams
-		e.st.mu.Unlock()
 		if n > 0 {
 			total += n
 			byUser[e.uid] = n
 		}
+		for _, info := range e.st.liveStreams {
+			if info.UpstreamEmail != "" {
+				byUpstream[info.UpstreamEmail]++
+			}
+			if t, err := time.Parse(time.RFC3339Nano, info.StartedAt); err == nil {
+				if el := int64(now.Sub(t).Seconds()); el >= 0 {
+					info.ElapsedSec = el
+				}
+			}
+			details = append(details, info)
+		}
+		e.st.mu.Unlock()
 	}
-	return total, byUser
+	sort.Slice(details, func(i, j int) bool {
+		if details[i].StartedAt != details[j].StartedAt {
+			return details[i].StartedAt < details[j].StartedAt
+		}
+		return details[i].Username < details[j].Username
+	})
+	return total, byUser, byUpstream, details
 }
 
 // Recent24hUsageByUser returns total effective tokens consumed per user in the last 24h for one family.

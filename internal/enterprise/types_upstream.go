@@ -117,6 +117,7 @@ type UpstreamForwardRequest struct {
 	UpstreamMode       string
 	Stream             bool
 	Headers            http.Header
+	OnAccountSelected  func(accountEmail string)
 }
 
 // UpstreamForwardResult carries the streaming upstream response back to the proxy handler.

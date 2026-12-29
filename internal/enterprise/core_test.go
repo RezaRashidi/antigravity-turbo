@@ -416,3 +416,59 @@ func TestResetMarkerSameClockTickWindowsParity(t *testing.T) {
 		t.Fatalf("expected post-reset Opus usage counted even at identical timestamp, got %v", err)
 	}
 }
+
+func TestLiveStreamsSnapshotLifecycle(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	kr, err := NewKeyRing(filepath.Join(dir, "k.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer kr.Close()
+	store, err := OpenStore(ctx, filepath.Join(dir, "e.db"), kr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	batcher := NewLedgerBatcher(store)
+	defer batcher.Close()
+	qe, err := NewQuotaEngine(ctx, store, batcher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	now := t0
+	qe.nowFn = func() time.Time { return now }
+
+	u, err := store.CreateUser(ctx, CreateUserInput{
+		Username: "streamer", DisplayName: "Streamer", Password: "SuperStrongPass!1",
+		MaxConcurrent: 4, UseBaseline: true, AllowedModels: []string{"gemini-4-neon-high"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := DefaultBaselinePolicy()
+	res, err := qe.Reserve(base, u, "tok", "gemini-4-neon-high", 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cancel := context.WithCancel(ctx)
+	defer cancel()
+	qe.RegisterLiveStream(res, u.Username, cancel)
+	qe.SetStreamUpstream(res, "pool@example.com")
+	now = t0.Add(7 * time.Second)
+
+	total, byUser, byUp, details := qe.ActiveStreamsSnapshot()
+	if total != 1 || byUser[u.ID] != 1 || byUp["pool@example.com"] != 1 || len(details) != 1 {
+		t.Fatalf("unexpected live snapshot: total=%d byUser=%v byUp=%v details=%+v", total, byUser, byUp, details)
+	}
+	if details[0].Username != "streamer" || details[0].ModelID != "gemini-4-neon-high" || details[0].UpstreamEmail != "pool@example.com" || details[0].ElapsedSec != 7 {
+		t.Fatalf("unexpected live stream detail: %+v", details[0])
+	}
+
+	qe.Commit(base, u, res, CommitOutcome{StatusCode: 200, HasUsageMeta: true, InputTokens: 1000, OutputTokens: 100})
+	total2, byUser2, byUp2, details2 := qe.ActiveStreamsSnapshot()
+	if total2 != 0 || len(byUser2) != 0 || len(byUp2) != 0 || len(details2) != 0 {
+		t.Fatalf("expected live stream cleared after Commit: total=%d byUser=%v byUp=%v details=%+v", total2, byUser2, byUp2, details2)
+	}
+}

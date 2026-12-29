@@ -128,6 +128,9 @@ func (p *IsolatedUpstreamPool) ForwardCloudCode(ctx context.Context, req Upstrea
 		}
 
 		start := time.Now()
+		if req.OnAccountSelected != nil {
+			req.OnAccountSelected(c.Email)
+		}
 		resp, dErr := sendOnce(tok, useGzip)
 		if dErr == nil && resp.StatusCode == http.StatusUnauthorized {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))

@@ -1,0 +1,214 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+function makeNode(tag) {
+    return {
+        tagName: String(tag || 'div').toUpperCase(),
+        className: '',
+        textContent: '',
+        value: '',
+        disabled: false,
+        attrs: {},
+        children: [],
+        listeners: {},
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        getAttribute(k) { return this.attrs[k]; },
+        appendChild(c) { this.children.push(c); return c; },
+        addEventListener(ev, fn) { this.listeners[ev] = fn; },
+    };
+}
+
+function loadAdminCore({ initialHash = '', fetchImpl } = {}) {
+    const replacedHashes = [];
+    const clearedTimers = [];
+    let nextTimerId = 1;
+    const appEl = makeNode('div');
+    const storage = new Map();
+    const docListeners = {};
+    const winListeners = {};
+
+    const sandbox = {
+        console,
+        URL,
+        URLSearchParams,
+        Date,
+        Math,
+        Set,
+        Map,
+        Promise,
+        Number,
+        String,
+        Boolean,
+        Array,
+        Object,
+        JSON,
+        setInterval: () => nextTimerId++,
+        clearInterval: (id) => clearedTimers.push(id),
+        setTimeout: () => 0,
+        clearTimeout: () => {},
+        localStorage: {
+            getItem: (k) => storage.get(k) || null,
+            setItem: (k, v) => storage.set(k, String(v)),
+        },
+        document: {
+            hidden: false,
+            body: makeNode('body'),
+            getElementById: (id) => (id === 'app' ? appEl : null),
+            createElement: makeNode,
+            createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+            createElementNS: (_ns, tag) => makeNode(tag),
+            querySelector: () => null,
+            addEventListener: (ev, fn) => { docListeners[ev] = fn; },
+        },
+        fetch: fetchImpl || (async () => ({ status: 200, json: async () => ({ ok: true }) })),
+        window: null,
+    };
+    sandbox.window = {
+        __agyEntAdmin: {},
+        location: { hash: initialHash, origin: 'http://127.0.0.1:42000' },
+        history: {
+            replaceState: (_s, _t, url) => {
+                replacedHashes.push(String(url));
+                sandbox.window.location.hash = String(url);
+            },
+        },
+        addEventListener: (ev, fn) => { winListeners[ev] = fn; },
+        navigator: {},
+    };
+
+    const corePath = path.join(__dirname, '..', 'internal', 'enterprise', 'web', 'admin_core.js');
+    const code = fs.readFileSync(corePath, 'utf8');
+    vm.runInNewContext(code, sandbox, { filename: 'admin_core.js' });
+    return { NS: sandbox.window.__agyEntAdmin, sandbox, replacedHashes, clearedTimers, docListeners, winListeners };
+}
+
+test('admin_core parseRouteFromHash enforces strict allowlist and safe fallback', () => {
+    const { NS } = loadAdminCore();
+    const cases = [
+        ['', { tab: 'overview', usageSubTab: 'analytics' }],
+        ['#overview', { tab: 'overview', usageSubTab: 'analytics' }],
+        ['#users', { tab: 'users', usageSubTab: 'analytics' }],
+        ['#profiles', { tab: 'profiles', usageSubTab: 'analytics' }],
+        ['#upstream', { tab: 'upstream', usageSubTab: 'analytics' }],
+        ['#usage', { tab: 'usage', usageSubTab: 'analytics' }],
+        ['#usage/analytics', { tab: 'usage', usageSubTab: 'analytics' }],
+        ['#usage/turns', { tab: 'usage', usageSubTab: 'turns' }],
+        ['#usage/audit', { tab: 'usage', usageSubTab: 'audit' }],
+        ['#security', { tab: 'security', usageSubTab: 'analytics' }],
+        ['#network', { tab: 'network', usageSubTab: 'analytics' }],
+        ['#logs', { tab: 'logs', usageSubTab: 'analytics' }],
+        ['#__proto__', { tab: 'overview', usageSubTab: 'analytics' }],
+        ['#constructor', { tab: 'overview', usageSubTab: 'analytics' }],
+        ['#<script>alert(1)</script>', { tab: 'overview', usageSubTab: 'analytics' }],
+        ['#usage/invalid', { tab: 'usage', usageSubTab: 'analytics' }],
+        ['#usage/__proto__', { tab: 'usage', usageSubTab: 'analytics' }],
+    ];
+    for (const [hash, want] of cases) {
+        assert.deepEqual(JSON.parse(JSON.stringify(NS.parseRouteFromHash(hash))), want, `hash=${hash}`);
+    }
+});
+
+test('admin_core syncRouteHash writes canonical hash via replaceState', () => {
+    const { NS, replacedHashes } = loadAdminCore();
+    NS.state.tab = 'usage';
+    NS.state.usageSubTab = 'turns';
+    NS.syncRouteHash(true);
+    assert.deepEqual(replacedHashes, ['#usage/turns']);
+
+    NS.state.tab = 'logs';
+    NS.syncRouteHash(true);
+    assert.deepEqual(replacedHashes, ['#usage/turns', '#logs']);
+});
+
+test('admin_core stopAllPollTimers clears logTimer, overviewPollTimer, and usagePollTimer', () => {
+    const { NS, clearedTimers } = loadAdminCore();
+    NS.state.logTimer = 101;
+    NS.state.logAutoRefresh = true;
+    NS.state.overviewPollTimer = 151;
+    NS.state.usagePollTimer = 202;
+    NS.stopAllPollTimers();
+    assert.equal(NS.state.logTimer, null);
+    assert.equal(NS.state.logAutoRefresh, false);
+    assert.equal(NS.state.overviewPollTimer, null);
+    assert.equal(NS.state.usagePollTimer, null);
+    assert.deepEqual(clearedTimers, [101, 151, 202]);
+});
+
+test('admin_core fetchUsageTurns guards overlapping calls and keeps silent errors out of global msg', async () => {
+    let resolveReq;
+    let calls = 0;
+    const { NS } = loadAdminCore({
+        fetchImpl: () => {
+            calls++;
+            return new Promise((resolve) => {
+                resolveReq = resolve;
+            });
+        },
+    });
+    NS.state.msg = '';
+    const p1 = NS.fetchUsageTurns({ silent: true, highlightNew: true });
+    const p2 = NS.fetchUsageTurns({ silent: true, highlightNew: true });
+    assert.equal(await p2, false, 'overlapping call must be skipped');
+    assert.equal(calls, 1, 'only one fetch should be in flight');
+    resolveReq({ status: 500, json: async () => ({ ok: false, error: 'boom' }) });
+    assert.equal(await p1, false);
+    assert.equal(NS.state.usageTurnsInFlight, false);
+    assert.equal(NS.state.usageTurnsSyncErr, 'Sync failed — retrying');
+    assert.equal(NS.state.msg, '', 'silent poll error must not overwrite global toast');
+});
+
+test('admin_core fetchUsageTurns highlights only newly arrived rows on subsequent polls', async () => {
+    let turnSet = [{ id: 't1', model_id: 'gemini-4-neon-high', status_code: 200 }];
+    const { NS } = loadAdminCore({
+        fetchImpl: async () => ({
+            status: 200,
+            json: async () => ({ ok: true, turns: turnSet, total: turnSet.length, page: 1, limit: 50 }),
+        }),
+    });
+    assert.equal(await NS.fetchUsageTurns({ silent: true, highlightNew: true }), true);
+    assert.equal(NS.state.usageNewTurnKeys.size, 0, 'initial load must not pulse all rows as new');
+
+    turnSet = [
+        { id: 't2', model_id: 'gemini-4-neon-high', status_code: 200 },
+        { id: 't1', model_id: 'gemini-4-neon-high', status_code: 200 },
+    ];
+    assert.equal(await NS.fetchUsageTurns({ silent: true, highlightNew: true }), true);
+    assert.equal(NS.state.usageNewTurnKeys.has('t2'), true);
+    assert.equal(NS.state.usageNewTurnKeys.has('t1'), false);
+    assert.ok(NS.state.usageTurnsLastUpdated.length === 8, 'expected HH:MM:SS timestamp');
+});
+
+test('admin_users_profiles sortUserRows sorts cleanly by 5h, weekly, pct, streams, and username', () => {
+    const { NS, sandbox } = loadAdminCore();
+    const upPath = path.join(__dirname, '..', 'internal', 'enterprise', 'web', 'admin_users_profiles.js');
+    vm.runInNewContext(fs.readFileSync(upPath, 'utf8'), sandbox, { filename: 'admin_users_profiles.js' });
+
+    const mk = (username, g5u, g5l, gwu, gwl, streams) => ({
+        user: { id: username, username },
+        active_streams: streams,
+        quota: {
+            quotas: [
+                { family: 'gemini', window: '5h', used_tokens: g5u, limit_tokens: g5l },
+                { family: 'gemini', window: 'weekly', used_tokens: gwu, limit_tokens: gwl },
+                { family: 'claude', window: '5h', used_tokens: 0, limit_tokens: 1_000_000 },
+                { family: 'claude', window: 'weekly', used_tokens: 0, limit_tokens: 5_000_000 },
+            ],
+        },
+    });
+    const rows = [
+        mk('alpha', 1_000_000, 10_000_000, 40_000_000, 80_000_000, 0),
+        mk('bravo', 8_000_000, 10_000_000, 10_000_000, 80_000_000, 1),
+        mk('charlie', 2_000_000, 2_000_000, 20_000_000, 80_000_000, 3),
+    ];
+    const ids = (mode) => NS.sortUserRows(rows, mode).map((r) => r.user.username);
+    assert.deepEqual(ids('used_5h_desc'), ['bravo', 'charlie', 'alpha']);
+    assert.deepEqual(ids('used_weekly_desc'), ['alpha', 'charlie', 'bravo']);
+    assert.deepEqual(ids('used_pct_desc'), ['charlie', 'bravo', 'alpha']);
+    assert.deepEqual(ids('streams_desc'), ['charlie', 'bravo', 'alpha']);
+    assert.deepEqual(ids('username_asc'), ['alpha', 'bravo', 'charlie']);
+});

@@ -35,6 +35,7 @@ type userQuotaState struct {
 	inFlightByModel  map[string]int64
 	activeStreams    int
 	streamCancels    map[uint64]context.CancelFunc
+	liveStreams      map[uint64]LiveStreamInfo
 	nextStreamSeq    uint64
 }
 
@@ -417,6 +418,7 @@ func (qe *QuotaEngine) Commit(baseline BaselinePolicy, user *User, res *QuotaRes
 			st.activeStreams--
 		}
 		delete(st.streamCancels, res.StreamSeq)
+		delete(st.liveStreams, res.StreamSeq)
 		st.inFlightGlobal = maxInt64(0, st.inFlightGlobal-res.ReservedTok)
 		if cur := st.inFlightByFamily[res.Family] - res.ReservedTok; cur > 0 {
 			st.inFlightByFamily[res.Family] = cur
