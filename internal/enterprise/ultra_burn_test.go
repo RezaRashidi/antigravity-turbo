@@ -6,30 +6,6 @@ import (
 	"time"
 )
 
-func TestIsTehranBusinessHours(t *testing.T) {
-	// Asia/Tehran is permanently UTC+03:30 (10:00 IRST = 06:30 UTC, 18:00 IRST = 14:30 UTC).
-	cases := []struct {
-		utc  string
-		want bool
-	}{
-		{"2026-12-29T06:29:59Z", false}, // 09:59:59 Tehran
-		{"2026-12-29T06:30:00Z", true},  // 10:00:00 Tehran
-		{"2026-12-29T10:00:00Z", true},  // 13:30:00 Tehran
-		{"2026-12-29T14:29:59Z", true},  // 17:59:59 Tehran
-		{"2026-12-29T14:30:00Z", false}, // 18:00:00 Tehran
-		{"2026-12-29T20:00:00Z", false}, // 23:30:00 Tehran
-	}
-	for _, tc := range cases {
-		tm, err := time.Parse(time.RFC3339, tc.utc)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := isTehranBusinessHours(tm); got != tc.want {
-			t.Fatalf("utc=%s: got %v, want %v", tc.utc, got, tc.want)
-		}
-	}
-}
-
 func TestComputeUltraBurnReport_WeeklyResetAndJitterAndConfidence(t *testing.T) {
 	store, _, _, _, _ := setupTestEnv(t)
 	h := &Hub{store: store}

@@ -382,7 +382,7 @@
         el('div', { className: 'ent-turns-hdr' }, [
           el('div', { className: 'ent-row' }, [
             el('h3', { text: 'Ultra Quota Burn Correlation' }),
-            el('span', { className: 'ent-turns-status', text: 'Polling: 5m active (10:00–18:00 Tehran)' }),
+            el('span', { className: 'ent-turns-status', text: 'Polling: 5m during active traffic' }),
           ]),
           lowConfCount > 0 ? el('button', {
             className: 'ent-btn sm secondary',

@@ -415,7 +415,7 @@ func (h *Hub) Start(ctx context.Context) error {
 				c := h.GetConfig()
 				_ = h.store.PruneRetention(gCtx, c.LedgerRetentionDays)
 				_ = h.store.CheckpointWAL(gCtx)
-				if h.isoPool != nil && isTehranBusinessHours(now) {
+				if h.isoPool != nil {
 					h.isoPool.RefreshActiveAccountsBackground(gCtx)
 				}
 			}

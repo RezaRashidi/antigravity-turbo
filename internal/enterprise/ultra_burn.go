@@ -7,21 +7,6 @@ import (
 	"time"
 )
 
-var tehranFallbackZone = time.FixedZone("IRST", 3*3600+30*60)
-
-func loadTehranZone() *time.Location {
-	if loc, err := time.LoadLocation("Asia/Tehran"); err == nil {
-		return loc
-	}
-	return tehranFallbackZone
-}
-
-// isTehranBusinessHours reports whether now falls inside 10:00–18:00 Asia/Tehran time.
-func isTehranBusinessHours(now time.Time) bool {
-	hr := now.In(loadTehranZone()).Hour()
-	return hr >= 10 && hr < 18
-}
-
 type ultraSnapRow struct {
 	accID, email, fam, win, resetAt, at string
 	rem                                 float64
