@@ -147,7 +147,9 @@ function readFallbackSessionToken() {
     if (process.env.AGY_SESSION_TOKEN) return String(process.env.AGY_SESSION_TOKEN).trim();
     if (process.env.AGY_ROUTER_SESSION_TOKEN) return String(process.env.AGY_ROUTER_SESSION_TOKEN).trim();
     try {
-        const home = process.env.ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS === '1' ? os.homedir() : (process.env.REAL_HOME || os.homedir());
+        const home = process.env.ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS === '1'
+            ? os.homedir()
+            : (process.env.REAL_HOME || process.env.USERPROFILE || os.homedir());
         const cfgDir = process.env.ANTIGRAVITY_CONFIG_DIR || path.join(home, '.config', 'antigravity');
         const fp = path.join(cfgDir, 'router_session.json');
         if (!fs.existsSync(fp)) return '';
@@ -223,7 +225,7 @@ function getInjectionScripts(initialState = null) {
     let tokBoot = '';
     try {
         const cli = getTurboClient();
-        if (cli && typeof cli.buildRendererSessionBootstrapJS === 'function') {
+        if (cli && typeof cli.getRouterSessionToken === 'function' && cli.getRouterSessionToken()) {
             tokBoot = cli.buildRendererSessionBootstrapJS(ROUTER_PORT) + '\n;\n';
         }
     } catch (_) {}

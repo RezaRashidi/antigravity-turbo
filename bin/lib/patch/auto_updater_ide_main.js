@@ -6,6 +6,7 @@ import * as electronModule from 'electron';
 import fs from 'fs';
 import http from 'http';
 import { createRequire } from 'module';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -69,6 +70,50 @@ function relaxCspForRouter(ses) {
     } catch (_) {}
 }
 
+function readFallbackSessionToken() {
+    if (process.env.AGY_SESSION_TOKEN) return String(process.env.AGY_SESSION_TOKEN).trim();
+    if (process.env.AGY_ROUTER_SESSION_TOKEN) return String(process.env.AGY_ROUTER_SESSION_TOKEN).trim();
+    try {
+        const home = process.env.ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS === '1'
+            ? os.homedir()
+            : (process.env.REAL_HOME || process.env.USERPROFILE || os.homedir());
+        const cfgDir = process.env.ANTIGRAVITY_CONFIG_DIR || path.join(home, '.config', 'antigravity');
+        const fp = path.join(cfgDir, 'router_session.json');
+        if (!fs.existsSync(fp)) return '';
+        const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
+        return parsed && parsed.token ? String(parsed.token).trim() : '';
+    } catch (_) {
+        return '';
+    }
+}
+
+function resolveActiveSessionToken() {
+    const cli = getTurboClient();
+    if (cli && typeof cli.getRouterSessionToken === 'function') {
+        try {
+            const t = String(cli.getRouterSessionToken() || '').trim();
+            if (t) return t;
+        } catch (_) {}
+    }
+    return readFallbackSessionToken();
+}
+
+function buildSessionBootstrapJS() {
+    const tok = resolveActiveSessionToken();
+    const hostLit = JSON.stringify(`http://127.0.0.1:${ROUTER_PORT}`);
+    if (tok) {
+        const tokLit = JSON.stringify(tok);
+        return `window.__AGY_ROUTER_HOST__ = ${hostLit}; window.__AGY_SESSION_TOKEN__ = ${tokLit}; window.__ANTIGRAVITY_SESSION_TOKEN__ = ${tokLit}; window.__ANTIGRAVITY_SESSION_TOKEN = ${tokLit};\n;\n`;
+    }
+    const cli = getTurboClient();
+    if (cli && typeof cli.buildRendererSessionBootstrapJS === 'function') {
+        try {
+            return cli.buildRendererSessionBootstrapJS(ROUTER_PORT) + '\n;\n';
+        } catch (_) {}
+    }
+    return `window.__AGY_ROUTER_HOST__ = ${hostLit};\n;\n`;
+}
+
 let _daemonReadyPromise = null;
 async function ensureDaemonReady() {
     const cli = getTurboClient();
@@ -91,9 +136,7 @@ async function injectIntoTarget(target) {
         if (!uiCode) return;
         await ensureDaemonReady();
         if (!target || target.isDestroyed?.()) return;
-        const cli = getTurboClient();
-        let tokBoot = '';
-        try { tokBoot = cli ? (cli.buildRendererSessionBootstrapJS(ROUTER_PORT) + '\n;\n') : ''; } catch (_) {}
+        const tokBoot = buildSessionBootstrapJS();
         const payload = `${tokBoot}window.__AGY_ROUTER_HOST__ = ${JSON.stringify(`http://127.0.0.1:${ROUTER_PORT}`)};\nwindow.__AGY_UPDATER_TARGET__ = 'ide';\n${uiCode}`;
         if (typeof target.executeJavaScript === 'function') {
             await target.executeJavaScript(payload);
@@ -167,15 +210,14 @@ function broadcastEventToAllRenderers(eventName, detailObj) {
     } catch (_) {}
 }
 
-let _lastSyncedToken = '';
 function pushFreshSessionTokenToRenderers() {
     try {
-        const cli = getTurboClient();
-        if (!cli) return;
-        const tok = cli.getRouterSessionToken();
-        if (!tok || tok === _lastSyncedToken) return;
-        _lastSyncedToken = tok;
-        const bootJs = cli.buildRendererSessionBootstrapJS(ROUTER_PORT);
+        const tok = resolveActiveSessionToken();
+        if (!tok) return;
+        const hostLit = JSON.stringify(`http://127.0.0.1:${ROUTER_PORT}`);
+        const tokLit = JSON.stringify(tok);
+        // Only assign when empty or stale so newly opened windows/subframes self-heal without churn.
+        const bootJs = `if (window.__AGY_SESSION_TOKEN__ !== ${tokLit}) { window.__AGY_ROUTER_HOST__ = ${hostLit}; window.__AGY_SESSION_TOKEN__ = ${tokLit}; window.__ANTIGRAVITY_SESSION_TOKEN__ = ${tokLit}; window.__ANTIGRAVITY_SESSION_TOKEN = ${tokLit}; }`;
         const list = webContents?.getAllWebContents?.() || (BrowserWindow?.getAllWindows?.() || []).map((w) => w.webContents).filter(Boolean);
         for (const wc of list) {
             if (!wc || wc.isDestroyed?.()) continue;
@@ -195,8 +237,7 @@ let _bridgeStopped = false;
 
 function startUiBridgeStream() {
     if (_bridgeStopped || _bridgeReq) return;
-    const cli = getTurboClient();
-    const tok = cli ? cli.getRouterSessionToken() : '';
+    const tok = resolveActiveSessionToken();
     if (!tok) {
         _bridgeRetryTimer = setTimeout(() => { _bridgeRetryTimer = null; startUiBridgeStream(); }, 2500);
         if (_bridgeRetryTimer.unref) _bridgeRetryTimer.unref();

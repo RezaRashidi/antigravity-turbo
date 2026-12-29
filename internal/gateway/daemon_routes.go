@@ -32,6 +32,36 @@ func (d *DaemonServer) isValidInternalGateway(r *http.Request) bool {
 	return len(got) == len(d.internalGWToken) && subtle.ConstantTimeCompare([]byte(got), []byte(d.internalGWToken)) == 1
 }
 
+// localAuthFailureReason returns a safe, non-secret reason code explaining why a local admin request was rejected.
+func (d *DaemonServer) localAuthFailureReason(r *http.Request) string {
+	if r.Host != "" && !isLoopbackHost(r.Host) {
+		return "blocked_host"
+	}
+	if isBlockedCrossSite(r) {
+		return "blocked_cross_site"
+	}
+	if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" && !isAllowedLocalOrigin(orig) {
+		return "blocked_origin"
+	}
+	if strings.TrimSpace(r.Header.Get("X-Agy-Remote-Gateway")) == "1" {
+		if !d.isValidInternalGateway(r) {
+			return "invalid_remote_gateway"
+		}
+		return ""
+	}
+	got := strings.TrimSpace(r.Header.Get("X-Agy-Session-Token"))
+	if got == "" {
+		got = strings.TrimSpace(r.Header.Get("X-Turbo-Token"))
+	}
+	if got == "" {
+		return "missing_session_token"
+	}
+	if len(got) != len(d.token) || !d.isAuthorizedLocal(r) {
+		return "session_token_mismatch"
+	}
+	return ""
+}
+
 // aclMiddleware enforces origin/host/token security scopes across all Gin routes.
 func (d *DaemonServer) aclMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -80,19 +110,25 @@ func (d *DaemonServer) aclMiddleware() gin.HandlerFunc {
 				return
 			}
 		} else if scope == ScopeLocalAdmin && !d.isAuthorizedLocal(r) && !(isAPICompatPath(cleanDaemonPath(r.URL.Path)) && d.isAuthorizedCompatLocal(r)) {
+			failReason := d.localAuthFailureReason(r)
+			if failReason == "" {
+				failReason = "forbidden_origin_or_token"
+			}
+			msg := "forbidden: invalid capability token or origin (" + failReason + ")"
 			rec, _ := errlog.Log(errlog.Record{
 				Source:     "go_daemon",
 				Category:   "security_block",
 				Phase:      "security",
 				CorrID:     corrID,
 				StatusCode: http.StatusForbidden,
-				Reason:     "forbidden_origin_or_token",
+				Reason:     failReason,
 				Path:       r.URL.Path,
-				Error:      "forbidden: invalid capability token or origin",
+				Error:      msg,
 			}, errlog.Options{})
-			dlog.Debugf("corr=%s security_block path=%s errorId=%s", corrID, r.URL.Path, rec.ErrorID)
+			dlog.Debugf("corr=%s security_block path=%s reason=%s origin=%q sfs=%q errorId=%s", corrID, r.URL.Path, failReason, orig, r.Header.Get("Sec-Fetch-Site"), rec.ErrorID)
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-				"error":   "forbidden: invalid capability token or origin",
+				"error":   msg,
+				"reason":  failReason,
 				"errorId": rec.ErrorID,
 				"corrId":  corrID,
 			})

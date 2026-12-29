@@ -55,6 +55,23 @@ func TestIDECrossSiteDesktopSchemesAndWebRejection(t *testing.T) {
 		if unauthRec.Code != http.StatusForbidden {
 			t.Fatalf("unauthenticated GET from %s got %d, want 403", orig, unauthRec.Code)
 		}
+		var unauthBody map[string]any
+		if err := json.Unmarshal(unauthRec.Body.Bytes(), &unauthBody); err != nil || unauthBody["reason"] != "missing_session_token" {
+			t.Fatalf("expected reason=missing_session_token for %s, got %s", orig, unauthRec.Body.String())
+		}
+
+		// Wrong token MUST return reason=session_token_mismatch.
+		badTokReq := httptest.NewRequest(http.MethodGet, "/api/multi-account/state", nil)
+		badTokReq.Host = "127.0.0.1:41999"
+		badTokReq.Header.Set("Origin", orig)
+		badTokReq.Header.Set("Sec-Fetch-Site", "cross-site")
+		badTokReq.Header.Set("X-Agy-Session-Token", "wrong-token-value")
+		badTokRec := httptest.NewRecorder()
+		h.ServeHTTP(badTokRec, badTokReq)
+		var badTokBody map[string]any
+		if badTokRec.Code != http.StatusForbidden || json.Unmarshal(badTokRec.Body.Bytes(), &badTokBody) != nil || badTokBody["reason"] != "session_token_mismatch" {
+			t.Fatalf("expected 403 reason=session_token_mismatch for %s, got %d %s", orig, badTokRec.Code, badTokRec.Body.String())
+		}
 	}
 
 	// 2. Web origins (https://evil.example), null origin, and missing origin with Sec-Fetch-Site: cross-site
@@ -83,6 +100,10 @@ func TestIDECrossSiteDesktopSchemesAndWebRejection(t *testing.T) {
 		h.ServeHTTP(evilGetRec, evilGet)
 		if evilGetRec.Code != http.StatusForbidden {
 			t.Fatalf("cross-site GET from %q got %d, want 403", badOrig, evilGetRec.Code)
+		}
+		var evilBody map[string]any
+		if err := json.Unmarshal(evilGetRec.Body.Bytes(), &evilBody); err != nil || evilBody["reason"] != "blocked_cross_site" {
+			t.Fatalf("expected reason=blocked_cross_site for %q, got %s", badOrig, evilGetRec.Body.String())
 		}
 	}
 }

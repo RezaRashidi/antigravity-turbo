@@ -430,15 +430,11 @@ func patchIdeAutoUpdater(outDir, ver string) error {
 	if err := writeJoinedEmbeddedBundle("auto_updater_ui", filepath.Join(outDir, "auto_updater_ui.js"), 0o644); err != nil {
 		return err
 	}
-	if _, err := os.Stat(filepath.Join(outDir, "agy_turbo_client.cjs")); err != nil {
-		if cErr := copyEmbeddedFile("bin/lib/patch/agy_turbo_client.js", filepath.Join(outDir, "agy_turbo_client.cjs"), 0o644); cErr != nil {
-			return cErr
-		}
+	if err := copyEmbeddedFile("bin/lib/patch/agy_turbo_client.js", filepath.Join(outDir, "agy_turbo_client.cjs"), 0o644); err != nil {
+		return err
 	}
-	if _, err := os.Stat(filepath.Join(outDir, "agy_turbo_client.js")); err != nil {
-		if cErr := copyEmbeddedFile("bin/lib/patch/agy_turbo_client.js", filepath.Join(outDir, "agy_turbo_client.js"), 0o644); cErr != nil {
-			return cErr
-		}
+	if err := copyEmbeddedFile("bin/lib/patch/agy_turbo_client.js", filepath.Join(outDir, "agy_turbo_client.js"), 0o644); err != nil {
+		return err
 	}
 	if err := prependImportIfMissing(filepath.Join(outDir, "main.js"), "import './antigravity-auto-updater-main.js';\n"); err != nil {
 		return err
