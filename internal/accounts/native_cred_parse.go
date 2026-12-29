@@ -58,6 +58,7 @@ func readNativeFallbackEmailInDirs(configRoots, appDirs []string) string {
 			}
 			for _, k := range []string{
 				"agy.onboarding.lastLoginUsername",
+				"jetski.onboarding.lastLoginUsername",
 				"antigravity.onboarding.lastLoginUsername",
 				"lastLoginUsername",
 				"email",
@@ -250,6 +251,9 @@ func parseWindowsCredBlob(targetName string, blob []byte, userHint string, fallb
 					exp = parseAnyExpiryTimestamp(tokMap["expiryTimestamp"])
 				}
 				em, _ := doc["email"].(string)
+				if em == "" {
+					em, _ = doc["id_token_email"].(string)
+				}
 				if em == "" {
 					em, _ = tokMap["email"].(string)
 				}

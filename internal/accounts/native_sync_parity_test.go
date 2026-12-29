@@ -352,11 +352,20 @@ func TestParseOSKeyringRejectsPluginMCPAndNonGoogleTokensAndRepairsPoisonedDoc(t
 		t.Fatal("expected non-Google figu_/figur_ tokens rejected on gemini:antigravity target")
 	}
 
-	// 3. Genuine gemini:antigravity target with ya29./1// Google tokens MUST succeed.
-	realBlob := []byte(`{"access_token":"ya29.TEST_GOOGLE_ACCESS_TOKEN","refresh_token":"1//0g-TEST_GOOGLE_REFRESH_TOKEN","expiry_timestamp":1798600000}`)
-	cand, ok := parseOSKeyringBlob("wincred", "gemini:antigravity", realBlob, "", "user@example.com")
-	if !ok || cand.Email != "user@example.com" || cand.AccessToken != "ya29.TEST_GOOGLE_ACCESS_TOKEN" {
-		t.Fatalf("expected genuine Google token accepted, got ok=%v cand=%+v", ok, cand)
+	// 3. Genuine gemini:antigravity target with id_token_email and ya29./1// Google tokens MUST succeed even without fallbackEmail.
+	realBlob := []byte(`{"token":{"access_token":"ya29.TEST_GOOGLE_ACCESS_TOKEN","refresh_token":"1//0g-TEST_GOOGLE_REFRESH_TOKEN","expiry":"2026-12-29T11:06:36.9598732+03:30"},"auth_method":"consumer","id_token_email":"user@example.com","writer_id":"w1"}`)
+	cand, ok := parseOSKeyringBlob("wincred", "gemini:antigravity", realBlob, "antigravity", "")
+	if !ok || cand.Email != "user@example.com" || cand.AccessToken != "ya29.TEST_GOOGLE_ACCESS_TOKEN" || cand.RefreshToken != "1//0g-TEST_GOOGLE_REFRESH_TOKEN" || cand.ExpiryTimestamp == 0 {
+		t.Fatalf("expected genuine Google id_token_email cred accepted without fallback, got ok=%v cand=%+v", ok, cand)
+	}
+
+	// 3b. Legacy jetski.onboarding.lastLoginUsername key in app_storage.json MUST be recognized by readNativeFallbackEmail.
+	jsDir := t.TempDir()
+	jsApp := filepath.Join(jsDir, "Antigravity")
+	_ = os.MkdirAll(jsApp, 0o700)
+	_ = os.WriteFile(filepath.Join(jsApp, "app_storage.json"), []byte(`{"jetski.onboarding.lastLoginUsername":"jetski.user@example.com"}`), 0o600)
+	if got := readNativeFallbackEmail([]string{jsDir}); got != "jetski.user@example.com" {
+		t.Fatalf("expected jetski.onboarding.lastLoginUsername recognized, got %q", got)
 	}
 
 	// 4. mergeNativeCandidateIntoDoc MUST repair a poisoned account even when poisoned expiry is far in the future.
