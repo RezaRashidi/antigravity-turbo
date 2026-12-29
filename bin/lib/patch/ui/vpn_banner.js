@@ -152,31 +152,60 @@
     function updateProxyPillIndicator(st) {
         const dot = document.getElementById('agy-proxy-pill-dot');
         const proxyBtn = document.getElementById('agy-acc-proxy');
+        const entScope = st?.enterpriseScope || '';
         if (dot && dot.style) {
-            dot.style.background = st?.vpnStatus === 'vpn_disconnected'
-                ? 'var(--agy-red, #b91c1c)'
-                : (st?.vpnStatus === 'ok' ? 'var(--agy-green, #047857)' : 'var(--agy-amber, #b45309)');
+            dot.style.background = (entScope === 'lan')
+                ? 'var(--agy-green, #047857)'
+                : (st?.vpnStatus === 'vpn_disconnected'
+                    ? 'var(--agy-red, #b91c1c)'
+                    : (st?.vpnStatus === 'ok' ? 'var(--agy-green, #047857)' : 'var(--agy-amber, #b45309)'));
         }
         if (proxyBtn && typeof proxyBtn.setAttribute === 'function') {
-            const hasProxy = st?.activeProxy && st.activeProxy !== 'direct';
-            const tunName = st?.tun?.primaryInterface;
-            const via = hasProxy ? st.activeProxy : (tunName ? `TUN (${tunName})` : (st?.activeProxy || 'auto'));
-            const stateLabel = st?.vpnStatus === 'vpn_disconnected'
-                ? `Proxy offline (${st?.lastError || 'HTTP 403'})`
-                : (st?.vpnStatus === 'ok' ? `Proxy connected (${via})` : `Proxy (${via})`);
+            let stateLabel;
+            if (entScope === 'lan') {
+                stateLabel = `Enterprise LAN (${st?.targetHost || 'direct'})`;
+            } else if (entScope === 'domain') {
+                stateLabel = st?.vpnStatus === 'vpn_disconnected'
+                    ? `Enterprise Hub unreachable (${st?.lastError || 'error'})`
+                    : `Enterprise Hub connected (${st?.targetHost || 'domain'})`;
+            } else {
+                const hasProxy = st?.activeProxy && st.activeProxy !== 'direct';
+                const tunName = st?.tun?.primaryInterface;
+                const via = hasProxy ? st.activeProxy : (tunName ? `TUN (${tunName})` : (st?.activeProxy || 'auto'));
+                stateLabel = st?.vpnStatus === 'vpn_disconnected'
+                    ? `Proxy offline (${st?.lastError || 'HTTP 403'})`
+                    : (st?.vpnStatus === 'ok' ? `Proxy connected (${via})` : `Proxy (${via})`);
+            }
             proxyBtn.setAttribute('title', stateLabel);
             for (const node of proxyBtn.childNodes || []) {
                 if (node && node.nodeType === 3) {
-                    node.textContent = (!hasProxy && st?.tun?.active) ? 'Proxy (TUN)' : 'Proxy';
+                    const hasProxy = st?.activeProxy && st.activeProxy !== 'direct';
+                    node.textContent = entScope === 'lan' ? 'Proxy (LAN)' : ((!hasProxy && st?.tun?.active) ? 'Proxy (TUN)' : 'Proxy');
                     break;
                 }
             }
         }
     }
 
+    function stopBannerDrag(el) {
+        if (!el || typeof el.addEventListener !== 'function') return;
+        for (const evt of ['pointerdown', 'mousedown', 'click']) {
+            el.addEventListener(evt, (ev) => {
+                if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+            });
+        }
+    }
+
     function renderBanner(st) {
         if (!document.body) return;
         updateProxyPillIndicator(st);
+        const entScope = st?.enterpriseScope || '';
+        if (entScope === 'lan') {
+            dismissedAtDisconnect = false;
+            lastBannerSig = '';
+            removeBanner();
+            return;
+        }
         const isDisconnected = Boolean(st && st.vpnStatus === 'vpn_disconnected');
         if (!isDisconnected) {
             dismissedAtDisconnect = false;
@@ -189,7 +218,8 @@
             removeBanner();
             return;
         }
-        const sig = `${st.vpnStatus || ''}|${st.activeProxy || ''}|${st.viaTun ? 1 : 0}|${st.tun?.active ? 1 : 0}|${st.tun?.primaryInterface || ''}|${st.lastStatusCode || ''}|${st.lastError || ''}|${st.scanning ? 1 : 0}|${scanningNow ? 1 : 0}|${dismissedAtDisconnect ? 1 : 0}`;
+        const isEntDomain = entScope === 'domain';
+        const sig = `${st.vpnStatus || ''}|${entScope}|${st.targetHost || ''}|${st.activeProxy || ''}|${st.viaTun ? 1 : 0}|${st.tun?.active ? 1 : 0}|${st.tun?.primaryInterface || ''}|${st.lastStatusCode || ''}|${st.lastError || ''}|${st.scanning ? 1 : 0}|${scanningNow ? 1 : 0}|${dismissedAtDisconnect ? 1 : 0}`;
         const existingBar = document.getElementById('agy-vpn-banner');
         if (existingBar && sig === lastBannerSig) {
             applyProxyThemeClass(existingBar);
@@ -200,26 +230,39 @@
         let bar = document.getElementById('agy-vpn-banner');
         if (!bar) {
             bar = domEl('div', { id: 'agy-vpn-banner', className: 'agy-vpn-banner', attrs: { dir: 'ltr', role: 'alert' } });
+            stopBannerDrag(bar);
             document.body.appendChild(bar);
         }
         applyProxyThemeClass(bar);
 
         const { via, reason } = formatProxySummary(st);
+        const titleText = isEntDomain
+            ? `Enterprise Hub unreachable (${reason})`
+            : `Proxy disconnected (${reason})`;
+        const subText = isEntDomain
+            ? `${st.targetHost || via} · Local chats still accessible`
+            : `${via} · Local chats still accessible`;
 
         const scanBtn = domEl('button', {
             type: 'button',
             className: 'agy-vpn-btn primary',
-            text: (scanningNow || st.scanning) ? 'Scanning...' : 'Scan & Fix',
+            text: (scanningNow || st.scanning) ? (isEntDomain ? 'Checking...' : 'Scanning...') : (isEntDomain ? 'Retry' : 'Scan & Fix'),
         });
         scanBtn.disabled = Boolean(scanningNow || st.scanning);
-        scanBtn.addEventListener('click', () => { void triggerProxyScan(); });
+        scanBtn.addEventListener('click', (ev) => {
+            if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+            void triggerProxyScan();
+        });
 
         const cfgBtn = domEl('button', {
             type: 'button',
             className: 'agy-vpn-btn',
             text: 'Proxy Settings',
         });
-        cfgBtn.addEventListener('click', () => { openProxySettingsModal(); });
+        cfgBtn.addEventListener('click', (ev) => {
+            if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+            openProxySettingsModal();
+        });
 
         const closeBtn = domEl('button', {
             type: 'button',
@@ -227,20 +270,22 @@
             text: '×',
             attrs: { title: 'Dismiss until connection changes', 'aria-label': 'Dismiss proxy alert' },
         });
-        closeBtn.addEventListener('click', () => {
+        closeBtn.addEventListener('click', (ev) => {
+            if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
             dismissedAtDisconnect = true;
             removeBanner();
         });
 
+        const actionNodes = isEntDomain ? [scanBtn, closeBtn] : [scanBtn, cfgBtn, closeBtn];
         bar.replaceChildren(
             domEl('div', { className: 'agy-vpn-msg-col' }, [
                 domEl('div', { className: 'agy-vpn-title' }, [
                     domEl('span', { className: 'agy-vpn-dot' }),
-                    domEl('span', { text: `Proxy disconnected (${reason})` }),
+                    domEl('span', { text: titleText }),
                 ]),
-                domEl('div', { className: 'agy-vpn-sub', text: `${via} · Local chats still accessible` }),
+                domEl('div', { className: 'agy-vpn-sub', text: subText }),
             ]),
-            domEl('div', { className: 'agy-vpn-actions' }, [scanBtn, cfgBtn, closeBtn])
+            domEl('div', { className: 'agy-vpn-actions' }, actionNodes)
         );
     }
 
@@ -563,6 +608,11 @@
         void pollOnce();
     }, 10000);
     if (pollTimer && typeof pollTimer.unref === 'function') pollTimer.unref();
+    const onAccountsUpdated = () => {
+        dismissedAtDisconnect = false;
+        lastBannerSig = '';
+        if (!modalOpen) void pollOnce();
+    };
     if (vpnScope) {
         vpnScope.add(() => clearTimeout(bootTid));
         vpnScope.add(() => { if (scanRetryTid) { clearTimeout(scanRetryTid); scanRetryTid = null; } });
@@ -575,7 +625,10 @@
         if (typeof window.addEventListener === 'function') {
             vpnScope.on(window, 'online', () => { if (!modalOpen) void pollOnce(); });
             vpnScope.on(window, 'focus', () => { if (!modalOpen) void pollOnce(); });
+            vpnScope.on(window, 'antigravity:accounts-updated', onAccountsUpdated);
             window.addEventListener('pagehide', () => vpnScope.dispose(), { once: true });
         }
+    } else if (typeof window.addEventListener === 'function') {
+        window.addEventListener('antigravity:accounts-updated', onAccountsUpdated);
     }
 })();

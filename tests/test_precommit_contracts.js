@@ -262,6 +262,90 @@ describe('Pre-Commit Contracts & Behavioral Checks', () => {
         assert.match(resultsBox.textContent, /http:\/\/127\.0\.0\.1:2070 \(saved\) -> HTTP 200 \(25ms\)/);
     });
 
+    test('vpn_banner.js + styles.css enforce no-drag clickability and enterprise LAN/domain UX', async () => {
+        const cssCode = fs.readFileSync(path.join(ROOT, 'bin', 'lib', 'patch', 'ui', 'styles.css'), 'utf8');
+        const bannerRule = cssCode.match(/\.agy-vpn-banner\s*\{[^}]*\}/);
+        assert.ok(bannerRule, '.agy-vpn-banner CSS rule must exist');
+        assert.match(bannerRule[0], /app-region:\s*no-drag/);
+        assert.match(bannerRule[0], /-webkit-app-region:\s*no-drag/);
+        assert.match(bannerRule[0], /pointer-events:\s*auto/);
+        const btnRule = cssCode.match(/\.agy-vpn-btn\s*\{[^}]*\}/);
+        assert.ok(btnRule && /app-region:\s*no-drag/.test(btnRule[0]) && /-webkit-app-region:\s*no-drag/.test(btnRule[0]));
+        const closeRule = cssCode.match(/\.agy-vpn-close\s*\{[^}]*\}/);
+        assert.ok(closeRule && /app-region:\s*no-drag/.test(closeRule[0]) && /-webkit-app-region:\s*no-drag/.test(closeRule[0]));
+
+        const vpnCode = fs.readFileSync(path.join(ROOT, 'bin', 'lib', 'patch', 'ui', 'vpn_banner.js'), 'utf8');
+        const body = makeVpnDomNode('body');
+        const pillDot = makeVpnDomNode('span', { id: 'agy-proxy-pill-dot' });
+        const pillBtn = makeVpnDomNode('button', { id: 'agy-acc-proxy' });
+        pillBtn.appendChild(pillDot);
+        pillBtn.appendChild({ nodeType: 3, textContent: 'Proxy', parentElement: pillBtn });
+        body.appendChild(pillBtn);
+        const doc = {
+            body,
+            hidden: false,
+            documentElement: makeVpnDomNode('html'),
+            createElement: (tag) => makeVpnDomNode(tag),
+            createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+            getElementById: (id) => walkDom(body, (n) => n.id === id)[0] || null,
+            querySelector: () => null,
+            addEventListener: () => {},
+            removeEventListener: () => {},
+        };
+        const listeners = {};
+        let pollPayload = {
+            vpnStatus: 'vpn_disconnected',
+            enterpriseScope: 'lan',
+            targetHost: '192.168.10.122:42000',
+            lastStatusCode: 403,
+            lastError: 'HTTP 403',
+            activeProxy: 'direct',
+            config: { mode: 'auto' },
+        };
+        const win = {
+            __AGY_ROUTER_HOST__: 'http://127.0.0.1:41999',
+            __AGY_SESSION_TOKEN__: 'tok-test',
+            matchMedia: () => ({ matches: true }),
+            addEventListener: (ev, fn) => { listeners[ev] = fn; },
+            dispatchEvent: () => {},
+        };
+        vm.runInNewContext(vpnCode, {
+            window: win,
+            document: doc,
+            localStorage: { getItem: () => '', setItem: () => {} },
+            CustomEvent: class CustomEvent { constructor(t, d) { this.type = t; this.detail = d?.detail; } },
+            fetch: async () => ({ ok: true, json: async () => pollPayload }),
+            setTimeout,
+            clearTimeout,
+            setInterval: () => ({ unref: () => {} }),
+            clearInterval: () => {},
+            Object, Array, String, Number, Boolean, JSON,
+        });
+
+        await win.__antigravityPollProxyStatus();
+        assert.equal(doc.getElementById('agy-vpn-banner'), null, 'Enterprise LAN must never display proxy banner');
+        assert.match(pillBtn.getAttribute('title'), /Enterprise LAN/);
+
+        pollPayload = {
+            vpnStatus: 'vpn_disconnected',
+            enterpriseScope: 'domain',
+            targetHost: 'hub.example.org',
+            lastStatusCode: 502,
+            lastError: 'HTTP 502',
+            activeProxy: 'hub.example.org',
+            config: { mode: 'auto' },
+        };
+        assert.equal(typeof listeners['antigravity:accounts-updated'], 'function', 'must listen to antigravity:accounts-updated');
+        listeners['antigravity:accounts-updated']();
+        await new Promise((r) => setTimeout(r, 20));
+        const banner = doc.getElementById('agy-vpn-banner');
+        assert.ok(banner, 'Enterprise domain unreachable must show banner');
+        assert.match(banner.textContent, /Enterprise Hub unreachable \(HTTP 502\)/);
+        assert.match(banner.textContent, /hub\.example\.org/);
+        assert.match(banner.textContent, /Retry/);
+        assert.doesNotMatch(banner.textContent, /Proxy Settings/);
+    });
+
     test('auto_updater_parts actions and payload shapes match Go internal/gateway handlers', () => {
         const partsDir = path.join(ROOT, 'bin', 'lib', 'patch', 'ui', 'auto_updater_parts');
         const partFiles = fs.readdirSync(partsDir).filter((f) => f.endsWith('.js')).sort();

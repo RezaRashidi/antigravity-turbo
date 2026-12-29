@@ -67,6 +67,30 @@ func (d *DaemonServer) handleProxyScan(w http.ResponseWriter, r *http.Request) {
 	allowDirect, _ := boolField(bodyMap, "allowDirect")
 	d.resetAllProxyState()
 	rep := netprobe.Discover()
+	if tgt := d.activeEnterpriseProxyTarget(); tgt.Scope == "enterprise_lan" || tgt.Scope == "enterprise_domain" {
+		var results []proxyCheckResult
+		okScan := true
+		if tgt.Scope == "enterprise_lan" {
+			results = []proxyCheckResult{{URL: "direct", RedactedProxy: "direct", Source: "enterprise_lan", Label: "Enterprise LAN", OK: true, StatusCode: http.StatusOK}}
+		} else {
+			res := d.probeEnterpriseHealth(r.Context(), tgt)
+			okScan = res.OK
+			results = []proxyCheckResult{res}
+			if res.OK {
+				d.recordEnterpriseHealthSuccess(tgt, res.StatusCode)
+			} else {
+				d.recordEnterpriseHealthFailure(tgt, res.StatusCode, res.Error)
+			}
+		}
+		writeJSONDaemon(w, http.StatusOK, map[string]any{
+			"ok":      okScan,
+			"viaTun":  false,
+			"results": results,
+			"report":  rep,
+			"status":  d.buildProxyStatusPayload(rep),
+		})
+		return
+	}
 
 	dryTest := os.Getenv("ANTIGRAVITY_TEST") == "1" && d.upstreamOrigin == "" && d.upstreamClient == nil
 	results, winning := d.scanProxyCandidates(r.Context(), rep, allowDirect, dryTest)
@@ -163,6 +187,18 @@ func (d *DaemonServer) handleProxyTest(w http.ResponseWriter, r *http.Request) {
 		} else {
 			redacted = "auto"
 		}
+	}
+	if tgt := d.activeEnterpriseProxyTarget(); tgt.Scope == "enterprise_lan" {
+		writeJSONDaemon(w, http.StatusOK, map[string]any{
+			"ok": true, "statusCode": http.StatusOK, "blocked403": false, "redactedProxy": "direct", "proxyUrl": "direct", "latencyMs": int64(0), "ms": int64(0), "error": "",
+		})
+		return
+	} else if tgt.Scope == "enterprise_domain" && rawURL == "" {
+		res := d.probeEnterpriseHealth(r.Context(), tgt)
+		writeJSONDaemon(w, http.StatusOK, map[string]any{
+			"ok": res.OK, "statusCode": res.StatusCode, "blocked403": res.Blocked403, "redactedProxy": res.RedactedProxy, "proxyUrl": res.RedactedProxy, "latencyMs": res.LatencyMs, "ms": res.LatencyMs, "error": res.Error,
+		})
+		return
 	}
 	t0 := time.Now()
 	var client HTTPDoer

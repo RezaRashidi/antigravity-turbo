@@ -133,6 +133,9 @@ func (d *DaemonServer) recordProxyRuntimeSuccess(statusCode int) {
 }
 
 func (d *DaemonServer) discoverForStatusPoll() netprobe.Report {
+	if tgt := d.activeEnterpriseProxyTarget(); tgt.Scope == "enterprise_lan" {
+		return netprobe.Discover()
+	}
 	d.proxyMu.Lock()
 	shouldFresh := (d.lastProxyState != nil && d.lastProxyState.VPNStatus == "vpn_disconnected") ||
 		(!d.lastNetWall.IsZero() && time.Since(d.lastNetWall) > 20*time.Second)
@@ -346,6 +349,9 @@ func (d *DaemonServer) scanProxyCandidates(ctx context.Context, rep netprobe.Rep
 }
 
 func (d *DaemonServer) buildProxyStatusPayload(rep netprobe.Report) map[string]any {
+	if tgt := d.activeEnterpriseProxyTarget(); tgt.Scope == "enterprise_lan" || tgt.Scope == "enterprise_domain" {
+		return d.buildEnterpriseProxyStatusPayload(tgt, rep)
+	}
 	for i := range rep.Candidates {
 		rep.Candidates[i].URL = redact.ProxyURL(rep.Candidates[i].URL)
 	}
@@ -403,6 +409,8 @@ func (d *DaemonServer) buildProxyStatusPayload(rep netprobe.Report) map[string]a
 	return map[string]any{
 		"ok":                true,
 		"vpnStatus":         vpnStatus,
+		"enterpriseScope":   "google",
+		"proxyRequired":     true,
 		"activeProxy":       activeProxy,
 		"viaTun":            viaTun,
 		"tun":               map[string]any{"active": rep.TunActive, "primaryInterface": primaryIface, "interfaces": rep.TunNames, "defaultRoute": rep.TunActive},

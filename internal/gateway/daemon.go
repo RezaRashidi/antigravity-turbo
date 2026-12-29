@@ -70,28 +70,29 @@ type UIEvent struct {
 
 // DaemonServer hosts the unified router, provider proxy, and share gateway on loopback.
 type DaemonServer struct {
-	token           string
-	internalGWToken string
-	port            int
-	pool            *RouterPool
-	shareHandler    http.Handler
-	shareSrv        *sharegw.Server
-	usageStore      *usage.Store
-	devUI           *DevUIService
-	upstreamOrigin  string
-	upstreamClient  HTTPDoer
-	httpMu          sync.Mutex
-	cachedClients   map[string]HTTPDoer
-	proxyMu         sync.Mutex
-	lastProxyState  *proxyProbeSnapshot
-	lastTunSig      string
-	lastNetWall     time.Time
-	lastStatusReset time.Time
-	probeInFlight   bool
-	ginHandler      http.Handler
-	ginOnce         sync.Once
-	server          *http.Server
-	accountsLoad    func() accounts.Snapshot
+	token              string
+	internalGWToken    string
+	port               int
+	pool               *RouterPool
+	shareHandler       http.Handler
+	shareSrv           *sharegw.Server
+	usageStore         *usage.Store
+	devUI              *DevUIService
+	upstreamOrigin     string
+	upstreamClient     HTTPDoer
+	httpMu             sync.Mutex
+	cachedClients      map[string]HTTPDoer
+	proxyMu            sync.Mutex
+	lastProxyState     *proxyProbeSnapshot
+	lastEntHealthState *proxyProbeSnapshot
+	lastTunSig         string
+	lastNetWall        time.Time
+	lastStatusReset    time.Time
+	probeInFlight      bool
+	ginHandler         http.Handler
+	ginOnce            sync.Once
+	server             *http.Server
+	accountsLoad       func() accounts.Snapshot
 
 	streamMu       sync.Mutex
 	streamSeq      atomic.Uint64

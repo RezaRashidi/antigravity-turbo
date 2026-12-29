@@ -297,7 +297,9 @@ func (d *DaemonServer) handleEnterpriseHubClientProxy(
 	resp, err := client.Do(upReq)
 	if err != nil {
 		abortReason = err.Error()
-		if isClientCanceled(r.Context(), err, wd) {
+		if !isClientCanceled(r.Context(), err, wd) {
+			d.noteEnterpriseUpstreamResult(rec, 0, err)
+		} else {
 			sharegw.MarkCascadeUserCanceled(cid)
 		}
 		finishStream(abortReason)
@@ -305,6 +307,7 @@ func (d *DaemonServer) handleEnterpriseHubClientProxy(
 		return
 	}
 	defer resp.Body.Close()
+	d.noteEnterpriseUpstreamResult(rec, resp.StatusCode, nil)
 
 	if ra := resp.Header.Get("Retry-After"); ra != "" {
 		w.Header().Set("Retry-After", ra)
