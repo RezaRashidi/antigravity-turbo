@@ -54,19 +54,30 @@ type SSEMeterResult struct {
 	UpstreamErr         bool
 }
 
+// StreamProgressFn receives throttled live stream progress (zero allocation/blocking on hot path).
+type StreamProgressFn func(bytesStreamed, estTokens int64, exactTokens, hasContent bool)
+
 // CopySSEAndMeter forwards an upstream SSE stream to w with zero response buffering,
 // handling >32 KiB SSE lines cleanly so usageMetadata (including cachedContentTokenCount) is never dropped.
 func CopySSEAndMeter(ctx context.Context, w http.ResponseWriter, body io.Reader) SSEMeterResult {
-	return CopySSEAndMeterFrom(ctx, w, body, time.Now())
+	return CopySSEAndMeterFromWithProgress(ctx, w, body, time.Now(), nil)
 }
 
 // CopySSEAndMeterFrom forwards an upstream SSE stream and computes TTFTMs/DurationMs relative to reqStart.
-func CopySSEAndMeterFrom(ctx context.Context, w http.ResponseWriter, body io.Reader, reqStart time.Time) (res SSEMeterResult) {
+func CopySSEAndMeterFrom(ctx context.Context, w http.ResponseWriter, body io.Reader, reqStart time.Time) SSEMeterResult {
+	return CopySSEAndMeterFromWithProgress(ctx, w, body, reqStart, nil)
+}
+
+// CopySSEAndMeterFromWithProgress forwards an upstream SSE stream while tracking true first-content TTFT
+// and emitting throttled live token/speed progress callbacks.
+func CopySSEAndMeterFromWithProgress(ctx context.Context, w http.ResponseWriter, body io.Reader, reqStart time.Time, onProgress StreamProgressFn) (res SSEMeterResult) {
 	start := reqStart
 	if start.IsZero() {
 		start = time.Now()
 	}
 	var firstByteAt time.Time
+	var lastEmit time.Time
+	var estContentChars int64
 	rc := http.NewResponseController(w)
 	flusher, hasFlusher := w.(http.Flusher)
 
@@ -81,6 +92,24 @@ func CopySSEAndMeterFrom(ctx context.Context, w http.ResponseWriter, body io.Rea
 		}
 	}()
 
+	emitProgress := func(hasContent, force bool) {
+		if onProgress == nil {
+			return
+		}
+		now := time.Now()
+		if !force && !lastEmit.IsZero() && now.Sub(lastEmit) < 250*time.Millisecond {
+			return
+		}
+		lastEmit = now
+		estTok := estContentChars / 4
+		exact := false
+		if exactOut := res.OutputTokens + res.ThoughtsTokens; exactOut > 0 {
+			estTok = exactOut
+			exact = true
+		}
+		onProgress(res.BytesStreamed, estTok, exact, hasContent)
+	}
+
 	var longLine []byte
 	var tail []byte
 	assembling := false
@@ -92,9 +121,6 @@ func CopySSEAndMeterFrom(ctx context.Context, w http.ResponseWriter, body io.Rea
 		}
 		line, err := br.ReadSlice('\n')
 		if len(line) > 0 {
-			if firstByteAt.IsZero() {
-				firstByteAt = time.Now()
-			}
 			if _, wErr := w.Write(line); wErr != nil {
 				res.ClientAborted = true
 				return res
@@ -117,9 +143,11 @@ func CopySSEAndMeterFrom(ctx context.Context, w http.ResponseWriter, body io.Rea
 				continue
 			}
 
+			completed := line
 			if assembling {
 				if len(longLine)+len(line) <= maxSSELineCap {
 					longLine = append(longLine, line...)
+					completed = longLine
 					if hasUsageMarker(longLine) {
 						extractUsageMetadata(longLine, &res)
 					}
@@ -132,6 +160,23 @@ func CopySSEAndMeterFrom(ctx context.Context, w http.ResponseWriter, body io.Rea
 				extractUsageMetadata(line, &res)
 			} else if hasUsageMarker(tail) {
 				extractUsageMetadataFromTail(tail, &res)
+			}
+
+			chars := countSSEContentChars(completed)
+			hasContent := chars > 0
+			if hasContent {
+				estContentChars += chars
+				if firstByteAt.IsZero() {
+					firstByteAt = time.Now()
+					emitProgress(true, true)
+				} else {
+					emitProgress(true, false)
+				}
+			} else if firstByteAt.IsZero() && (res.HasUsageMeta || (res.OutputTokens+res.ThoughtsTokens) > 0) {
+				firstByteAt = time.Now()
+				emitProgress(true, true)
+			} else {
+				emitProgress(!firstByteAt.IsZero(), false)
 			}
 
 			if rc.Flush() != nil && hasFlusher {
@@ -156,6 +201,42 @@ func CopySSEAndMeterFrom(ctx context.Context, w http.ResponseWriter, body io.Rea
 			return res
 		}
 	}
+}
+
+func countSSEContentChars(line []byte) int64 {
+	trimmed := bytes.TrimSpace(line)
+	if len(trimmed) == 0 || trimmed[0] == ':' {
+		return 0
+	}
+	if bytes.HasPrefix(trimmed, []byte("data:")) {
+		trimmed = bytes.TrimSpace(trimmed[5:])
+	}
+	if len(trimmed) < 2 || trimmed[0] != '{' || bytes.Equal(trimmed, []byte("[DONE]")) {
+		return 0
+	}
+	root := gjson.ParseBytes(trimmed)
+	var chars int64
+	parts := root.Get("response.candidates.0.content.parts")
+	if !parts.Exists() {
+		parts = root.Get("candidates.0.content.parts")
+	}
+	if parts.IsArray() {
+		parts.ForEach(func(_, p gjson.Result) bool {
+			if t := p.Get("text").String(); t != "" {
+				chars += int64(len(t))
+			}
+			if fc := p.Get("functionCall"); fc.Exists() {
+				chars += int64(len(fc.Raw))
+			}
+			return true
+		})
+	}
+	if d := root.Get("delta"); d.Exists() {
+		chars += int64(len(d.Get("text").String()))
+		chars += int64(len(d.Get("thinking").String()))
+		chars += int64(len(d.Get("partial_json").String()))
+	}
+	return chars
 }
 
 func appendTail(tail, chunk []byte, maxLen int) []byte {

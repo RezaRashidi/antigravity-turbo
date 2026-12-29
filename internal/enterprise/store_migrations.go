@@ -233,10 +233,13 @@ func runMigrations(ctx context.Context, db *sql.DB) error {
 		`ALTER TABLE enterprise_usage_ledger ADD COLUMN upstream_account_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE enterprise_usage_ledger ADD COLUMN upstream_5h_rem_pct REAL NOT NULL DEFAULT -1`,
 		`ALTER TABLE enterprise_usage_ledger ADD COLUMN upstream_week_rem_pct REAL NOT NULL DEFAULT -1`,
+		`ALTER TABLE enterprise_usage_ledger ADD COLUMN decode_tok_per_sec REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE enterprise_usage_ledger ADD COLUMN concurrent_at_start INTEGER NOT NULL DEFAULT 0`,
 	}
 	for _, q := range addCols {
 		_, _ = db.ExecContext(ctx, q)
 	}
+	migrateUsageSpeedTelemetry(ctx, db)
 	return nil
 }
 

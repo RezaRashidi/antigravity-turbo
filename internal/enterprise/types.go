@@ -338,6 +338,8 @@ type LedgerEntry struct {
 	TTFTMs              int64     `json:"ttft_ms"`
 	DurationMs          int64     `json:"duration_ms"`
 	TokPerSec           float64   `json:"tok_per_sec"`
+	DecodeTokPerSec     float64   `json:"decode_tok_per_sec,omitempty"`
+	ConcurrentAtStart   int       `json:"concurrent_at_start,omitempty"`
 	CascadeHash         string    `json:"cascade_hash,omitempty"`
 	Aborted             bool      `json:"aborted"`
 	ClientIP            string    `json:"client_ip,omitempty"`

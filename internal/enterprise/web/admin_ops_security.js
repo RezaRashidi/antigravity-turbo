@@ -203,6 +203,18 @@
       return o;
     }));
 
+    const utilSel = el('select', {
+      className: 'ent-select',
+      onChange: (e) => { f.include_utility = e.target.value === '1'; },
+    }, [
+      ['0', 'Exclude Tab'],
+      ['1', 'Include Tab'],
+    ].map(([v, t]) => {
+      const o = el('option', { value: v, text: t });
+      if ((f.include_utility ? '1' : '0') === v) o.selected = true;
+      return o;
+    }));
+
     const fromIn = el('input', {
       className: 'ent-input', type: 'date', value: f.from,
       onInput: (e) => { f.from = e.target.value; },
@@ -226,6 +238,7 @@
       el('div', { className: 'ent-filter-item' }, [el('span', { className: 'ent-label', text: 'Upstream' }), upSel]),
       el('div', { className: 'ent-filter-item' }, [el('span', { className: 'ent-label', text: 'Cache' }), cacheSel]),
       el('div', { className: 'ent-filter-item' }, [el('span', { className: 'ent-label', text: 'Status' }), statusSel]),
+      el('div', { className: 'ent-filter-item' }, [el('span', { className: 'ent-label', text: 'Tab Models' }), utilSel]),
       el('div', { className: 'ent-filter-actions' }, [
         el('button', {
           className: 'ent-btn sm', text: 'Apply',
@@ -248,8 +261,18 @@
     const effTok = Number(t.effective_tokens || 0);
     const savingsUSD = Number(t.cache_savings_usd || 0);
     const avgTTFT = Number(t.avg_ttft_ms || 0);
-    const avgTPS = Number(t.avg_tok_per_sec || 0);
+    const p50TTFT = Number(t.p50_ttft_ms || 0);
+    const e2eTPS = Number(t.e2e_tok_per_sec ?? t.avg_tok_per_sec ?? 0);
+    const decTPS = Number(t.decode_tok_per_sec || 0);
+    const peakConc = Number(t.peak_concurrent || 0);
     const reqs = Number(t.requests || 0);
+    const exclUtil = t.exclude_utility !== false;
+
+    const speedSub = [
+      p50TTFT > 0 ? `TTFT p50 ${Math.round(p50TTFT)}ms (avg ${Math.round(avgTTFT)}ms)` : `TTFT ${Math.round(avgTTFT)}ms`,
+      decTPS > 0 ? `dec ${decTPS.toFixed(0)}` : '',
+      peakConc > 0 ? `peak ${peakConc} conc` : '',
+    ].filter(Boolean).join(' · ');
 
     const kpis = el('div', { className: 'ent-grid' }, [
       statCard('Total Input', fmtTok(inTok), `${reqs} requests`),
@@ -257,7 +280,7 @@
       statCard('Output + Thoughts', fmtTok(outTok + thTok), `Out ${fmtTok(outTok)} · Th ${fmtTok(thTok)}`),
       statCard('Effective Tokens', fmtM(effTok), 'cache90 weighted'),
       statCard('Cache Savings', '$' + savingsUSD.toFixed(2), `Display $${Number(t.cost_usd_display || 0).toFixed(2)}`),
-      statCard('Avg TTFT & Speed', `${Math.round(avgTTFT)} ms`, `${avgTPS.toFixed(1)} tok/s`),
+      statCard(exclUtil ? 'Speed (e2e, excl. tab)' : 'Speed (e2e, all)', `${e2eTPS.toFixed(1)} tok/s`, speedSub),
     ]);
 
     const ultraRows = (s.ultra_burn || []).map((u) => el('tr', {}, [
@@ -285,6 +308,8 @@
       el('td', { text: String(r.requests || 0) }),
       el('td', { text: fmtTok(r.input_tokens || 0) }),
       el('td', { text: Number(r.cache_hit_pct || 0).toFixed(1) + '%' }),
+      el('td', { className: 'ent-muted', text: r.p50_ttft_ms ? `${Math.round(Number(r.p50_ttft_ms))}ms` : '-' }),
+      el('td', { className: 'ent-muted', text: r.e2e_tok_per_sec ? `${Number(r.e2e_tok_per_sec).toFixed(1)}t/s` : '-' }),
       el('td', { text: fmtM(r.effective_tokens || 0) }),
       el('td', { text: '$' + Number(r.cache_savings_usd || 0).toFixed(2) }),
     ]));
@@ -294,6 +319,8 @@
       el('td', { text: String(r.requests || 0) }),
       el('td', { text: fmtTok(r.input_tokens || 0) }),
       el('td', { text: Number(r.cache_hit_pct || 0).toFixed(1) + '%' }),
+      el('td', { className: 'ent-muted', text: r.p50_ttft_ms ? `${Math.round(Number(r.p50_ttft_ms))}ms` : '-' }),
+      el('td', { className: 'ent-muted', text: r.e2e_tok_per_sec ? `${Number(r.e2e_tok_per_sec).toFixed(1)}t/s` : '-' }),
       el('td', { text: fmtM(r.effective_tokens || 0) }),
       el('td', { text: '$' + Number(r.cache_savings_usd || 0).toFixed(2) }),
     ]));
@@ -341,9 +368,10 @@
               el('thead', {}, [el('tr', {}, [
                 el('th', { text: 'Model' }), el('th', { text: 'Reqs' }),
                 el('th', { text: 'Input' }), el('th', { text: 'Cache %' }),
+                el('th', { text: 'TTFT p50' }), el('th', { text: 'Speed e2e' }),
                 el('th', { text: 'Effective' }), el('th', { text: 'Cache Savings' }),
               ])]),
-              el('tbody', {}, byModelRows.length ? byModelRows : [el('tr', {}, [el('td', { colspan: 6, className: 'ent-muted', text: 'No model usage in this period.' })])]),
+              el('tbody', {}, byModelRows.length ? byModelRows : [el('tr', {}, [el('td', { colspan: 8, className: 'ent-muted', text: 'No model usage in this period.' })])]),
             ]),
           ]),
         ]),
@@ -353,9 +381,10 @@
             el('table', { className: 'ent-table' }, [
               el('thead', {}, [el('tr', {}, [
                 el('th', { text: 'Account' }), el('th', { text: 'Reqs' }), el('th', { text: 'Input' }),
-                el('th', { text: 'Cache %' }), el('th', { text: 'Effective' }), el('th', { text: 'Cache Savings' }),
+                el('th', { text: 'Cache %' }), el('th', { text: 'TTFT p50' }), el('th', { text: 'Speed e2e' }),
+                el('th', { text: 'Effective' }), el('th', { text: 'Cache Savings' }),
               ])]),
-              el('tbody', {}, byUpRows.length ? byUpRows : [el('tr', {}, [el('td', { colspan: 6, className: 'ent-muted', text: 'No upstream usage in this period.' })])]),
+              el('tbody', {}, byUpRows.length ? byUpRows : [el('tr', {}, [el('td', { colspan: 8, className: 'ent-muted', text: 'No upstream usage in this period.' })])]),
             ]),
           ]),
         ]),
@@ -388,7 +417,7 @@
           ]),
         ]),
         el('td', { text: fmtTok(r.effective_tokens) }),
-        el('td', { className: 'ent-muted', text: `${Math.round(Number(r.ttft_ms || 0))}ms · ${Number(r.tok_per_sec || 0).toFixed(1)}t/s` }),
+        el('td', { className: 'ent-muted', text: (r.aborted || stCode >= 400 || !Number(r.tok_per_sec || 0)) ? `${Math.round(Number(r.ttft_ms || 0))}ms · -` : `${Math.round(Number(r.ttft_ms || 0))}ms · ${Number(r.tok_per_sec).toFixed(1)}t/s e2e` }),
         el('td', { className: 'ent-muted', text: `${r.upstream_account || '-'} (${rem5})` }),
         el('td', {}, [el('span', { className: 'ent-badge ' + stBadge, text: r.aborted ? 'ABORTED' : String(stCode || '-') })]),
       ]);

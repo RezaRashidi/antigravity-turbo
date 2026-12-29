@@ -55,6 +55,7 @@
       upstream_account: '',
       cache_status: 'all',
       status: 'all',
+      include_utility: false,
       page: 1,
       limit: 50,
     },
@@ -455,6 +456,7 @@
     if (f.upstream_account) qs.set('upstream_account', f.upstream_account);
     if (f.cache_status && f.cache_status !== 'all') qs.set('cache_status', f.cache_status);
     if (f.status && f.status !== 'all') qs.set('status_class', f.status);
+    qs.set('exclude_utility', f.include_utility ? '0' : '1');
     if (includePaging) {
       qs.set('page', String(f.page || 1));
       qs.set('limit', String(f.limit || 50));

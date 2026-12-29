@@ -255,10 +255,16 @@ func (h *Hub) serveGenerateProxy(w http.ResponseWriter, r *http.Request, cfg Con
 	streamCtx, cancel := context.WithTimeout(r.Context(), maxDur)
 	defer cancel()
 	h.quota.RegisterLiveStream(res, user.Username, cancel)
+	concAtStart, _ := h.quota.ActiveStreamCounts()
+	if concAtStart < 1 {
+		concAtStart = 1
+	}
 
 	startTime := time.Now()
 	outcome := CommitOutcome{
 		StatusCode:         http.StatusBadGateway,
+		IsStream:           isStream,
+		ConcurrentAtStart:  concAtStart,
 		CascadeHash:        shortCascadeHash(user.ID, convID),
 		ClientIP:           clientIP,
 		Upstream5hRemPct:   -1,
@@ -347,7 +353,13 @@ func (h *Hub) serveGenerateProxy(w http.ResponseWriter, r *http.Request, cfg Con
 				fl.Flush()
 			}
 		}
-		meter := CopySSEAndMeterFrom(streamCtx, w, upResp.Body, startTime)
+		meterStart := startTime
+		if !upResp.AttemptStart.IsZero() {
+			meterStart = upResp.AttemptStart
+		}
+		meter := CopySSEAndMeterFromWithProgress(streamCtx, w, upResp.Body, meterStart, func(bytesStreamed, estTokens int64, exactTokens, hasContent bool) {
+			h.quota.UpdateStreamProgress(res, bytesStreamed, estTokens, exactTokens, hasContent)
+		})
 		outcome.InputTokens = meter.InputTokens
 		outcome.CacheReadTokens = meter.CacheReadTokens
 		outcome.CacheCreationTokens = meter.CacheCreationTokens

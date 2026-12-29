@@ -183,10 +183,10 @@ func (lb *LedgerBatcher) flushBatch(entries []LedgerEntry, touches map[string]to
 				user_id, token_id, model_id, family, input_tokens, uncached_input_tokens,
 				cache_read_tokens, cache_creation_tokens, output_tokens, thoughts_tokens,
 				effective_tokens, cache_hit_pct, cache_status, cache_savings_usd,
-				cost_usd_display, ttft_ms, duration_ms, tok_per_sec, cascade_hash,
-				aborted, client_ip, upstream_account_id, upstream_account,
-				upstream_5h_rem_pct, upstream_week_rem_pct, status_code, created_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				cost_usd_display, ttft_ms, duration_ms, tok_per_sec, decode_tok_per_sec,
+				concurrent_at_start, cascade_hash, aborted, client_ip, upstream_account_id,
+				upstream_account, upstream_5h_rem_pct, upstream_week_rem_pct, status_code, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`)
 		if err == nil {
 			for _, e := range entries {
@@ -194,9 +194,10 @@ func (lb *LedgerBatcher) flushBatch(entries []LedgerEntry, touches map[string]to
 					e.UserID, e.TokenID, e.ModelID, e.Family, e.InputTokens, e.UncachedInputTokens,
 					e.CacheReadTokens, e.CacheCreationTokens, e.OutputTokens, e.ThoughtsTokens,
 					e.EffectiveTokens, e.CacheHitPct, e.CacheStatus, e.CacheSavingsUSD,
-					e.CostUSDDisplay, e.TTFTMs, e.DurationMs, e.TokPerSec, e.CascadeHash,
-					boolToInt(e.Aborted), e.ClientIP, e.UpstreamAccountID, e.UpstreamAccount,
-					e.Upstream5hRemPct, e.UpstreamWeekRemPct, e.StatusCode, e.CreatedAt.UTC().Format(time.RFC3339Nano),
+					e.CostUSDDisplay, e.TTFTMs, e.DurationMs, e.TokPerSec, e.DecodeTokPerSec,
+					e.ConcurrentAtStart, e.CascadeHash, boolToInt(e.Aborted), e.ClientIP,
+					e.UpstreamAccountID, e.UpstreamAccount, e.Upstream5hRemPct, e.UpstreamWeekRemPct,
+					e.StatusCode, e.CreatedAt.UTC().Format(time.RFC3339Nano),
 				)
 			}
 			_ = stmt.Close()

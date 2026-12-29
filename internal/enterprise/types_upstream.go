@@ -128,6 +128,7 @@ type UpstreamForwardResult struct {
 	UpstreamAccount    string
 	Upstream5hRemPct   float64
 	UpstreamWeekRemPct float64
+	AttemptStart       time.Time
 	Body               io.ReadCloser
 }
 

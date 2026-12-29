@@ -131,6 +131,7 @@ func (p *IsolatedUpstreamPool) ForwardCloudCode(ctx context.Context, req Upstrea
 		if req.OnAccountSelected != nil {
 			req.OnAccountSelected(c.Email)
 		}
+		attemptStart := time.Now()
 		resp, dErr := sendOnce(tok, useGzip)
 		if dErr == nil && resp.StatusCode == http.StatusUnauthorized {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -144,6 +145,7 @@ func (p *IsolatedUpstreamPool) ForwardCloudCode(ctx context.Context, req Upstrea
 				continue
 			}
 			tok = fresh
+			attemptStart = time.Now()
 			resp, dErr = sendOnce(tok, useGzip)
 		}
 		if dErr == nil && useGzip && (resp.StatusCode == http.StatusUnsupportedMediaType || resp.StatusCode == http.StatusBadRequest) {
@@ -173,6 +175,7 @@ func (p *IsolatedUpstreamPool) ForwardCloudCode(ctx context.Context, req Upstrea
 			if c.ID == stickyID || len(cands) == 1 || req.UpstreamMode == "pinned" {
 				select {
 				case <-time.After(400 * time.Millisecond):
+					attemptStart = time.Now()
 					resp, dErr = sendOnce(tok, useGzip)
 				case <-ctx.Done():
 					return nil, ctx.Err()
@@ -257,6 +260,7 @@ func (p *IsolatedUpstreamPool) ForwardCloudCode(ctx context.Context, req Upstrea
 			UpstreamAccount:    c.Email,
 			Upstream5hRemPct:   rem5,
 			UpstreamWeekRemPct: remW,
+			AttemptStart:       attemptStart,
 			Body:               bodyRC,
 		}, nil
 	}

@@ -372,6 +372,8 @@ type CommitOutcome struct {
 	StatusCode          int
 	TTFTMs              int64
 	DurationMs          int64
+	IsStream            bool
+	ConcurrentAtStart   int
 	CascadeHash         string
 	ClientIP            string
 	UpstreamAccountID   string
@@ -451,14 +453,7 @@ func (qe *QuotaEngine) Commit(baseline BaselinePolicy, user *User, res *QuotaRes
 	}
 	savingsUSD := math.Max(0, noCacheCost-costUSD)
 	hitPct, cacheStatus := ClassifyCacheStatus(inTok, cacheTok)
-	tokPerSec := 0.0
-	if out.DurationMs > 0 && (outTok+thinkTok) > 0 {
-		genMs := out.DurationMs - out.TTFTMs
-		if genMs <= 0 {
-			genMs = out.DurationMs
-		}
-		tokPerSec = math.Round((float64(outTok+thinkTok)*1000.0/float64(genMs))*10) / 10
-	}
+	tokPerSec, decodeTPS := computeTurnSpeeds(outTok, thinkTok, out.TTFTMs, out.DurationMs, out.IsStream, out.Aborted, out.StatusCode)
 
 	if qe.batcher != nil && (eff > 0 || out.StatusCode >= 200) {
 		qe.batcher.EnqueueLedger(LedgerEntry{
@@ -480,6 +475,8 @@ func (qe *QuotaEngine) Commit(baseline BaselinePolicy, user *User, res *QuotaRes
 			TTFTMs:              out.TTFTMs,
 			DurationMs:          out.DurationMs,
 			TokPerSec:           tokPerSec,
+			DecodeTokPerSec:     decodeTPS,
+			ConcurrentAtStart:   out.ConcurrentAtStart,
 			CascadeHash:         out.CascadeHash,
 			Aborted:             out.Aborted,
 			ClientIP:            out.ClientIP,

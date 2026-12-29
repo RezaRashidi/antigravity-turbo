@@ -187,23 +187,23 @@ func (h *Hub) handleAdminUsageSummary(w http.ResponseWriter, r *http.Request) {
 	where, args := buildUsageWhere(f)
 
 	var reqs, inT, uncachedT, cacheT, cacheCreT, outT, thT, effT, abortCnt, errCnt int64
-	var costUSD, savUSD, avgTTFT, avgTPS float64
+	var costUSD, savUSD float64
 	_ = h.store.readerDB.QueryRowContext(r.Context(), `
 		SELECT COUNT(*), COALESCE(SUM(l.input_tokens),0), COALESCE(SUM(l.uncached_input_tokens),0),
 		       COALESCE(SUM(l.cache_read_tokens),0), COALESCE(SUM(l.cache_creation_tokens),0),
 		       COALESCE(SUM(l.output_tokens),0), COALESCE(SUM(l.thoughts_tokens),0),
 		       COALESCE(SUM(l.effective_tokens),0), COALESCE(SUM(l.cost_usd_display),0),
 		       COALESCE(SUM(l.cache_savings_usd),0),
-		       COALESCE(AVG(CASE WHEN l.ttft_ms > 0 THEN l.ttft_ms END),0),
-		       COALESCE(AVG(CASE WHEN l.tok_per_sec > 0 THEN l.tok_per_sec END),0),
 		       COALESCE(SUM(CASE WHEN l.aborted = 1 THEN 1 ELSE 0 END),0),
 		       COALESCE(SUM(CASE WHEN l.status_code >= 400 THEN 1 ELSE 0 END),0)
 		FROM enterprise_usage_ledger l
 		JOIN enterprise_users u ON u.id = l.user_id
 		`+where, args...).Scan(
 		&reqs, &inT, &uncachedT, &cacheT, &cacheCreT, &outT, &thT, &effT,
-		&costUSD, &savUSD, &avgTTFT, &avgTPS, &abortCnt, &errCnt,
+		&costUSD, &savUSD, &abortCnt, &errCnt,
 	)
+	excludeUtil := r.URL.Query().Get("exclude_utility") != "0"
+	spd := h.querySpeedAndConcurrencyKPIs(r.Context(), where, args, excludeUtil)
 	hitPct := 0.0
 	if inT > 0 {
 		hitPct = math.Round((float64(cacheT)*100.0/float64(inT))*10) / 10
@@ -237,7 +237,23 @@ func (h *Hub) handleAdminUsageSummary(w http.ResponseWriter, r *http.Request) {
 
 	byUser := h.queryUsageGroup(r.Context(), "u.username", where, args)
 	byModel := h.queryUsageGroup(r.Context(), "l.model_id", where, args)
+	for _, m := range byModel {
+		if k, _ := m["key"].(string); k != "" {
+			if st, ok := spd.ByModel[k]; ok {
+				m["e2e_tok_per_sec"] = st.E2ETokPerSec
+				m["p50_ttft_ms"] = st.P50TTFTMs
+			}
+		}
+	}
 	byUpstream := h.queryUsageGroup(r.Context(), "l.upstream_account", where, args)
+	for _, up := range byUpstream {
+		if k, _ := up["key"].(string); k != "" {
+			if st, ok := spd.ByUpstream[k]; ok {
+				up["e2e_tok_per_sec"] = st.E2ETokPerSec
+				up["p50_ttft_ms"] = st.P50TTFTMs
+			}
+		}
+	}
 	ultraBurn := h.computeUltraBurnAnalytics(r.Context(), f.From)
 
 	// Populate dropdown filter choices cleanly.
@@ -271,8 +287,11 @@ func (h *Hub) handleAdminUsageSummary(w http.ResponseWriter, r *http.Request) {
 			"output_tokens": outT, "thoughts_tokens": thT, "effective_tokens": effT,
 			"cache_hit_pct": hitPct, "cache_savings_usd": math.Round(savUSD*10000) / 10000,
 			"cost_usd_display": math.Round(costUSD*10000) / 10000,
-			"avg_ttft_ms":      math.Round(avgTTFT), "avg_tok_per_sec": math.Round(avgTPS*10) / 10,
-			"aborted_count": abortCnt, "error_count": errCnt,
+			"avg_ttft_ms":      spd.AvgTTFTMs, "p50_ttft_ms": spd.P50TTFTMs,
+			"avg_tok_per_sec": spd.E2ETokPerSec, "e2e_tok_per_sec": spd.E2ETokPerSec,
+			"decode_tok_per_sec": spd.DecodeTokPerSec, "speed_sample_count": spd.SampleCount,
+			"peak_concurrent": spd.PeakConcurrent, "avg_concurrent": spd.AvgConcurrent,
+			"exclude_utility": excludeUtil, "aborted_count": abortCnt, "error_count": errCnt,
 		},
 		"timeline":    timeline,
 		"by_user":     byUser,
@@ -281,41 +300,6 @@ func (h *Hub) handleAdminUsageSummary(w http.ResponseWriter, r *http.Request) {
 		"ultra_burn":  ultraBurn,
 		"filters":     map[string]any{"users": uOpts, "models": mOpts, "upstreams": upOpts},
 	})
-}
-
-func (h *Hub) queryUsageGroup(ctx context.Context, groupCol, where string, args []any) []map[string]any {
-	out := make([]map[string]any, 0, 16)
-	rows, err := h.store.readerDB.QueryContext(ctx, fmt.Sprintf(`
-		SELECT %s AS k, COUNT(*), COALESCE(SUM(l.input_tokens),0), COALESCE(SUM(l.cache_read_tokens),0),
-		       COALESCE(SUM(l.output_tokens),0), COALESCE(SUM(l.thoughts_tokens),0),
-		       COALESCE(SUM(l.effective_tokens),0), COALESCE(SUM(l.cost_usd_display),0),
-		       COALESCE(SUM(l.cache_savings_usd),0)
-		FROM enterprise_usage_ledger l
-		JOIN enterprise_users u ON u.id = l.user_id
-		%s GROUP BY k ORDER BY SUM(l.effective_tokens) DESC LIMIT 100
-	`, groupCol, where), args...)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var key string
-		var reqs, inT, cT, outT, thT, effT int64
-		var usd, sav float64
-		if rows.Scan(&key, &reqs, &inT, &cT, &outT, &thT, &effT, &usd, &sav) == nil {
-			hit := 0.0
-			if inT > 0 {
-				hit = math.Round((float64(cT)*100.0/float64(inT))*10) / 10
-			}
-			out = append(out, map[string]any{
-				"key": key, "requests": reqs, "input_tokens": inT, "cache_read_tokens": cT,
-				"cache_hit_pct": hit, "output_tokens": outT, "thoughts_tokens": thT,
-				"effective_tokens": effT, "cost_usd_display": math.Round(usd*10000) / 10000,
-				"cache_savings_usd": math.Round(sav*10000) / 10000,
-			})
-		}
-	}
-	return out
 }
 
 func (h *Hub) computeUltraBurnAnalytics(ctx context.Context, since time.Time) []map[string]any {

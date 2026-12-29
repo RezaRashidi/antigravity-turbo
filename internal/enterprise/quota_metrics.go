@@ -8,13 +8,22 @@ import (
 
 // LiveStreamInfo captures lightweight in-memory metadata for an active streaming request.
 type LiveStreamInfo struct {
-	UserID        string `json:"user_id"`
-	Username      string `json:"username"`
-	ModelID       string `json:"model_id"`
-	Family        string `json:"family"`
-	UpstreamEmail string `json:"upstream_account,omitempty"`
-	StartedAt     string `json:"started_at"`
-	ElapsedSec    int64  `json:"elapsed_sec"`
+	UserID         string    `json:"user_id"`
+	Username       string    `json:"username"`
+	ModelID        string    `json:"model_id"`
+	Family         string    `json:"family"`
+	UpstreamEmail  string    `json:"upstream_account,omitempty"`
+	StartedAt      string    `json:"started_at"`
+	ElapsedSec     int64     `json:"elapsed_sec"`
+	BytesStreamed  int64     `json:"bytes_streamed"`
+	EstTokens      int64     `json:"est_tokens"`
+	ExactTokens    bool      `json:"exact_tokens"`
+	LiveTokPerSec  float64   `json:"live_tok_per_sec"`
+	TTFTMs         int64     `json:"ttft_ms"`
+	WaitingContent bool      `json:"waiting_content"`
+	StalledSec     int64     `json:"stalled_sec"`
+	firstContentAt time.Time `json:"-"`
+	lastChunkAt    time.Time `json:"-"`
 }
 
 // RegisterStreamCancel binds a live stream's CancelFunc so Suspend/Revoke/Shutdown terminates it immediately.
@@ -54,6 +63,32 @@ func (qe *QuotaEngine) SetStreamUpstream(res *QuotaReservation, upstreamEmail st
 		st.mu.Lock()
 		if info, ok := st.liveStreams[res.StreamSeq]; ok {
 			info.UpstreamEmail = upstreamEmail
+			st.liveStreams[res.StreamSeq] = info
+		}
+		st.mu.Unlock()
+	}
+}
+
+// UpdateStreamProgress records throttled in-memory streaming progress for live UI speed display.
+func (qe *QuotaEngine) UpdateStreamProgress(res *QuotaReservation, bytesStreamed, estTokens int64, exactTokens, hasContent bool) {
+	if res == nil {
+		return
+	}
+	if st := qe.getUserState(res.UserID); st != nil {
+		now := qe.nowFn().UTC()
+		st.mu.Lock()
+		if info, ok := st.liveStreams[res.StreamSeq]; ok {
+			info.BytesStreamed = bytesStreamed
+			if estTokens > info.EstTokens || exactTokens {
+				info.EstTokens = estTokens
+			}
+			if exactTokens {
+				info.ExactTokens = true
+			}
+			if hasContent && info.firstContentAt.IsZero() {
+				info.firstContentAt = now
+			}
+			info.lastChunkAt = now
 			st.liveStreams[res.StreamSeq] = info
 		}
 		st.mu.Unlock()
@@ -144,9 +179,28 @@ func (qe *QuotaEngine) ActiveStreamsSnapshot() (total int, byUser map[string]int
 				byUpstream[info.UpstreamEmail]++
 			}
 			if t, err := time.Parse(time.RFC3339Nano, info.StartedAt); err == nil {
-				if el := int64(now.Sub(t).Seconds()); el >= 0 {
-					info.ElapsedSec = el
+				elMs := now.Sub(t).Milliseconds()
+				if elMs >= 0 {
+					info.ElapsedSec = elMs / 1000
 				}
+				if !info.firstContentAt.IsZero() {
+					if ttft := info.firstContentAt.Sub(t).Milliseconds(); ttft >= 0 {
+						info.TTFTMs = ttft
+					}
+					info.WaitingContent = false
+				} else {
+					info.WaitingContent = true
+				}
+				if elMs >= 200 && info.EstTokens > 0 {
+					info.LiveTokPerSec = round1(float64(info.EstTokens) * 1000.0 / float64(elMs))
+				}
+				if !info.lastChunkAt.IsZero() {
+					if stSec := int64(now.Sub(info.lastChunkAt).Seconds()); stSec >= 5 {
+						info.StalledSec = stSec
+					}
+				}
+			} else {
+				info.WaitingContent = info.firstContentAt.IsZero()
 			}
 			details = append(details, info)
 		}

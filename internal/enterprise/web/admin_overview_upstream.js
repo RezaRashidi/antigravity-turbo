@@ -212,6 +212,34 @@
       }
     };
 
+    const fmtLiveSpeed = (s) => {
+      const tps = Number(s.live_tok_per_sec || 0);
+      const estTok = Number(s.est_tokens || 0);
+      const prefix = s.exact_tokens ? '' : '~';
+      if (Number(s.stalled_sec || 0) >= 5) {
+        return tps > 0 ? `${prefix}${tps.toFixed(0)} tok/s · stalled ${s.stalled_sec}s` : `stalled ${s.stalled_sec}s`;
+      }
+      if (s.waiting_content || (tps <= 0 && estTok <= 0)) {
+        return `thinking ${fmtElapsed(s.elapsed_sec)}`;
+      }
+      return estTok > 0 ? `${prefix}${tps.toFixed(0)} tok/s (${prefix}${fmtTok(estTok)})` : `${prefix}${tps.toFixed(0)} tok/s`;
+    };
+    let totalLiveTPS = 0;
+    let activeSpeedCount = 0;
+    let hasApprox = false;
+    for (const s of liveList) {
+      const v = Number(s.live_tok_per_sec || 0);
+      if (v > 0) {
+        totalLiveTPS += v;
+        activeSpeedCount++;
+        if (!s.exact_tokens) hasApprox = true;
+      }
+    }
+    const pfx = hasApprox ? '~' : '';
+    const liveTitle = activeSpeedCount > 0
+      ? `Live Active Streams (${liveList.length}) · ${pfx}${totalLiveTPS.toFixed(0)} tok/s total · ${pfx}${(totalLiveTPS / activeSpeedCount).toFixed(0)}/stream`
+      : `Live Active Streams (${liveList.length})`;
+
     const liveRows = liveList.map((s) => el('tr', {}, [
       el('td', {}, [el('button', {
         className: 'ent-user-link-btn',
@@ -221,13 +249,14 @@
       })]),
       el('td', { className: 'ent-mono', text: s.model_id || '-' }),
       el('td', { className: 'ent-muted', text: s.upstream_account || 'selecting...' }),
+      el('td', { className: Number(s.stalled_sec || 0) >= 5 ? 'ent-err' : 'ent-muted', text: fmtLiveSpeed(s) }),
       el('td', { text: fmtElapsed(s.elapsed_sec) }),
     ]));
 
     const liveCard = el('div', { className: 'ent-card' }, [
       el('div', { className: 'ent-turns-hdr' }, [
         el('div', { className: 'ent-row' }, [
-          el('h3', { text: `Live Active Streams (${liveList.length})` }),
+          el('h3', { text: liveTitle }),
           state.overviewLastUpdated ? el('span', { className: 'ent-turns-status', text: `Updated ${state.overviewLastUpdated}` }) : null,
         ]),
         el('div', { className: 'ent-turns-controls' }, [
@@ -246,6 +275,7 @@
                 el('th', { text: 'User' }),
                 el('th', { text: 'Model' }),
                 el('th', { text: 'Upstream Pool Account' }),
+                el('th', { text: 'Live Speed' }),
                 el('th', { text: 'Elapsed' }),
               ])]),
               el('tbody', {}, liveRows),
