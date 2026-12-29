@@ -350,3 +350,69 @@ func TestLedgerBatcherNoGoroutineLeak(t *testing.T) {
 		t.Fatalf("possible goroutine leak: before=%d after=%d", before, after)
 	}
 }
+
+func TestResetMarkerSameClockTickWindowsParity(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	kr, err := NewKeyRing(filepath.Join(dir, "k.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer kr.Close()
+	store, err := OpenStore(ctx, filepath.Join(dir, "e.db"), kr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	batcher := NewLedgerBatcher(store)
+	defer batcher.Close()
+	qe, err := NewQuotaEngine(ctx, store, batcher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate Windows 15.6ms clock returning the exact same timestamp before, during, and after reset.
+	frozen := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	qe.nowFn = func() time.Time { return frozen }
+
+	u, err := store.CreateUser(ctx, CreateUserInput{
+		Username:      "winclock",
+		DisplayName:   "Win Clock",
+		Password:      "SuperStrongPass!1",
+		MaxConcurrent: 4,
+		AllowedModels: []string{"claude-opus-5-5-high"},
+		ModelQuotas: map[string]ModelQuotaRule{
+			"claude-opus-5-5-high": {Limit5hTokens: 200_000, LimitWeeklyTokens: 2_000_000, Multiplier: 2.0},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := DefaultBaselinePolicy()
+
+	res1, err := qe.Reserve(base, u, "tok", "claude-opus-5-5-high", 10_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qe.Commit(base, u, res1, CommitOutcome{InputTokens: 100_000, CacheReadTokens: 90_000, OutputTokens: 2_000, HasUsageMeta: true, StatusCode: 200})
+	if _, err := qe.Reserve(base, u, "tok", "claude-opus-5-5-high", 1_000); !errors.Is(err, ErrQuotaExhausted) {
+		t.Fatalf("expected exhausted before reset, got %v", err)
+	}
+	// Reset marker has the EXACT SAME timestamp `frozen`.
+	if err := store.AddQuotaAdjustment(ctx, &QuotaAdjustment{
+		UserID: u.ID, Family: "all", Window: Window5h, Kind: "reset_marker", Reason: "same-tick", CreatedBy: "test", CreatedAt: frozen,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := qe.ReloadUserAdjustments(ctx, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Post-reset request at the exact same timestamp `frozen` MUST succeed, then exhaust quota cleanly!
+	res2, err := qe.Reserve(base, u, "tok", "claude-opus-5-5-high", 10_000)
+	if err != nil {
+		t.Fatalf("expected post-reset reservation allowed, got %v", err)
+	}
+	qe.Commit(base, u, res2, CommitOutcome{InputTokens: 100_000, CacheReadTokens: 90_000, OutputTokens: 2_000, HasUsageMeta: true, StatusCode: 200})
+	if _, err := qe.Reserve(base, u, "tok", "claude-opus-5-5-high", 1_000); !errors.Is(err, ErrQuotaExhausted) {
+		t.Fatalf("expected post-reset Opus usage counted even at identical timestamp, got %v", err)
+	}
+}

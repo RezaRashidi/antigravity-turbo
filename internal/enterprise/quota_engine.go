@@ -18,6 +18,7 @@ const (
 
 type usageEvent struct {
 	at              time.Time
+	seq             uint64
 	modelID         string
 	family          string
 	effectiveTokens int64
@@ -27,6 +28,8 @@ type userQuotaState struct {
 	mu               sync.Mutex
 	events           []usageEvent
 	adjustments      []QuotaAdjustment
+	resetEventSeq    map[string]uint64
+	nextEventSeq     uint64
 	inFlightGlobal   int64
 	inFlightByFamily map[string]int64
 	inFlightByModel  map[string]int64
@@ -203,6 +206,7 @@ func (qe *QuotaEngine) ReloadUserAdjustments(ctx context.Context, userID string)
 	}
 	st := qe.getOrCreateUserState(userID)
 	st.mu.Lock()
+	recordNewResetEventSeqLocked(st, adjs)
 	st.adjustments = adjs
 	st.mu.Unlock()
 	return nil
@@ -425,7 +429,7 @@ func (qe *QuotaEngine) Commit(baseline BaselinePolicy, user *User, res *QuotaRes
 			delete(st.inFlightByModel, res.ModelID)
 		}
 		if eff > 0 {
-			st.events = append(st.events, usageEvent{
+			appendUsageEventLocked(st, usageEvent{
 				at:              now,
 				modelID:         res.ModelID,
 				family:          res.Family,

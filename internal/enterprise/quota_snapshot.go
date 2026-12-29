@@ -334,6 +334,7 @@ func (qe *QuotaEngine) windowUsageLocked(st *userQuotaState, now time.Time, fami
 		winStart = anchor.Start
 	}
 	var latestReset time.Time
+	var latestResetID string
 	for _, a := range st.adjustments {
 		if a.RevokedAt != nil || (a.ExpiresAt != nil && now.After(*a.ExpiresAt)) || a.Window != window {
 			continue
@@ -345,8 +346,9 @@ func (qe *QuotaEngine) windowUsageLocked(st *userQuotaState, now time.Time, fami
 			continue
 		}
 		if a.Kind == "reset_marker" {
-			if a.CreatedAt.After(latestReset) {
+			if a.CreatedAt.After(latestReset) || (a.CreatedAt.Equal(latestReset) && st.resetEventSeq[a.ID] >= st.resetEventSeq[latestResetID]) {
 				latestReset = a.CreatedAt
+				latestResetID = a.ID
 			}
 			continue
 		}
@@ -361,8 +363,13 @@ func (qe *QuotaEngine) windowUsageLocked(st *userQuotaState, now time.Time, fami
 			reserveActive = true
 		}
 	}
-	if !latestReset.IsZero() {
-		// Exclude events at or before latestReset (protects against equal timestamps on Windows 15.6ms clock).
+	var resetSeq uint64
+	hasResetSeq := false
+	if latestResetID != "" && st.resetEventSeq != nil {
+		resetSeq, hasResetSeq = st.resetEventSeq[latestResetID]
+	}
+	if !latestReset.IsZero() && !hasResetSeq {
+		// Fallback for reset markers hydrated across restarts (timestamp-based cutoff).
 		if resetCutoff := latestReset.Add(time.Nanosecond); resetCutoff.After(winStart) {
 			winStart = resetCutoff
 		}
@@ -371,6 +378,9 @@ func (qe *QuotaEngine) windowUsageLocked(st *userQuotaState, now time.Time, fami
 	var oldestInWin time.Time
 	startIdx := sort.Search(len(st.events), func(i int) bool { return !st.events[i].at.Before(winStart) })
 	for _, ev := range st.events[startIdx:] {
+		if hasResetSeq && ev.seq <= resetSeq {
+			continue
+		}
 		if family != "" && family != "all" && ev.family != "" && !strings.EqualFold(ev.family, family) {
 			continue
 		}
@@ -443,5 +453,37 @@ func (qe *QuotaEngine) pruneExpiredLocked(st *userQuotaState, now time.Time) {
 	if start > 0 {
 		n := copy(st.events, st.events[start:])
 		st.events = st.events[:n]
+	}
+}
+
+func appendUsageEventLocked(st *userQuotaState, ev usageEvent) {
+	st.nextEventSeq++
+	ev.seq = st.nextEventSeq
+	st.events = append(st.events, ev)
+}
+
+// recordNewResetEventSeqLocked stamps newly observed reset_marker adjustments with the current
+// monotonic event sequence so events committed within the same OS clock tick (Windows 15.6ms)
+// before a reset are excluded while events committed after the reset are always counted.
+func recordNewResetEventSeqLocked(st *userQuotaState, incoming []QuotaAdjustment) {
+	existing := make(map[string]struct{}, len(st.adjustments))
+	for _, old := range st.adjustments {
+		if old.Kind == "reset_marker" {
+			existing[old.ID] = struct{}{}
+		}
+	}
+	for _, adj := range incoming {
+		if adj.Kind != "reset_marker" {
+			continue
+		}
+		if _, seen := existing[adj.ID]; seen {
+			continue
+		}
+		if st.resetEventSeq == nil {
+			st.resetEventSeq = make(map[string]uint64, 4)
+		}
+		if _, recorded := st.resetEventSeq[adj.ID]; !recorded {
+			st.resetEventSeq[adj.ID] = st.nextEventSeq
+		}
 	}
 }
