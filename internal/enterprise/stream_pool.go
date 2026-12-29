@@ -102,6 +102,9 @@ func CopySSEAndMeterFromWithProgress(ctx context.Context, w http.ResponseWriter,
 		}
 		lastEmit = now
 		estTok := estContentChars / 4
+		if estContentChars > 0 && estTok == 0 {
+			estTok = 1
+		}
 		exact := false
 		if exactOut := res.OutputTokens + res.ThoughtsTokens; exactOut > 0 {
 			estTok = exactOut
@@ -137,6 +140,7 @@ func CopySSEAndMeterFromWithProgress(ctx context.Context, w http.ResponseWriter,
 				} else if len(longLine)+len(line) <= maxSSELineCap {
 					longLine = append(longLine, line...)
 				}
+				emitProgress(!firstByteAt.IsZero(), false)
 				if rc.Flush() != nil && hasFlusher {
 					flusher.Flush()
 				}
@@ -212,6 +216,12 @@ func countSSEContentChars(line []byte) int64 {
 		trimmed = bytes.TrimSpace(trimmed[5:])
 	}
 	if len(trimmed) < 2 || trimmed[0] != '{' || bytes.Equal(trimmed, []byte("[DONE]")) {
+		return 0
+	}
+	if !bytes.Contains(trimmed, []byte(`"text"`)) &&
+		!bytes.Contains(trimmed, []byte(`"thinking"`)) &&
+		!bytes.Contains(trimmed, []byte(`"functionCall"`)) &&
+		!bytes.Contains(trimmed, []byte(`"partial_json"`)) {
 		return 0
 	}
 	root := gjson.ParseBytes(trimmed)

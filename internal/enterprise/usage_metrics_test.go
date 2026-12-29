@@ -139,4 +139,30 @@ func TestLiveStreamsSnapshot_LiveSpeedAndKeepaliveTTFT(t *testing.T) {
 	if waiting != 1 || sumTPS < 195 || sumTPS > 205 {
 		t.Fatalf("expected 1 waiting stream and ~200 tok/s combined live speed, got waiting=%d sumTPS=%.1f", waiting, sumTPS)
 	}
+
+	// Short 2-char chunk must yield estTokens >= 1 (never 0) and attemptStartAt must anchor live speed.
+	rec2 := httptest.NewRecorder()
+	var shortTok int64
+	CopySSEAndMeterFromWithProgress(ctx, rec2, strings.NewReader("data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hi\"}]}}]}}\n\n"), start, func(_, est int64, _, hasContent bool) {
+		if hasContent {
+			shortTok = est
+		}
+	})
+	if shortTok != 1 {
+		t.Fatalf("expected short 2-char chunk estTokens=1, got %d", shortTok)
+	}
+	st.liveStreams[1] = LiveStreamInfo{
+		UserID: "u1", Username: "a", ModelID: "m",
+		StartedAt:      start.Format(time.RFC3339Nano),
+		attemptStartAt: start.Add(5 * time.Second),
+		EstTokens:      500,
+		firstContentAt: start.Add(6 * time.Second),
+		lastChunkAt:    start.Add(9 * time.Second),
+	}
+	_, _, _, det2 := qe.ActiveStreamsSnapshot()
+	for _, d := range det2 {
+		if d.Username == "a" && (d.LiveTokPerSec != 100.0 || d.TTFTMs != 1000) {
+			t.Fatalf("expected retry-anchored speed=100.0 & TTFT=1000ms, got speed=%.1f ttft=%d", d.LiveTokPerSec, d.TTFTMs)
+		}
+	}
 }

@@ -357,6 +357,7 @@ func (h *Hub) serveGenerateProxy(w http.ResponseWriter, r *http.Request, cfg Con
 		if !upResp.AttemptStart.IsZero() {
 			meterStart = upResp.AttemptStart
 		}
+		h.quota.SetStreamAttemptStart(res, meterStart)
 		meter := CopySSEAndMeterFromWithProgress(streamCtx, w, upResp.Body, meterStart, func(bytesStreamed, estTokens int64, exactTokens, hasContent bool) {
 			h.quota.UpdateStreamProgress(res, bytesStreamed, estTokens, exactTokens, hasContent)
 		})

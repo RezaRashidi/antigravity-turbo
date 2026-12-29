@@ -22,6 +22,7 @@ type LiveStreamInfo struct {
 	TTFTMs         int64     `json:"ttft_ms"`
 	WaitingContent bool      `json:"waiting_content"`
 	StalledSec     int64     `json:"stalled_sec"`
+	attemptStartAt time.Time `json:"-"`
 	firstContentAt time.Time `json:"-"`
 	lastChunkAt    time.Time `json:"-"`
 }
@@ -63,6 +64,21 @@ func (qe *QuotaEngine) SetStreamUpstream(res *QuotaReservation, upstreamEmail st
 		st.mu.Lock()
 		if info, ok := st.liveStreams[res.StreamSeq]; ok {
 			info.UpstreamEmail = upstreamEmail
+			st.liveStreams[res.StreamSeq] = info
+		}
+		st.mu.Unlock()
+	}
+}
+
+// SetStreamAttemptStart records the final upstream attempt start time so retry waits do not skew live speed/TTFT.
+func (qe *QuotaEngine) SetStreamAttemptStart(res *QuotaReservation, t time.Time) {
+	if res == nil || t.IsZero() {
+		return
+	}
+	if st := qe.getUserState(res.UserID); st != nil {
+		st.mu.Lock()
+		if info, ok := st.liveStreams[res.StreamSeq]; ok {
+			info.attemptStartAt = t.UTC()
 			st.liveStreams[res.StreamSeq] = info
 		}
 		st.mu.Unlock()
@@ -183,16 +199,21 @@ func (qe *QuotaEngine) ActiveStreamsSnapshot() (total int, byUser map[string]int
 				if elMs >= 0 {
 					info.ElapsedSec = elMs / 1000
 				}
+				speedBase := t
+				if !info.attemptStartAt.IsZero() {
+					speedBase = info.attemptStartAt
+				}
+				speedElMs := now.Sub(speedBase).Milliseconds()
 				if !info.firstContentAt.IsZero() {
-					if ttft := info.firstContentAt.Sub(t).Milliseconds(); ttft >= 0 {
+					if ttft := info.firstContentAt.Sub(speedBase).Milliseconds(); ttft >= 0 {
 						info.TTFTMs = ttft
 					}
 					info.WaitingContent = false
 				} else {
 					info.WaitingContent = true
 				}
-				if elMs >= 200 && info.EstTokens > 0 {
-					info.LiveTokPerSec = round1(float64(info.EstTokens) * 1000.0 / float64(elMs))
+				if speedElMs >= 200 && info.EstTokens > 0 {
+					info.LiveTokPerSec = round1(float64(info.EstTokens) * 1000.0 / float64(speedElMs))
 				}
 				if !info.lastChunkAt.IsZero() {
 					if stSec := int64(now.Sub(info.lastChunkAt).Seconds()); stSec >= 5 {

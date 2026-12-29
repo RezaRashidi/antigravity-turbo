@@ -73,7 +73,8 @@ func (h *Hub) computeUltraBurnReport(ctx context.Context, since time.Time) ([]ma
 	type winAgg struct {
 		grossDrop, netDrop    float64
 		deltaEff, deltaIn     int64
-		deltaUSD              float64
+		deltaEffNet           int64
+		deltaUSD, deltaUSDNet float64
 		segCount, sampleCount int
 		highCount, medCount   int
 	}
@@ -102,12 +103,22 @@ func (h *Hub) computeUltraBurnReport(ctx context.Context, since time.Time) ([]ma
 			}
 
 			var deltaUSD float64
+			fromTS, toTS := first.at, last.at
+			if ft, err := time.Parse(time.RFC3339Nano, first.at); err == nil {
+				fromTS = ft.UTC().Format(time.RFC3339Nano)
+			}
+			if lt, err := time.Parse(time.RFC3339Nano, last.at); err == nil {
+				if lt.Nanosecond() == 0 {
+					lt = lt.Add(time.Second - time.Nanosecond)
+				}
+				toTS = lt.UTC().Format(time.RFC3339Nano)
+			}
 			_ = h.store.readerDB.QueryRowContext(ctx, `
 				SELECT COALESCE(SUM(cost_usd_display), 0)
 				FROM enterprise_usage_ledger
 				WHERE (upstream_account_id = ? OR upstream_account = ?) AND family = ?
 				  AND created_at > ? AND created_at <= ?
-			`, last.accID, last.email, last.fam, first.at, last.at).Scan(&deltaUSD)
+			`, last.accID, last.email, last.fam, fromTS, toTS).Scan(&deltaUSD)
 
 			conf := classifyBurnConfidence(grossDrop, len(seg))
 			effPer1PctGross := int64(math.Round(float64(deltaEff) / grossDrop))
@@ -168,12 +179,14 @@ func (h *Hub) computeUltraBurnReport(ctx context.Context, since time.Time) ([]ma
 				wa = &fa.w5h
 			}
 			wa.grossDrop += grossDrop
-			if netDrop > 0.1 {
-				wa.netDrop += netDrop
-			}
 			wa.deltaEff += deltaEff
 			wa.deltaIn += deltaIn
 			wa.deltaUSD += deltaUSD
+			if netDrop > 0.1 {
+				wa.netDrop += netDrop
+				wa.deltaEffNet += deltaEff
+				wa.deltaUSDNet += deltaUSD
+			}
 			wa.segCount++
 			wa.sampleCount += len(seg)
 			if conf == "high" {
@@ -201,9 +214,9 @@ func (h *Hub) computeUltraBurnReport(ctx context.Context, since time.Time) ([]ma
 		usdGross := math.Round((wa.deltaUSD*100.0/wa.grossDrop)*100) / 100
 		var effNet int64
 		var usdNet float64
-		if wa.netDrop > 0.1 {
-			effNet = int64(math.Round(float64(wa.deltaEff) * 100.0 / wa.netDrop))
-			usdNet = math.Round((wa.deltaUSD*100.0/wa.netDrop)*100) / 100
+		if wa.netDrop > 0.1 && wa.deltaEffNet > 0 {
+			effNet = int64(math.Round(float64(wa.deltaEffNet) * 100.0 / wa.netDrop))
+			usdNet = math.Round((wa.deltaUSDNet*100.0/wa.netDrop)*100) / 100
 		}
 		return map[string]any{
 			"est_100pct_eff_gross": effGross,
