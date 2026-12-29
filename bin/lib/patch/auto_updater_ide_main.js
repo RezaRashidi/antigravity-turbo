@@ -32,7 +32,15 @@ function getUpdaterUiCode() {
 }
 
 function getTurboClient() {
-    try { return requireCjs('./agy_turbo_client.js'); } catch (_) { return null; }
+    for (const rel of ['./agy_turbo_client.cjs', './agy_turbo_client.js', '../agy_turbo_client.cjs', '../agy_turbo_client.js']) {
+        try {
+            const mod = requireCjs(rel);
+            if (mod && (typeof mod.buildRendererSessionBootstrapJS === 'function' || typeof mod.daemonFetch === 'function')) {
+                return mod;
+            }
+        } catch (_) {}
+    }
+    return null;
 }
 
 function relaxCspForRouter(ses) {

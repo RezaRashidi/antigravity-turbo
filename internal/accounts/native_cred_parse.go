@@ -18,10 +18,12 @@ func readWindowsAppStorageEmail(appDataDir string) string {
 
 func readNativeFallbackEmail(configRoots []string) string {
 	appDirs := []string{"Antigravity", "Antigravity IDE", "Antigravity - Insiders", "antigravity", "antigravity-ide"}
+	looseFallback := ""
 	for _, root := range configRoots {
 		if strings.TrimSpace(root) == "" {
 			continue
 		}
+		// 1. Explicit onboarding/login keys in app_storage.json (App & IDE).
 		for _, appName := range appDirs {
 			p := filepath.Join(root, appName, "app_storage.json")
 			raw, err := os.ReadFile(p)
@@ -46,20 +48,29 @@ func readNativeFallbackEmail(configRoots []string) string {
 					}
 				}
 			}
-			for _, v := range obj {
-				if s, ok := v.(string); ok {
-					em := strings.TrimSpace(s)
-					if strings.Contains(em, "@") && !strings.ContainsAny(em, " \t\r\n/\\") {
-						return em
+			if looseFallback == "" {
+				for _, v := range obj {
+					if s, ok := v.(string); ok {
+						em := strings.TrimSpace(s)
+						if strings.Contains(em, "@") && !strings.ContainsAny(em, " \t\r\n/\\") {
+							looseFallback = em
+							break
+						}
 					}
 				}
 			}
 		}
+		// 2. state.vscdb: modern userStatus protobuf & legacy antigravityAuthStatus.
 		for _, appName := range appDirs {
 			dbPath := filepath.Join(root, appName, "User", "globalStorage", "state.vscdb")
 			items, err := readSQLiteItemTableKeys(dbPath, []string{"antigravityAuthStatus", "antigravityUnifiedStateSync.userStatus"})
 			if err != nil {
 				continue
+			}
+			if usB64 := strings.TrimSpace(items["antigravityUnifiedStateSync.userStatus"]); usB64 != "" {
+				if _, em := decodeUnifiedUserStatusProtobuf(usB64); strings.Contains(em, "@") {
+					return em
+				}
 			}
 			if authRaw := strings.TrimSpace(items["antigravityAuthStatus"]); authRaw != "" {
 				var authObj struct{ Email string }
@@ -67,14 +78,10 @@ func readNativeFallbackEmail(configRoots []string) string {
 					return strings.TrimSpace(authObj.Email)
 				}
 			}
-			if usB64 := strings.TrimSpace(items["antigravityUnifiedStateSync.userStatus"]); usB64 != "" {
-				if _, em := decodeUnifiedUserStatusProtobuf(usB64); strings.Contains(em, "@") {
-					return em
-				}
-			}
 		}
 	}
-	return ""
+	// 3. Last resort: loose email-like string recorded in app_storage.json.
+	return looseFallback
 }
 
 func decodeCredentialTextCandidates(blob []byte) []string {

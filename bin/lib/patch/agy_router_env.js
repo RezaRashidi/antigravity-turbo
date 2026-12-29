@@ -229,6 +229,8 @@ function resolveRouterScriptPath(extensionDir, candidates, fsModule = fs) {
     const baseDir = extensionDir || __dirname;
     const searchList = [
         ...(Array.isArray(candidates) ? candidates : []),
+        path.resolve(baseDir, '../../../out/agy_turbo_client.cjs'),
+        path.resolve(baseDir, '../../out/agy_turbo_client.cjs'),
         path.resolve(baseDir, '../../../out/agy_turbo_client.js'),
         path.resolve(baseDir, '../../out/agy_turbo_client.js'),
     ];

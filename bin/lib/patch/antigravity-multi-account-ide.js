@@ -143,8 +143,31 @@ if (app?.on) {
     app.on('session-created', (ses) => relaxCsp(ses));
 }
 
+function readFallbackSessionToken() {
+    if (process.env.AGY_SESSION_TOKEN) return String(process.env.AGY_SESSION_TOKEN).trim();
+    if (process.env.AGY_ROUTER_SESSION_TOKEN) return String(process.env.AGY_ROUTER_SESSION_TOKEN).trim();
+    try {
+        const home = process.env.ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS === '1' ? os.homedir() : (process.env.REAL_HOME || os.homedir());
+        const cfgDir = process.env.ANTIGRAVITY_CONFIG_DIR || path.join(home, '.config', 'antigravity');
+        const fp = path.join(cfgDir, 'router_session.json');
+        if (!fs.existsSync(fp)) return '';
+        const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
+        return parsed && parsed.token ? String(parsed.token).trim() : '';
+    } catch (_) {
+        return '';
+    }
+}
+
 function getTurboClient() {
-    try { return require('./agy_turbo_client.js'); } catch (_) { return null; }
+    for (const rel of ['./agy_turbo_client.cjs', './agy_turbo_client.js', '../agy_turbo_client.cjs', '../agy_turbo_client.js']) {
+        try {
+            const mod = require(rel);
+            if (mod && (typeof mod.buildRendererSessionBootstrapJS === 'function' || typeof mod.daemonFetch === 'function')) {
+                return mod;
+            }
+        } catch (_) {}
+    }
+    return null;
 }
 
 async function ensureIdeRouterAlive() {
@@ -198,7 +221,19 @@ function getInjectionScripts(initialState = null) {
         try { cssCode = fs.readFileSync(cssPath, 'utf8'); } catch (_) {}
     }
     let tokBoot = '';
-    try { tokBoot = require('./agy_turbo_client.js').buildRendererSessionBootstrapJS(ROUTER_PORT) + '\n;\n'; } catch (_) {}
+    try {
+        const cli = getTurboClient();
+        if (cli && typeof cli.buildRendererSessionBootstrapJS === 'function') {
+            tokBoot = cli.buildRendererSessionBootstrapJS(ROUTER_PORT) + '\n;\n';
+        }
+    } catch (_) {}
+    if (!tokBoot) {
+        const fallbackTok = readFallbackSessionToken();
+        if (fallbackTok) {
+            const tokLit = JSON.stringify(fallbackTok);
+            tokBoot = `window.__AGY_ROUTER_HOST__ = ${JSON.stringify(ROUTER_BASE)}; window.__AGY_SESSION_TOKEN__ = ${tokLit}; window.__ANTIGRAVITY_SESSION_TOKEN__ = ${tokLit}; window.__ANTIGRAVITY_SESSION_TOKEN = ${tokLit};\n;\n`;
+        }
+    }
     const initStateBlock = (initialState && Array.isArray(initialState.accounts) && initialState.accounts.length > 0)
         ? `window.__AGY_INITIAL_STATE__ = ${JSON.stringify(initialState)};\n`
         : '';
@@ -365,7 +400,12 @@ if (app) {
         app.once('will-quit', () => {
             if (_probeTimer) { clearInterval(_probeTimer); _probeTimer = null; }
             if (_scanTimer) { clearInterval(_scanTimer); _scanTimer = null; }
-            try { require('./agy_turbo_client.js').notifyHostExit(Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999); } catch (_) {}
+            try {
+                const cli = getTurboClient();
+                if (cli && typeof cli.notifyHostExit === 'function') {
+                    cli.notifyHostExit(Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999);
+                }
+            } catch (_) {}
         });
     }
 }

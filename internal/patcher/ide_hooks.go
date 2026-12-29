@@ -25,6 +25,9 @@ func patchIdeSelector(ideDir, outDir, ver string) error {
 	if err := copyEmbeddedFile("bin/lib/patch/agy_turbo_client.js", filepath.Join(outDir, "agy_turbo_client.js"), 0o644); err != nil {
 		return err
 	}
+	if err := copyEmbeddedFile("bin/lib/patch/agy_turbo_client.js", filepath.Join(outDir, "agy_turbo_client.cjs"), 0o644); err != nil {
+		return err
+	}
 	if err := copyEmbeddedFile("bin/lib/patch/experiments_catalog.js", filepath.Join(outDir, "experiments_catalog.cjs"), 0o644); err != nil {
 		return err
 	}

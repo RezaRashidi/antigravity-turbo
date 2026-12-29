@@ -35,7 +35,24 @@ app.on('browser-window-created', (_event, win) => {
             if (!uiCode) return;
             const routerPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
             let tokBoot = '';
-            try { tokBoot = requireCjs('./agy_turbo_client.js').buildRendererSessionBootstrapJS(routerPort) + '\n;\n'; } catch (_) {}
+            for (const rel of ['./agy_turbo_client.cjs', './agy_turbo_client.js', '../agy_turbo_client.cjs', '../agy_turbo_client.js']) {
+                try {
+                    const cli = requireCjs(rel);
+                    if (cli && typeof cli.buildRendererSessionBootstrapJS === 'function') {
+                        tokBoot = cli.buildRendererSessionBootstrapJS(routerPort) + '\n;\n';
+                        break;
+                    }
+                } catch (_) {}
+            }
+            if (!tokBoot) {
+                try {
+                    const envTok = String(process.env.AGY_SESSION_TOKEN || process.env.AGY_ROUTER_SESSION_TOKEN || '').trim();
+                    if (envTok) {
+                        const tokLit = JSON.stringify(envTok);
+                        tokBoot = `window.__AGY_SESSION_TOKEN__ = ${tokLit}; window.__ANTIGRAVITY_SESSION_TOKEN__ = ${tokLit}; window.__ANTIGRAVITY_SESSION_TOKEN = ${tokLit};\n;\n`;
+                    }
+                } catch (_) {}
+            }
             const payload = `${tokBoot}window.__AGY_ROUTER_HOST__ = ${JSON.stringify(`http://127.0.0.1:${routerPort}`)};\n${uiCode}`;
             if (typeof target.executeJavaScript === 'function') {
                 await target.executeJavaScript(payload);

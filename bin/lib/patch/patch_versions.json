@@ -34,7 +34,7 @@
       "dataLabel": "Google accounts, chat bindings, router & proxy configs",
       "role": "base",
       "requires": [],
-      "version": "4.1.36",
+      "version": "4.1.38",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.40.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -49,6 +49,7 @@
       ],
       "sharedFiles": [
         "agy_turbo_client.js",
+        "agy_turbo_client.cjs",
         "experiments_catalog.js",
         "experiments_catalog.cjs",
         "relaunch_helper.js",
@@ -139,6 +140,7 @@
         "experiments_catalog.js",
         "experiments_catalog.cjs",
         "agy_turbo_client.js",
+        "agy_turbo_client.cjs",
         "relaunch_helper.js",
         "relaunch_helper.cjs",
         "ui/suite_ui_common.js",
@@ -172,6 +174,7 @@
         "ui/suite_ui_common.js",
         "ui/suite_hook_shared.cjs",
         "agy_turbo_client.js",
+        "agy_turbo_client.cjs",
         "experiments_catalog.js",
         "experiments_catalog.cjs"
       ],
@@ -234,6 +237,7 @@
         "ui/suite_ui_common.js",
         "ui/suite_hook_shared.cjs",
         "agy_turbo_client.js",
+        "agy_turbo_client.cjs",
         "experiments_catalog.js",
         "experiments_catalog.cjs"
       ],
@@ -265,6 +269,7 @@
         "ui/suite_ui_common.js",
         "ui/suite_hook_shared.cjs",
         "agy_turbo_client.js",
+        "agy_turbo_client.cjs",
         "experiments_catalog.js",
         "experiments_catalog.cjs"
       ],
@@ -327,6 +332,7 @@
         "ui/suite_ui_common.js",
         "ui/suite_hook_shared.cjs",
         "agy_turbo_client.js",
+        "agy_turbo_client.cjs",
         "experiments_catalog.js",
         "experiments_catalog.cjs"
       ],
@@ -340,7 +346,7 @@
       "label": "LAN Chat Share & Server",
       "description": "Lets you share read-only or interactive chats over LAN/Nginx links with a built-in guest WebSocket security firewall.",
       "dataLabel": "LAN share links & server config (shares.json)",
-      "version": "2.0.19",
+      "version": "2.0.21",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -355,6 +361,7 @@
       ],
       "sharedFiles": [
         "agy_turbo_client.js",
+        "agy_turbo_client.cjs",
         "experiments_catalog.js",
         "experiments_catalog.cjs"
       ],
@@ -405,7 +412,7 @@
       "label": "Antigravity Turbo UI",
       "description": "Integrates the in-app Turbo Control Center panel, live usage analytics modal, and automatic App/IDE/patch update checker.",
       "dataLabel": "Updater cache & check state",
-      "version": "2.0.33",
+      "version": "2.0.35",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -448,6 +455,7 @@
       ],
       "sharedFiles": [
         "agy_turbo_client.js",
+        "agy_turbo_client.cjs",
         "ui/suite_ui_common.js",
         "ui/suite_hook_shared.cjs"
       ],

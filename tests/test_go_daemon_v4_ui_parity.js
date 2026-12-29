@@ -293,3 +293,66 @@ test('Standalone headless antigravity-daemon delegates rare admin RPCs to siblin
     assert.equal(stateRes.json.turboAvailable, true);
     assert.ok('patches' in stateRes.json);
 });
+
+test('IDE ESM package ("type":"module") loads agy_turbo_client.cjs via createRequire without ERR_REQUIRE_ESM', async (t) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ide-esm-'));
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({ type: 'module' }), 'utf8');
+    fs.copyFileSync(
+        path.join(REPO_ROOT, 'bin/lib/patch/agy_turbo_client.js'),
+        path.join(tmp, 'agy_turbo_client.cjs'),
+    );
+    const out = execFileSync(process.execPath, [
+        '--input-type=module',
+        '-e',
+        `import { createRequire } from 'module';
+         import { pathToFileURL } from 'url';
+         const req = createRequire(pathToFileURL(${JSON.stringify(path.join(tmp, 'antigravity-multi-account-ide.js'))}).href);
+         const cli = req('./agy_turbo_client.cjs');
+         if (typeof cli.buildRendererSessionBootstrapJS !== 'function') throw new Error('missing buildRendererSessionBootstrapJS');
+         if (typeof cli.daemonFetch !== 'function') throw new Error('missing daemonFetch');
+         console.log('ESM_CJS_OK');`,
+    ], { encoding: 'utf8' });
+    assert.ok(out.includes('ESM_CJS_OK'));
+});
+
+test('suite_hook_shared readTurboBootstrapJS falls back in order: broken .cjs -> working .js -> router_session.json', async (t) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-compat-chain-'));
+    const cfgDir = path.join(tmp, 'cfg');
+    fs.mkdirSync(cfgDir, { recursive: true });
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+    const prevCfg = process.env.ANTIGRAVITY_CONFIG_DIR;
+    const prevTok = process.env.AGY_SESSION_TOKEN;
+    const prevRTok = process.env.AGY_ROUTER_SESSION_TOKEN;
+    process.env.ANTIGRAVITY_CONFIG_DIR = cfgDir;
+    delete process.env.AGY_SESSION_TOKEN;
+    delete process.env.AGY_ROUTER_SESSION_TOKEN;
+    t.after(() => {
+        if (prevCfg === undefined) delete process.env.ANTIGRAVITY_CONFIG_DIR;
+        else process.env.ANTIGRAVITY_CONFIG_DIR = prevCfg;
+        if (prevTok === undefined) delete process.env.AGY_SESSION_TOKEN;
+        else process.env.AGY_SESSION_TOKEN = prevTok;
+        if (prevRTok === undefined) delete process.env.AGY_ROUTER_SESSION_TOKEN;
+        else process.env.AGY_ROUTER_SESSION_TOKEN = prevRTok;
+    });
+
+    const shared = require('../bin/lib/patch/ui/suite_hook_shared.cjs');
+
+    // 1. Broken .cjs must fall through to working legacy .js.
+    const d1 = path.join(tmp, 'd1');
+    fs.mkdirSync(d1);
+    fs.writeFileSync(path.join(d1, 'agy_turbo_client.cjs'), 'throw new Error("broken cjs");', 'utf8');
+    fs.writeFileSync(path.join(d1, 'agy_turbo_client.js'), 'module.exports = { buildRendererSessionBootstrapJS: (p) => `window.__AGY_SESSION_TOKEN__="legacy-js-tok-${p}";` };', 'utf8');
+    assert.ok(shared.readTurboBootstrapJS([d1], 42111).includes('legacy-js-tok-42111'));
+
+    // 2. When both .cjs and .js fail, fall back cleanly to router_session.json.
+    const d2 = path.join(tmp, 'd2');
+    fs.mkdirSync(d2);
+    fs.writeFileSync(path.join(d2, 'agy_turbo_client.cjs'), 'throw new Error("bad1");', 'utf8');
+    fs.writeFileSync(path.join(d2, 'agy_turbo_client.js'), 'throw new Error("bad2");', 'utf8');
+    fs.writeFileSync(path.join(cfgDir, 'router_session.json'), JSON.stringify({ token: 'disk-fallback-tok-999' }), 'utf8');
+    const out = shared.readTurboBootstrapJS([d2], 42222);
+    assert.ok(out.includes('disk-fallback-tok-999'));
+    assert.ok(out.includes('http://127.0.0.1:42222'));
+});

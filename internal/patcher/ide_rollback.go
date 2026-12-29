@@ -41,6 +41,7 @@ func newIDERollbackStage(ideDir, appDir, outDir string) *ideRollbackStage {
 		filepath.Join(outDir, "vs", "code", "electron-browser", "workbench", "workbench-jetski-agent.html.rtl-bak"),
 		filepath.Join(outDir, "suite_patches.json"),
 		filepath.Join(outDir, "agy_turbo_client.js"),
+		filepath.Join(outDir, "agy_turbo_client.cjs"),
 		filepath.Join(outDir, "experiments_catalog.cjs"),
 		filepath.Join(outDir, "multi_account_ui.js"),
 		filepath.Join(outDir, "antigravity-multi-account-ide.js"),

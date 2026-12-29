@@ -54,14 +54,58 @@ function resolveCompatFile(searchDirs, candidates) {
     return '';
 }
 
+function readRouterSessionTokenFallback() {
+    if (process.env.AGY_SESSION_TOKEN) return String(process.env.AGY_SESSION_TOKEN).trim();
+    if (process.env.AGY_ROUTER_SESSION_TOKEN) return String(process.env.AGY_ROUTER_SESSION_TOKEN).trim();
+    const cfgDir = process.env.ANTIGRAVITY_CONFIG_DIR
+        ? process.env.ANTIGRAVITY_CONFIG_DIR
+        : path.join(
+            process.env.ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS === '1' ? os.homedir() : (process.env.REAL_HOME || os.homedir()),
+            '.config',
+            'antigravity',
+        );
+    for (const fp of [path.join(cfgDir, 'router_session.json')]) {
+        try {
+            if (!fs.existsSync(fp)) continue;
+            const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
+            if (parsed && parsed.token) return String(parsed.token).trim();
+        } catch (_) {}
+    }
+    return '';
+}
+
+function loadTurboClient(searchDirs) {
+    const rels = ['agy_turbo_client.cjs', '../agy_turbo_client.cjs', 'agy_turbo_client.js', '../agy_turbo_client.js'];
+    for (const dir of searchDirs) {
+        if (!dir) continue;
+        for (const rel of rels) {
+            const fp = path.join(dir, rel);
+            if (!fs.existsSync(fp)) continue;
+            try {
+                const mod = require(fp);
+                if (mod && (typeof mod.buildRendererSessionBootstrapJS === 'function' || typeof mod.daemonFetch === 'function')) {
+                    return mod;
+                }
+            } catch (_) {}
+        }
+    }
+    return null;
+}
+
 function readTurboBootstrapJS(searchDirs, routerPort) {
     const port = Number(routerPort || process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
     const fallbackHost = `http://127.0.0.1:${port}`;
-    const fp = resolveCompatFile(searchDirs, ['agy_turbo_client.js', '../agy_turbo_client.js']);
-    if (fp) {
+    const cli = loadTurboClient(searchDirs);
+    if (cli && typeof cli.buildRendererSessionBootstrapJS === 'function') {
         try {
-            return require(fp).buildRendererSessionBootstrapJS(port) + '\n;\n';
+            return cli.buildRendererSessionBootstrapJS(port) + '\n;\n';
         } catch (_) {}
+    }
+    const tok = readRouterSessionTokenFallback();
+    if (tok) {
+        const hostLit = JSON.stringify(fallbackHost);
+        const tokLit = JSON.stringify(tok);
+        return `window.__AGY_ROUTER_HOST__ = ${hostLit}; window.__AGY_SESSION_TOKEN__ = ${tokLit}; window.__ANTIGRAVITY_SESSION_TOKEN__ = ${tokLit}; window.__ANTIGRAVITY_SESSION_TOKEN = ${tokLit};\n;\n`;
     }
     return `window.__AGY_ROUTER_HOST__ = window.__AGY_ROUTER_HOST__ || ${JSON.stringify(fallbackHost)};\n;\n`;
 }

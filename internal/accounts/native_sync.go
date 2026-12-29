@@ -314,7 +314,8 @@ func collectGeminiNamedFiles(filename string, includeRoot bool) []string {
 }
 
 func discoverNativeTokenFiles() []string {
-	names := []string{"antigravity-oauth-token-unified", "antigravity-oauth-token", "jetski-standalone-oauth-token-unified", "jetski-standalone-oauth-token"}
+	// Check newest unified formats first, then legacy standalone formats.
+	names := []string{"antigravity-oauth-token-unified", "jetski-standalone-oauth-token-unified", "antigravity-oauth-token", "jetski-standalone-oauth-token"}
 	seen, files := map[string]bool{}, []string{}
 	for _, name := range names {
 		for _, f := range collectGeminiNamedFiles(name, true) {

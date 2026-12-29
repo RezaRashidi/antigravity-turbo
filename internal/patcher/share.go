@@ -60,6 +60,12 @@ func patchIdeShare(outDir, ver string) error {
 			return cErr
 		}
 	}
+	cliDst := filepath.Join(outDir, "agy_turbo_client.cjs")
+	if _, err := os.Stat(cliDst); err != nil {
+		if cErr := copyEmbeddedFile("bin/lib/patch/agy_turbo_client.js", cliDst, 0o644); cErr != nil {
+			return cErr
+		}
+	}
 	if err := prependImportIfMissing(filepath.Join(outDir, "main.js"), "import './antigravity-share-main.js';\n"); err != nil {
 		return err
 	}

@@ -147,10 +147,16 @@ func ensureSharedSuiteHookAssets(targetKind, rootDir string, needsClient bool) e
 		}
 	}
 	if needsClient {
-		cliPath := filepath.Join(rootDir, "agy_turbo_client.js")
-		if _, err := os.Stat(cliPath); err != nil {
-			if cErr := copyEmbeddedFile("bin/lib/patch/agy_turbo_client.js", cliPath, 0o644); cErr != nil {
-				return cErr
+		names := []string{"agy_turbo_client.js"}
+		if targetKind == "ide" {
+			names = []string{"agy_turbo_client.cjs", "agy_turbo_client.js"}
+		}
+		for _, cliName := range names {
+			cliPath := filepath.Join(rootDir, cliName)
+			if _, err := os.Stat(cliPath); err != nil {
+				if cErr := copyEmbeddedFile("bin/lib/patch/agy_turbo_client.js", cliPath, 0o644); cErr != nil {
+					return cErr
+				}
 			}
 		}
 	}

@@ -12,7 +12,7 @@ const os = require('os');
 const path = require('path');
 
 function resolveTurboForRelaunch() {
-    for (const rel of ['../agy_turbo_client.js', './agy_turbo_client.js']) {
+    for (const rel of ['../agy_turbo_client.cjs', './agy_turbo_client.cjs', '../agy_turbo_client.js', './agy_turbo_client.js']) {
         try {
             const p = path.join(__dirname, rel);
             if (fs.existsSync(p)) {

@@ -206,3 +206,41 @@ func TestSyncNativeJetskiTokenFallsBackToAppStorageEmailAndPreservesClientID(t *
 		t.Fatalf("expected client_id and consumer track preserved, got %+v", rec)
 	}
 }
+
+func TestReadNativeFallbackEmailPriorityOrder(t *testing.T) {
+	tmp := t.TempDir()
+	// App has an unrelated loose email field in app_storage.json (NO explicit key).
+	appDir := filepath.Join(tmp, "Antigravity")
+	if err := os.MkdirAll(appDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "app_storage.json"), []byte(`{"unrelated_note":"noise@example.com"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// IDE has a modern userStatus email in state.vscdb -> MUST win over loose app_storage.json string.
+	ideDBDir := filepath.Join(tmp, "Antigravity IDE", "User", "globalStorage")
+	if err := os.MkdirAll(ideDBDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var usInner []byte
+	usInner = protowire.AppendTag(usInner, 7, protowire.BytesType)
+	usInner = protowire.AppendString(usInner, "priority.ide@example.com")
+	usBlob := buildUnifiedStateSyncBlob(map[string][]byte{"userStatusSentinelKey": usInner})
+	db, err := sql.Open("sqlite", filepath.Join(ideDBDir, "state.vscdb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT)`); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`INSERT INTO ItemTable VALUES ('antigravityUnifiedStateSync.userStatus', ?)`, usBlob); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	if got := readNativeFallbackEmail([]string{tmp}); got != "priority.ide@example.com" {
+		t.Fatalf("expected state.vscdb userStatus to beat loose app_storage.json string, got %q", got)
+	}
+}
