@@ -18,12 +18,33 @@ func readWindowsAppStorageEmail(appDataDir string) string {
 
 func readNativeFallbackEmail(configRoots []string) string {
 	appDirs := []string{"Antigravity", "Antigravity IDE", "Antigravity - Insiders", "antigravity", "antigravity-ide"}
-	looseFallback := ""
+	return readNativeFallbackEmailInDirs(configRoots, appDirs)
+}
+
+func readNativeFallbackEmailForSource(sourcePath string) string {
+	low := strings.ToLower(filepath.ToSlash(sourcePath))
+	roots := nativeConfigRoots()
+	var preferred []string
+	switch {
+	case strings.Contains(low, "antigravity ide") || strings.Contains(low, "antigravity-ide"):
+		preferred = []string{"Antigravity IDE", "antigravity-ide"}
+	case strings.Contains(low, "/antigravity/") || strings.Contains(low, "/.gemini/"):
+		preferred = []string{"Antigravity", "antigravity"}
+	}
+	if len(preferred) > 0 {
+		if em := readNativeFallbackEmailInDirs(roots, preferred); em != "" {
+			return em
+		}
+	}
+	return readNativeFallbackEmail(roots)
+}
+
+func readNativeFallbackEmailInDirs(configRoots, appDirs []string) string {
 	for _, root := range configRoots {
 		if strings.TrimSpace(root) == "" {
 			continue
 		}
-		// 1. Explicit onboarding/login keys in app_storage.json (App & IDE).
+		// 1. Explicit onboarding/login keys in app_storage.json (never scan arbitrary strings containing '@').
 		for _, appName := range appDirs {
 			p := filepath.Join(root, appName, "app_storage.json")
 			raw, err := os.ReadFile(p)
@@ -48,19 +69,8 @@ func readNativeFallbackEmail(configRoots []string) string {
 					}
 				}
 			}
-			if looseFallback == "" {
-				for _, v := range obj {
-					if s, ok := v.(string); ok {
-						em := strings.TrimSpace(s)
-						if strings.Contains(em, "@") && !strings.ContainsAny(em, " \t\r\n/\\") {
-							looseFallback = em
-							break
-						}
-					}
-				}
-			}
 		}
-		// 2. state.vscdb: modern userStatus protobuf & legacy antigravityAuthStatus.
+		// 2. state.vscdb: modern userStatus protobuf first, legacy antigravityAuthStatus only if missing.
 		for _, appName := range appDirs {
 			dbPath := filepath.Join(root, appName, "User", "globalStorage", "state.vscdb")
 			items, err := readSQLiteItemTableKeys(dbPath, []string{"antigravityAuthStatus", "antigravityUnifiedStateSync.userStatus"})
@@ -80,8 +90,7 @@ func readNativeFallbackEmail(configRoots []string) string {
 			}
 		}
 	}
-	// 3. Last resort: loose email-like string recorded in app_storage.json.
-	return looseFallback
+	return ""
 }
 
 func decodeCredentialTextCandidates(blob []byte) []string {
@@ -324,7 +333,7 @@ func parseJetskiTokenFile(fp string) (nativeAccountCandidate, bool) {
 		return nativeAccountCandidate{}, false
 	}
 	if em == "" {
-		em = readNativeFallbackEmail(nativeConfigRoots())
+		em = readNativeFallbackEmailForSource(fp)
 	}
 	if em == "" {
 		return nativeAccountCandidate{}, false
@@ -339,7 +348,11 @@ func parseJetskiTokenFile(fp string) (nativeAccountCandidate, bool) {
 	case map[string]any:
 		isUnified = true
 	}
-	return nativeAccountCandidate{Email: em, Name: strings.TrimSpace(obj.Name), AccessToken: accTok, RefreshToken: refTok, TokenType: tokType, ExpiryTimestamp: exp, IDToken: obj.IDToken, AuthMethod: obj.AuthMethod, ClientID: strings.TrimSpace(cid), Unified: isUnified, SourcePath: fp}, true
+	var modTime int64
+	if st, sErr := os.Stat(fp); sErr == nil {
+		modTime = st.ModTime().UnixNano()
+	}
+	return nativeAccountCandidate{Email: em, Name: strings.TrimSpace(obj.Name), AccessToken: accTok, RefreshToken: refTok, TokenType: tokType, ExpiryTimestamp: exp, IDToken: obj.IDToken, AuthMethod: obj.AuthMethod, ClientID: strings.TrimSpace(cid), Unified: isUnified, ModTime: modTime, SourcePath: fp}, true
 }
 
 func parseStateVscdbAccount(dbPath string) (nativeAccountCandidate, bool) {
@@ -348,18 +361,24 @@ func parseStateVscdbAccount(dbPath string) (nativeAccountCandidate, bool) {
 		return nativeAccountCandidate{}, false
 	}
 	cand := nativeAccountCandidate{SourcePath: dbPath, AuthMethod: "oauth"}
+	if st, sErr := os.Stat(dbPath); sErr == nil {
+		cand.ModTime = st.ModTime().UnixNano()
+	}
+	// Modern userStatus protobuf MUST win over legacy antigravityAuthStatus so switching accounts
+	// in newer IDE builds never pairs a fresh oauthToken with a stale legacy email.
+	if usB64 := items["antigravityUnifiedStateSync.userStatus"]; usB64 != "" {
+		if nm, em := decodeUnifiedUserStatusProtobuf(usB64); em != "" || nm != "" {
+			cand.Email, cand.Name = strings.TrimSpace(em), strings.TrimSpace(nm)
+		}
+	}
 	if authRaw := items["antigravityAuthStatus"]; authRaw != "" {
 		var authObj struct{ Name, Email, APIKey string }
 		if json.Unmarshal([]byte(authRaw), &authObj) == nil {
-			cand.Email, cand.Name = strings.TrimSpace(authObj.Email), strings.TrimSpace(authObj.Name)
+			cand.Email = nonEmptyOr(cand.Email, strings.TrimSpace(authObj.Email))
+			cand.Name = nonEmptyOr(cand.Name, strings.TrimSpace(authObj.Name))
 			if strings.HasPrefix(authObj.APIKey, "ya29.") {
 				cand.AccessToken = authObj.APIKey
 			}
-		}
-	}
-	if usB64 := items["antigravityUnifiedStateSync.userStatus"]; usB64 != "" {
-		if nm, em := decodeUnifiedUserStatusProtobuf(usB64); em != "" || nm != "" {
-			cand.Email, cand.Name = nonEmptyOr(cand.Email, em), nonEmptyOr(cand.Name, nm)
 		}
 	}
 	if oauthB64 := items["antigravityUnifiedStateSync.oauthToken"]; oauthB64 != "" {
@@ -369,7 +388,7 @@ func parseStateVscdbAccount(dbPath string) (nativeAccountCandidate, bool) {
 		return nativeAccountCandidate{}, false
 	}
 	if cand.Email == "" {
-		cand.Email = readNativeFallbackEmail(nativeConfigRoots())
+		cand.Email = readNativeFallbackEmailForSource(dbPath)
 	}
 	if cand.Email == "" {
 		return nativeAccountCandidate{}, false

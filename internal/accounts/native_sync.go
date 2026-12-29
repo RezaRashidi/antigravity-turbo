@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,6 +25,7 @@ type nativeAccountCandidate struct {
 	AuthMethod      string
 	ClientID        string
 	Unified         bool
+	ModTime         int64
 	SourcePath      string
 }
 
@@ -54,7 +56,29 @@ func collectNativeCandidates() []nativeAccountCandidate {
 	collect(discoverNativeTokenFiles(), parseJetskiTokenFile)
 	collect(discoverNativeVscdbFiles(), parseStateVscdbAccount)
 	collect(collectGeminiNamedFiles("antigravity_state.pbtxt", false), parseAntigravityStatePbtxt)
-	return append(out, discoverOSKeyringCandidates()...)
+	out = append(out, discoverOSKeyringCandidates()...)
+	sortNativeCandidates(out)
+	return out
+}
+
+// sortNativeCandidates orders candidates newest-mtime first, breaking ties by preferring unified tokens
+// so stale legacy mirrors never hijack primary/active account selection during initial sync.
+func sortNativeCandidates(cands []nativeAccountCandidate) {
+	slices.SortStableFunc(cands, func(a, b nativeAccountCandidate) int {
+		if a.ModTime != b.ModTime {
+			if a.ModTime > b.ModTime {
+				return -1
+			}
+			return 1
+		}
+		if a.Unified != b.Unified {
+			if a.Unified {
+				return -1
+			}
+			return 1
+		}
+		return 0
+	})
 }
 
 // SyncNativeAccounts discovers natively logged-in Antigravity App & IDE accounts
@@ -376,6 +400,9 @@ func parseAntigravityStatePbtxt(fp string) (nativeAccountCandidate, bool) {
 		return nativeAccountCandidate{}, false
 	}
 	cand := nativeAccountCandidate{SourcePath: fp, AuthMethod: "oauth"}
+	if st, sErr := os.Stat(fp); sErr == nil {
+		cand.ModTime = st.ModTime().UnixNano()
+	}
 	for _, line := range strings.Split(string(raw), "\n") {
 		if idx := strings.IndexByte(line, '#'); idx >= 0 && strings.Count(line[:idx], `"`)%2 == 0 {
 			line = line[:idx]

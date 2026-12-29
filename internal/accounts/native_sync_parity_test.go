@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
 	_ "modernc.org/sqlite"
@@ -242,5 +243,98 @@ func TestReadNativeFallbackEmailPriorityOrder(t *testing.T) {
 
 	if got := readNativeFallbackEmail([]string{tmp}); got != "priority.ide@example.com" {
 		t.Fatalf("expected state.vscdb userStatus to beat loose app_storage.json string, got %q", got)
+	}
+	// Verify unrelated loose strings containing '@' are never returned even when no other source exists.
+	looseOnly := t.TempDir()
+	looseApp := filepath.Join(looseOnly, "Antigravity")
+	_ = os.MkdirAll(looseApp, 0o700)
+	_ = os.WriteFile(filepath.Join(looseApp, "app_storage.json"), []byte(`{"unrelated_note":"noise@example.com"}`), 0o600)
+	if got := readNativeFallbackEmail([]string{looseOnly}); got != "" {
+		t.Fatalf("expected loose unrelated string ignored, got %q", got)
+	}
+}
+
+func TestParseStateVscdbPrefersModernUserStatusOverLegacyAuthStatus(t *testing.T) {
+	tmp := t.TempDir()
+	dbDir := filepath.Join(tmp, "Antigravity IDE", "User", "globalStorage")
+	if err := os.MkdirAll(dbDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var oauthInner []byte
+	oauthInner = protowire.AppendTag(oauthInner, 1, protowire.BytesType)
+	oauthInner = protowire.AppendString(oauthInner, "ya29.fresh-token")
+	oauthBlob := buildUnifiedStateSyncBlob(map[string][]byte{"oauthTokenInfoSentinelKey": oauthInner})
+
+	var usInner []byte
+	usInner = protowire.AppendTag(usInner, 3, protowire.BytesType)
+	usInner = protowire.AppendString(usInner, "Current User")
+	usInner = protowire.AppendTag(usInner, 7, protowire.BytesType)
+	usInner = protowire.AppendString(usInner, "current.modern@example.com")
+	usBlob := buildUnifiedStateSyncBlob(map[string][]byte{"userStatusSentinelKey": usInner})
+
+	dbPath := filepath.Join(dbDir, "state.vscdb")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT)`); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	_, _ = db.Exec(`INSERT INTO ItemTable VALUES ('antigravityAuthStatus', '{"name":"Old User","email":"stale.legacy@example.com"}')`)
+	_, _ = db.Exec(`INSERT INTO ItemTable VALUES ('antigravityUnifiedStateSync.userStatus', ?)`, usBlob)
+	_, _ = db.Exec(`INSERT INTO ItemTable VALUES ('antigravityUnifiedStateSync.oauthToken', ?)`, oauthBlob)
+	_ = db.Close()
+
+	cand, ok := parseStateVscdbAccount(dbPath)
+	if !ok {
+		t.Fatal("expected parseStateVscdbAccount ok")
+	}
+	if cand.Email != "current.modern@example.com" || cand.Name != "Current User" {
+		t.Fatalf("expected modern userStatus email/name to win over legacy authStatus, got %+v", cand)
+	}
+}
+
+func TestSyncNativePrefersNewestUnifiedTokenOverStaleLegacyMirror(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, ".config", "antigravity"))
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(tmp, ".config", "antigravity", "accounts"))
+	t.Setenv("ANTIGRAVITY_SYNC_NATIVE_IN_TEST", "1")
+	InvalidateCache()
+
+	gemDir := filepath.Join(tmp, ".gemini")
+	appDir := filepath.Join(tmp, ".config", "Antigravity")
+	_ = os.MkdirAll(gemDir, 0o700)
+	_ = os.MkdirAll(appDir, 0o700)
+
+	// Stale legacy token file (older mtime).
+	stalePath := filepath.Join(appDir, "jetski-standalone-oauth-token")
+	_ = os.WriteFile(stalePath, []byte(`{"email":"stale@example.com","token":{"access_token":"ya29.stale","refresh_token":"1//stale"}}`), 0o600)
+	oldTime := time.Now().Add(-7 * 24 * time.Hour)
+	_ = os.Chtimes(stalePath, oldTime, oldTime)
+
+	// Current unified token file (newer mtime).
+	freshPath := filepath.Join(gemDir, "jetski-standalone-oauth-token-unified")
+	_ = os.WriteFile(freshPath, []byte(`{"id_token_email":"primary@example.com","unified":true,"token":{"access_token":"ya29.fresh","refresh_token":"1//fresh"}}`), 0o600)
+	newTime := time.Now()
+	_ = os.Chtimes(freshPath, newTime, newTime)
+
+	imp, err := SyncNativeAccounts()
+	if err != nil || imp < 1 {
+		t.Fatalf("SyncNativeAccounts failed: imp=%d err=%v", imp, err)
+	}
+	snap := ReadDiskSnapshot()
+	if snap.ActiveDefault != "primary@example.com" || snap.ActiveApp != "primary@example.com" {
+		t.Fatalf("expected newest unified account primary@example.com active, got default=%q app=%q", snap.ActiveDefault, snap.ActiveApp)
+	}
+	var primaryFound bool
+	for _, a := range snap.Accounts {
+		if a.Email == "primary@example.com" && a.IsPrimary {
+			primaryFound = true
+		}
+	}
+	if !primaryFound {
+		t.Fatalf("expected primary@example.com marked is_primary, got %+v", snap.Accounts)
 	}
 }
