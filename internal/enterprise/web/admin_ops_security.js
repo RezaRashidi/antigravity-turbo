@@ -390,7 +390,7 @@
             onClick: () => { state.showLowConfidenceBurn = !showLowConf; render(); },
           }) : null,
         ]),
-        ultraSummaryCards.length ? el('div', { className: 'ent-grid', style: 'margin-bottom:10px;' }, ultraSummaryCards) : null,
+        ultraSummaryCards.length ? el('div', { className: 'ent-grid ent-ultra-summary-grid' }, ultraSummaryCards) : null,
         ultraRows.length === 0
           ? el('div', { className: 'ent-muted', text: 'No medium/high-confidence Ultra quota burn samples yet for this filter.' })
           : el('div', { className: 'ent-table-wrap' }, [

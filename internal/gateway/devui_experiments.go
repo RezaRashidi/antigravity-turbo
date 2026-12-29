@@ -66,6 +66,7 @@ func readExperimentsConfigMap() map[string]any {
 		"enable-open-with":                    true,
 		"enable-conversation-groups":          true,
 		"enable-open-in-ide-button":           true,
+		"enable-conversation-search-v2":       true,
 		"enable-fulltext-search":              true,
 		"enable-file-context-menu":            true,
 		"enable-clean-copy-and-save":          true,

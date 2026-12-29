@@ -232,6 +232,7 @@ var serverLayerExperimentIDs = []string{
 	"enable-orchestrator-model-selection",
 	"enable-thinking-stall-watchdog",
 	"enable-notifications-settings",
+	"enable-conversation-search-v2",
 }
 
 func resolveServerExperimentBool(flags map[string]any, id string) bool {

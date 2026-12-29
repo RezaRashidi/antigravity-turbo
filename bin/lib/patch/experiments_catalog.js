@@ -78,6 +78,15 @@ const EXPERIMENT_CATALOG = [
         defaultEnabled: false,
     },
     {
+        id: 'enable-conversation-search-v2',
+        label: 'Conversation Search Button (V2)',
+        description: 'Show top-left Search Conversations magnifying glass button and LS search index',
+        group: 'ui',
+        layer: 'both',
+        requiresRestart: false,
+        defaultEnabled: true,
+    },
+    {
         id: 'enable-fulltext-search',
         label: 'Full-Text Chat Search',
         description: 'Search message text, code & commands inside conversation picker',

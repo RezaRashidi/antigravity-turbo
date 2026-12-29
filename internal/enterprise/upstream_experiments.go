@@ -34,6 +34,7 @@ var coreEnterpriseCustomizationFlags = []string{
 	"cascade-enable-messaging",
 	"enable-ripgrep-path-search",
 	"enable-command-assessor",
+	"enable-conversation-search-v2",
 }
 
 // defaultEnterpriseFetchConfigPayload returns a safe consumer-parity fallback when upstream

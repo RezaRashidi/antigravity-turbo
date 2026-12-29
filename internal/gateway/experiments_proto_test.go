@@ -105,6 +105,17 @@ func TestInjectExperimentsOverridesProtoSchema(t *testing.T) {
 		}
 		if arr, okArr := expCfg["experimentFlags"].([]any); !okArr || len(arr) == 0 {
 			t.Fatalf("expected experimentConfig.experimentFlags array on %s, got %s", cfgPath, string(outFetch))
+		} else {
+			foundSearchV2 := false
+			for _, item := range arr {
+				if m, okM := item.(map[string]any); okM && m["name"] == "enable-conversation-search-v2" && m["boolValue"] == true {
+					foundSearchV2 = true
+					break
+				}
+			}
+			if !foundSearchV2 {
+				t.Fatalf("expected enable-conversation-search-v2=true in %s experimentFlags, got %s", cfgPath, string(outFetch))
+			}
 		}
 	}
 

@@ -1121,6 +1121,10 @@ progress.ent-progress.err::-moz-progress-bar { background: var(--err); opacity: 
   gap: 8px;
 }
 
+.ent-ultra-summary-grid {
+  margin-bottom: 10px;
+}
+
 @media (max-width: 720px) {
   .ent-user-quota-grid {
     grid-template-columns: 1fr;
