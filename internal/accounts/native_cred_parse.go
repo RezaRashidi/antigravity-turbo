@@ -57,7 +57,7 @@ func readNativeFallbackEmail(configRoots []string) string {
 		}
 		for _, appName := range appDirs {
 			dbPath := filepath.Join(root, appName, "User", "globalStorage", "state.vscdb")
-			items, err := readSQLiteItemTableKeys(dbPath, []string{"antigravityAuthStatus"})
+			items, err := readSQLiteItemTableKeys(dbPath, []string{"antigravityAuthStatus", "antigravityUnifiedStateSync.userStatus"})
 			if err != nil {
 				continue
 			}
@@ -65,6 +65,11 @@ func readNativeFallbackEmail(configRoots []string) string {
 				var authObj struct{ Email string }
 				if json.Unmarshal([]byte(authRaw), &authObj) == nil && strings.Contains(strings.TrimSpace(authObj.Email), "@") {
 					return strings.TrimSpace(authObj.Email)
+				}
+			}
+			if usB64 := strings.TrimSpace(items["antigravityUnifiedStateSync.userStatus"]); usB64 != "" {
+				if _, em := decodeUnifiedUserStatusProtobuf(usB64); strings.Contains(em, "@") {
+					return em
 				}
 			}
 		}
@@ -257,4 +262,110 @@ func parseWindowsCredBlob(targetName string, blob []byte, userHint string, fallb
 		}
 	}
 	return nativeAccountCandidate{}, false
+}
+
+type jetskiTokenFields struct {
+	Email        string `json:"email"`
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	TokenType    string `json:"token_type"`
+	ClientID     string `json:"client_id"`
+	ExpiryTS     int64  `json:"expiry_timestamp"`
+	ExpiryAny    any    `json:"expiry"`
+}
+
+func parseJetskiTokenFile(fp string) (nativeAccountCandidate, bool) {
+	raw, err := os.ReadFile(fp)
+	if err != nil {
+		return nativeAccountCandidate{}, false
+	}
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	var obj struct {
+		jetskiTokenFields
+		IDTokenEmail string             `json:"id_token_email"`
+		Name         string             `json:"name"`
+		IDToken      string             `json:"id_token"`
+		AuthMethod   string             `json:"auth_method"`
+		Unified      any                `json:"unified"`
+		Token        *jetskiTokenFields `json:"token"`
+	}
+	if json.Unmarshal(raw, &obj) != nil {
+		return nativeAccountCandidate{}, false
+	}
+	em := nonEmptyOr(obj.Email, obj.IDTokenEmail)
+	if em == "" && obj.Token != nil {
+		em = strings.TrimSpace(obj.Token.Email)
+	}
+	if em == "" && obj.IDToken != "" {
+		em = extractEmailFromJWT(obj.IDToken)
+	}
+	accTok, refTok, tokType, cid, exp := obj.AccessToken, obj.RefreshToken, obj.TokenType, obj.ClientID, obj.ExpiryTS
+	if exp == 0 && obj.ExpiryAny != nil {
+		exp = parseAnyExpiryTimestamp(obj.ExpiryAny)
+	}
+	if t := obj.Token; t != nil {
+		accTok, refTok, tokType, cid = nonEmptyOr(t.AccessToken, accTok), nonEmptyOr(t.RefreshToken, refTok), nonEmptyOr(t.TokenType, tokType), nonEmptyOr(t.ClientID, cid)
+		if t.ExpiryTS > 0 {
+			exp = t.ExpiryTS
+		} else if t.ExpiryAny != nil {
+			if e := parseAnyExpiryTimestamp(t.ExpiryAny); e > 0 {
+				exp = e
+			}
+		}
+	}
+	if accTok == "" && refTok == "" {
+		return nativeAccountCandidate{}, false
+	}
+	if em == "" {
+		em = readNativeFallbackEmail(nativeConfigRoots())
+	}
+	if em == "" {
+		return nativeAccountCandidate{}, false
+	}
+	if exp > 1e12 {
+		exp /= 1000
+	}
+	isUnified := false
+	switch uv := obj.Unified.(type) {
+	case bool:
+		isUnified = uv
+	case map[string]any:
+		isUnified = true
+	}
+	return nativeAccountCandidate{Email: em, Name: strings.TrimSpace(obj.Name), AccessToken: accTok, RefreshToken: refTok, TokenType: tokType, ExpiryTimestamp: exp, IDToken: obj.IDToken, AuthMethod: obj.AuthMethod, ClientID: strings.TrimSpace(cid), Unified: isUnified, SourcePath: fp}, true
+}
+
+func parseStateVscdbAccount(dbPath string) (nativeAccountCandidate, bool) {
+	items, err := readSQLiteItemTableKeys(dbPath, []string{"antigravityAuthStatus", "antigravityUnifiedStateSync.oauthToken", "antigravityUnifiedStateSync.userStatus"})
+	if err != nil {
+		return nativeAccountCandidate{}, false
+	}
+	cand := nativeAccountCandidate{SourcePath: dbPath, AuthMethod: "oauth"}
+	if authRaw := items["antigravityAuthStatus"]; authRaw != "" {
+		var authObj struct{ Name, Email, APIKey string }
+		if json.Unmarshal([]byte(authRaw), &authObj) == nil {
+			cand.Email, cand.Name = strings.TrimSpace(authObj.Email), strings.TrimSpace(authObj.Name)
+			if strings.HasPrefix(authObj.APIKey, "ya29.") {
+				cand.AccessToken = authObj.APIKey
+			}
+		}
+	}
+	if usB64 := items["antigravityUnifiedStateSync.userStatus"]; usB64 != "" {
+		if nm, em := decodeUnifiedUserStatusProtobuf(usB64); em != "" || nm != "" {
+			cand.Email, cand.Name = nonEmptyOr(cand.Email, em), nonEmptyOr(cand.Name, nm)
+		}
+	}
+	if oauthB64 := items["antigravityUnifiedStateSync.oauthToken"]; oauthB64 != "" {
+		applyUnifiedOAuthValue(&cand, oauthB64)
+	}
+	if cand.AccessToken == "" && cand.RefreshToken == "" {
+		return nativeAccountCandidate{}, false
+	}
+	if cand.Email == "" {
+		cand.Email = readNativeFallbackEmail(nativeConfigRoots())
+	}
+	if cand.Email == "" {
+		return nativeAccountCandidate{}, false
+	}
+	return cand, true
 }

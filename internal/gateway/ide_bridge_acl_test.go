@@ -17,9 +17,10 @@ func TestIDECrossSiteDesktopSchemesAndWebRejection(t *testing.T) {
 	d := NewDaemonServer(DaemonOptions{SessionToken: "tok-ide-acl-test"})
 	h := d.Handler()
 
-	// 1. Electron IDE desktop schemes (vscode-file://, vscode-webview://) WITH Chromium's
-	// Sec-Fetch-Site: cross-site header MUST pass CORS preflight (204) and authenticated API calls (200).
-	for _, orig := range []string{"vscode-file://vscode-app", "vscode-webview://0123456789abcdef"} {
+	// 1. Electron IDE desktop schemes (vscode-file://, vscode-webview://) AND embedded IDE agy hub
+	// loopback origins (http://localhost:<port>, marked cross-site vs 127.0.0.1 by Chromium)
+	// MUST pass CORS preflight (204) and authenticated API calls (200), while rejecting missing tokens.
+	for _, orig := range []string{"vscode-file://vscode-app", "vscode-webview://0123456789abcdef", "http://localhost:34663"} {
 		optReq := httptest.NewRequest(http.MethodOptions, "/api/enterprise/client/login", nil)
 		optReq.Host = "127.0.0.1:41999"
 		optReq.Header.Set("Origin", orig)
@@ -56,26 +57,33 @@ func TestIDECrossSiteDesktopSchemesAndWebRejection(t *testing.T) {
 		}
 	}
 
-	// 2. Web origins (https://evil.example) with Sec-Fetch-Site: cross-site MUST remain strictly blocked (403).
-	evilOpt := httptest.NewRequest(http.MethodOptions, "/api/enterprise/client/login", nil)
-	evilOpt.Host = "127.0.0.1:41999"
-	evilOpt.Header.Set("Origin", "https://evil.example")
-	evilOpt.Header.Set("Sec-Fetch-Site", "cross-site")
-	evilOptRec := httptest.NewRecorder()
-	h.ServeHTTP(evilOptRec, evilOpt)
-	if evilOptRec.Code != http.StatusForbidden {
-		t.Fatalf("OPTIONS from web origin got %d, want 403", evilOptRec.Code)
-	}
+	// 2. Web origins (https://evil.example), null origin, and missing origin with Sec-Fetch-Site: cross-site
+	// MUST remain strictly blocked (403) even if a caller somehow possessed a token.
+	for _, badOrig := range []string{"https://evil.example", "null", ""} {
+		evilOpt := httptest.NewRequest(http.MethodOptions, "/api/enterprise/client/login", nil)
+		evilOpt.Host = "127.0.0.1:41999"
+		if badOrig != "" {
+			evilOpt.Header.Set("Origin", badOrig)
+		}
+		evilOpt.Header.Set("Sec-Fetch-Site", "cross-site")
+		evilOptRec := httptest.NewRecorder()
+		h.ServeHTTP(evilOptRec, evilOpt)
+		if evilOptRec.Code != http.StatusForbidden {
+			t.Fatalf("OPTIONS from %q got %d, want 403", badOrig, evilOptRec.Code)
+		}
 
-	evilGet := httptest.NewRequest(http.MethodGet, "/api/multi-account/state", nil)
-	evilGet.Host = "127.0.0.1:41999"
-	evilGet.Header.Set("Origin", "http://127.0.0.1:3000")
-	evilGet.Header.Set("Sec-Fetch-Site", "cross-site")
-	evilGet.Header.Set("X-Agy-Session-Token", "tok-ide-acl-test")
-	evilGetRec := httptest.NewRecorder()
-	h.ServeHTTP(evilGetRec, evilGet)
-	if evilGetRec.Code != http.StatusForbidden {
-		t.Fatalf("cross-site GET from http loopback got %d, want 403", evilGetRec.Code)
+		evilGet := httptest.NewRequest(http.MethodGet, "/api/multi-account/state", nil)
+		evilGet.Host = "127.0.0.1:41999"
+		if badOrig != "" {
+			evilGet.Header.Set("Origin", badOrig)
+		}
+		evilGet.Header.Set("Sec-Fetch-Site", "cross-site")
+		evilGet.Header.Set("X-Agy-Session-Token", "tok-ide-acl-test")
+		evilGetRec := httptest.NewRecorder()
+		h.ServeHTTP(evilGetRec, evilGet)
+		if evilGetRec.Code != http.StatusForbidden {
+			t.Fatalf("cross-site GET from %q got %d, want 403", badOrig, evilGetRec.Code)
+		}
 	}
 }
 

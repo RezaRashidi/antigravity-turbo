@@ -84,9 +84,23 @@ func extractCodexAccountIDFromJWT(jwt string) string {
 	return ""
 }
 
+func decodeFlexibleBase64(s string) ([]byte, error) {
+	s = strings.TrimSpace(s)
+	if raw, err := base64.StdEncoding.DecodeString(s); err == nil {
+		return raw, nil
+	}
+	if raw, err := base64.RawStdEncoding.DecodeString(s); err == nil {
+		return raw, nil
+	}
+	if raw, err := base64.URLEncoding.DecodeString(s); err == nil {
+		return raw, nil
+	}
+	return base64.RawURLEncoding.DecodeString(s)
+}
+
 // decodeUnifiedOAuthProtobuf decodes antigravityUnifiedStateSync.oauthToken base64 protobuf payload.
 func decodeUnifiedOAuthProtobuf(outerB64 string) (accessToken, tokenType, refreshToken string, expiry int64) {
-	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(outerB64))
+	raw, err := decodeFlexibleBase64(outerB64)
 	if err != nil {
 		return "", "", "", 0
 	}
@@ -110,10 +124,7 @@ func decodeUnifiedOAuthProtobuf(outerB64 string) (accessToken, tokenType, refres
 		if key != "oauthTokenInfoSentinelKey" || valB64 == "" {
 			continue
 		}
-		innerRaw, err := base64.StdEncoding.DecodeString(valB64)
-		if err != nil {
-			innerRaw, err = base64.RawURLEncoding.DecodeString(valB64)
-		}
+		innerRaw, err := decodeFlexibleBase64(valB64)
 		if err != nil {
 			continue
 		}
@@ -144,6 +155,63 @@ func decodeUnifiedOAuthProtobuf(outerB64 string) (accessToken, tokenType, refres
 		break
 	}
 	return
+}
+
+// decodeUnifiedUserStatusProtobuf decodes antigravityUnifiedStateSync.userStatus base64 protobuf payload
+// written by modern Antigravity IDE/App builds (which omit legacy antigravityAuthStatus).
+func decodeUnifiedUserStatusProtobuf(outerB64 string) (name, email string) {
+	raw, err := decodeFlexibleBase64(outerB64)
+	if err != nil {
+		return "", ""
+	}
+	for _, entry := range parseProtoFields(raw) {
+		if entry.wt != 2 {
+			continue
+		}
+		var key, valB64 string
+		for _, sub := range parseProtoFields(entry.data) {
+			if sub.fn == 1 && sub.wt == 2 {
+				key = string(sub.data)
+			} else if sub.fn == 2 && sub.wt == 2 {
+				for _, innerSub := range parseProtoFields(sub.data) {
+					if innerSub.fn == 1 && innerSub.wt == 2 {
+						valB64 = string(innerSub.data)
+					}
+				}
+			}
+		}
+		if key != "userStatusSentinelKey" || valB64 == "" {
+			continue
+		}
+		innerRaw, err := decodeFlexibleBase64(valB64)
+		if err != nil {
+			continue
+		}
+		for _, f := range parseProtoFields(innerRaw) {
+			if f.wt != 2 || len(f.data) == 0 || len(f.data) > 256 {
+				continue
+			}
+			s := strings.TrimSpace(string(f.data))
+			switch f.fn {
+			case 3:
+				if name == "" && !strings.Contains(s, "@") {
+					name = s
+				}
+			case 7:
+				if strings.Contains(s, "@") && !strings.ContainsAny(s, " \t\r\n") {
+					email = s
+				}
+			default:
+				if email == "" && strings.Contains(s, "@") && strings.Contains(s, ".") && !strings.ContainsAny(s, " \t\r\n/\\") {
+					email = s
+				}
+			}
+		}
+		if email != "" {
+			return name, email
+		}
+	}
+	return name, email
 }
 
 type pbField struct {

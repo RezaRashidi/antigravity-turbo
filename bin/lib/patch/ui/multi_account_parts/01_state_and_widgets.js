@@ -195,7 +195,8 @@ async function fetchState(force = false, waitRefresh = false, targetEmail = null
             if (emKey) params.push('email=' + encodeURIComponent(targetEmail));
             const qs = params.length ? '?' + params.join('&') : '';
             const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
-            const tid = ac ? setTimeout(() => ac.abort(), waitRefresh ? 8500 : 2500) : null;
+            const timeoutMs = waitRefresh ? 8500 : (!state.accounts?.length ? 5000 : 2500);
+            const tid = ac ? setTimeout(() => ac.abort(), timeoutMs) : null;
             const r = await agyFetch(apiH() + "/api/multi-account/state" + qs, ac ? { signal: ac.signal } : undefined);
             if (tid) clearTimeout(tid);
             if (r && r.ok) {

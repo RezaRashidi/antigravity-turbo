@@ -160,9 +160,12 @@ func (d *DaemonServer) trySyncNativeWhenEmpty() bool {
 		return false
 	}
 	accounts.InvalidateCache()
+	d.EmitUIEvent(UIEvent{Type: "accounts_updated", Reason: "native_sync"})
+	d.getUIBridge().publish(uiBridgeEvent{Type: "accounts_updated", Provider: "google_oauth"})
 	go func() {
 		_, _ = accounts.RefreshAll(false)
 		accounts.InvalidateCache()
+		d.EmitUIEvent(UIEvent{Type: "accounts_updated", Reason: "native_sync_refreshed"})
 	}()
 	return true
 }
@@ -175,9 +178,12 @@ func (d *DaemonServer) captureNativeBearerAsync(authHdr string) {
 		hc = cli
 	}
 	if em, imported := accounts.CaptureNativeBearerAccount(ctx, hc, authHdr); imported && em != "" {
+		d.EmitUIEvent(UIEvent{Type: "accounts_updated", ToAccount: em, Reason: "native_bearer_capture"})
+		d.getUIBridge().publish(uiBridgeEvent{Type: "accounts_updated", Provider: "google_oauth", Email: em})
 		go func(target string) {
 			_, _ = accounts.RefreshAccount(target, false)
 			accounts.InvalidateCache()
+			d.EmitUIEvent(UIEvent{Type: "accounts_updated", ToAccount: target, Reason: "native_bearer_refreshed"})
 			d.getUIBridge().publish(uiBridgeEvent{Type: "accounts_updated", Provider: "google_oauth", Email: target})
 		}(em)
 	}

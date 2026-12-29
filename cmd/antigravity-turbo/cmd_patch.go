@@ -103,7 +103,7 @@ func newPatchCmd(appDirOv, ideDirOv *string) *cobra.Command {
 					return fmt.Errorf("Antigravity IDE not found (checked %s)", ideInfo.Dir)
 				}
 			}
-			_, _ = accounts.SyncNativeAccounts()
+			_ = accounts.SyncNativeAccountsAndNotify()
 			paths.ChownToSudoOwner(paths.ConfigDir())
 			return nil
 		},

@@ -83,7 +83,7 @@ func (d *DaemonServer) handleAccountState(w http.ResponseWriter, r *http.Request
 			accounts.InvalidateCache()
 		} else {
 			go func(target string, f bool) {
-				_, _ = accounts.SyncNativeAccounts()
+				imp, _ := accounts.SyncNativeAccounts()
 				accounts.InvalidateCache()
 				d.refreshNonGoogleAccounts(context.Background(), target)
 				if target != "" {
@@ -92,6 +92,10 @@ func (d *DaemonServer) handleAccountState(w http.ResponseWriter, r *http.Request
 					_, _ = accounts.RefreshAll(f)
 				}
 				accounts.InvalidateCache()
+				if imp > 0 {
+					d.EmitUIEvent(UIEvent{Type: "accounts_updated", Reason: "native_sync"})
+					d.getUIBridge().publish(uiBridgeEvent{Type: "accounts_updated", Provider: "google_oauth"})
+				}
 			}(em, force)
 		}
 	}

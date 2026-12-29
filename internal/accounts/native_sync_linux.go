@@ -4,6 +4,7 @@ package accounts
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -18,13 +19,25 @@ type secretServiceSecret struct {
 	ContentType string
 }
 
+func resolveLinuxSessionBusAddr() string {
+	if addr := strings.TrimSpace(os.Getenv("DBUS_SESSION_BUS_ADDRESS")); addr != "" {
+		return addr
+	}
+	sock := fmt.Sprintf("/run/user/%d/bus", os.Getuid())
+	if st, err := os.Stat(sock); err == nil && !st.IsDir() {
+		return "unix:path=" + sock
+	}
+	return ""
+}
+
 // discoverOSKeyringCandidates reads unlocked Antigravity/Jetski OAuth entries from Linux D-Bus Secret Service
 // (GNOME Keyring / KWallet) with a strict timeout and NEVER triggers interactive unlock prompts.
 func discoverOSKeyringCandidates() []nativeAccountCandidate {
 	if os.Getenv("ANTIGRAVITY_TEST") == "1" || shouldSkipNativeSyncForIsolatedTest() {
 		return nil
 	}
-	if strings.TrimSpace(os.Getenv("DBUS_SESSION_BUS_ADDRESS")) == "" {
+	busAddr := resolveLinuxSessionBusAddr()
+	if busAddr == "" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
@@ -35,7 +48,7 @@ func discoverOSKeyringCandidates() []nativeAccountCandidate {
 	}
 	ch := make(chan result, 1)
 	go func() {
-		ch <- result{cands: readLinuxSecretServiceCandidates(ctx)}
+		ch <- result{cands: readLinuxSecretServiceCandidates(ctx, busAddr)}
 	}()
 	select {
 	case res := <-ch:
@@ -45,8 +58,8 @@ func discoverOSKeyringCandidates() []nativeAccountCandidate {
 	}
 }
 
-func readLinuxSecretServiceCandidates(ctx context.Context) []nativeAccountCandidate {
-	conn, err := dbus.SessionBusPrivate()
+func readLinuxSecretServiceCandidates(ctx context.Context, busAddr string) []nativeAccountCandidate {
+	conn, err := dbus.Dial(busAddr)
 	if err != nil {
 		return nil
 	}

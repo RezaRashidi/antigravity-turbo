@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/checksums"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/installer"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
@@ -159,8 +160,10 @@ func (s *AppState) syncOrApplyPatches(scope string, force bool) (string, error) 
 		}
 	}
 	if len(msgs) == 0 && len(upToDate) > 0 {
+		_ = accounts.SyncNativeAccountsAndNotify()
 		return "Already up to date: " + strings.Join(upToDate, " | "), nil
 	}
+	_ = accounts.SyncNativeAccountsAndNotify()
 	if os.Getenv("ANTIGRAVITY_TEST") != "1" {
 		if _, sErr := shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, TurboExe: preferredShortcutTurboExe(), AppDir: appOv, IDEDir: ideOv}); sErr != nil {
 			return "", fmt.Errorf("shortcut apply failed: %w", sErr)

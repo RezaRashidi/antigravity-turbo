@@ -50,6 +50,36 @@ func ensureActiveBindingForNativeImport(email string) {
 	}
 }
 
+// SyncNativeAccountsAndNotify imports natively logged-in App/IDE accounts, invalidates the local
+// snapshot cache, and nudges any already-running loopback daemon so Account Selectors refresh immediately.
+func SyncNativeAccountsAndNotify() int {
+	imp, err := SyncNativeAccounts()
+	if err != nil {
+		return 0
+	}
+	InvalidateCache()
+	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
+		return imp
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, RouterBaseURL()+"/api/multi-account/state?refresh=1", nil)
+		if rErr != nil {
+			return
+		}
+		if tok := ReadRouterSessionToken(); tok != "" {
+			req.Header.Set("X-Agy-Session-Token", tok)
+		}
+		resp, dErr := httpClient(2 * time.Second).Do(req)
+		if dErr == nil && resp != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			_ = resp.Body.Close()
+		}
+	}()
+	return imp
+}
+
 // CaptureNativeBearerAccount acts as a last-resort safety net when accounts/ is empty
 // yet language_server is already authenticated and sending a valid Bearer ya29.* token.
 // It first triggers SyncNativeAccounts(); if still empty, it resolves the signed-in email via

@@ -355,14 +355,20 @@ func isTrustedDesktopSchemeOrigin(orig string) bool {
 	}
 }
 
-// isBlockedCrossSite rejects Sec-Fetch-Site: cross-site for web origins (http/https),
-// while permitting trusted Electron desktop schemes (vscode-file://, vscode-webview://)
-// whose requests to 127.0.0.1 Chromium marks as cross-site due to scheme/host difference.
+// isBlockedCrossSite rejects Sec-Fetch-Site: cross-site for non-local web origins,
+// while permitting trusted Electron desktop schemes (vscode-file://, vscode-webview://, file://, app://)
+// and verified loopback origins (http://localhost:*, http://127.0.0.1:*, http://[::1]:*) where
+// Chromium marks localhost <-> 127.0.0.1 or vscode-file <-> 127.0.0.1 as cross-site.
+// Non-local origins, "null", and missing Origin with Sec-Fetch-Site: cross-site remain fail-closed.
 func isBlockedCrossSite(r *http.Request) bool {
 	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
 		return false
 	}
-	return !isTrustedDesktopSchemeOrigin(strings.TrimSpace(r.Header.Get("Origin")))
+	orig := strings.TrimSpace(r.Header.Get("Origin"))
+	if orig == "" {
+		return true
+	}
+	return !isAllowedLocalOrigin(orig)
 }
 
 func isAllowedLocalOrigin(orig string) bool {
@@ -472,6 +478,8 @@ func (d *DaemonServer) Start(ctx context.Context) (string, error) {
 	go func() {
 		if imp, sErr := accounts.SyncNativeAccounts(); sErr == nil && imp > 0 {
 			accounts.InvalidateCache()
+			d.EmitUIEvent(UIEvent{Type: "accounts_updated", Reason: "native_sync"})
+			d.getUIBridge().publish(uiBridgeEvent{Type: "accounts_updated", Provider: "google_oauth"})
 		}
 	}()
 	go func() { _ = usage.LivePricingSync(ctx) }()

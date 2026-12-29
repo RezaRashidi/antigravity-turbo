@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/checksums"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/installer"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
@@ -180,10 +181,16 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 			if req.Target == "ide" {
 				dir := paths.DetectIDE(req.Dir).Dir
 				_, err := patcher.PatchIDE(dir, req.Patches, req.Force)
+				if err == nil {
+					_ = accounts.SyncNativeAccountsAndNotify()
+				}
 				return err
 			}
 			dir := paths.DetectApp(req.Dir).Dir
 			_, err := patcher.PatchApp(dir, req.Patches, req.Force)
+			if err == nil {
+				_ = accounts.SyncNativeAccountsAndNotify()
+			}
 			return err
 		})
 		writeJSON(w, 200, map[string]any{"ok": ok})

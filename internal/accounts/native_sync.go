@@ -1,7 +1,6 @@
 package accounts
 
 import (
-	"bytes"
 	"encoding/json"
 	"io"
 	"os"
@@ -23,6 +22,8 @@ type nativeAccountCandidate struct {
 	ExpiryTimestamp int64
 	IDToken         string
 	AuthMethod      string
+	ClientID        string
+	Unified         bool
 	SourcePath      string
 }
 
@@ -111,6 +112,12 @@ func SyncNativeAccounts() (int, error) {
 			if c.IDToken != "" {
 				doc["id_token"] = c.IDToken
 			}
+			if c.ClientID != "" {
+				doc["client_id"] = c.ClientID
+			}
+			if c.Unified {
+				doc["unified"] = true
+			}
 			dst := filepath.Join(dir, sanitizeAccountFilename(em)+".json")
 			unlock := lockAccountPath(dst)
 			wErr := writeJSONFileAtomic(dst, doc)
@@ -177,8 +184,15 @@ func mergeNativeCandidateIntoDoc(doc map[string]any, c nativeAccountCandidate) b
 		changed = true
 	}
 	if prevName, _ := doc["name"].(string); c.Name != "" && prevName == "" {
-		doc["name"] = c.Name
-		changed = true
+		doc["name"], changed = c.Name, true
+	}
+	if prevCID, _ := doc["client_id"].(string); c.ClientID != "" && prevCID == "" {
+		doc["client_id"], changed = c.ClientID, true
+	}
+	if c.Unified {
+		if _, hasU := doc["unified"]; !hasU {
+			doc["unified"], changed = true, true
+		}
 	}
 	if changed {
 		doc["token"] = tokMap
@@ -410,89 +424,6 @@ func parseAntigravityStatePbtxt(fp string) (nativeAccountCandidate, bool) {
 		cand.Email = extractEmailFromJWT(cand.IDToken)
 	}
 	if !strings.Contains(cand.Email, "@") || (cand.AccessToken == "" && cand.RefreshToken == "") {
-		return nativeAccountCandidate{}, false
-	}
-	return cand, true
-}
-
-type jetskiTokenFields struct {
-	Email        string `json:"email"`
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	TokenType    string `json:"token_type"`
-	ExpiryTS     int64  `json:"expiry_timestamp"`
-	ExpiryAny    any    `json:"expiry"`
-}
-
-func parseJetskiTokenFile(fp string) (nativeAccountCandidate, bool) {
-	raw, err := os.ReadFile(fp)
-	if err != nil {
-		return nativeAccountCandidate{}, false
-	}
-	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
-	var obj struct {
-		jetskiTokenFields
-		IDTokenEmail string             `json:"id_token_email"`
-		Name         string             `json:"name"`
-		IDToken      string             `json:"id_token"`
-		AuthMethod   string             `json:"auth_method"`
-		Token        *jetskiTokenFields `json:"token"`
-	}
-	if json.Unmarshal(raw, &obj) != nil {
-		return nativeAccountCandidate{}, false
-	}
-	em := nonEmptyOr(obj.Email, obj.IDTokenEmail)
-	if em == "" && obj.Token != nil {
-		em = strings.TrimSpace(obj.Token.Email)
-	}
-	if em == "" && obj.IDToken != "" {
-		em = extractEmailFromJWT(obj.IDToken)
-	}
-	if em == "" {
-		return nativeAccountCandidate{}, false
-	}
-	accTok, refTok, tokType, exp := obj.AccessToken, obj.RefreshToken, obj.TokenType, obj.ExpiryTS
-	if exp == 0 && obj.ExpiryAny != nil {
-		exp = parseAnyExpiryTimestamp(obj.ExpiryAny)
-	}
-	if t := obj.Token; t != nil {
-		accTok, refTok, tokType = nonEmptyOr(t.AccessToken, accTok), nonEmptyOr(t.RefreshToken, refTok), nonEmptyOr(t.TokenType, tokType)
-		if t.ExpiryTS > 0 {
-			exp = t.ExpiryTS
-		} else if t.ExpiryAny != nil {
-			if e := parseAnyExpiryTimestamp(t.ExpiryAny); e > 0 {
-				exp = e
-			}
-		}
-	}
-	if accTok == "" && refTok == "" {
-		return nativeAccountCandidate{}, false
-	}
-	if exp > 1e12 {
-		exp /= 1000
-	}
-	return nativeAccountCandidate{Email: em, Name: strings.TrimSpace(obj.Name), AccessToken: accTok, RefreshToken: refTok, TokenType: tokType, ExpiryTimestamp: exp, IDToken: obj.IDToken, AuthMethod: obj.AuthMethod, SourcePath: fp}, true
-}
-
-func parseStateVscdbAccount(dbPath string) (nativeAccountCandidate, bool) {
-	items, err := readSQLiteItemTableKeys(dbPath, []string{"antigravityAuthStatus", "antigravityUnifiedStateSync.oauthToken"})
-	if err != nil {
-		return nativeAccountCandidate{}, false
-	}
-	cand := nativeAccountCandidate{SourcePath: dbPath, AuthMethod: "oauth"}
-	if authRaw := items["antigravityAuthStatus"]; authRaw != "" {
-		var authObj struct{ Name, Email, APIKey string }
-		if json.Unmarshal([]byte(authRaw), &authObj) == nil {
-			cand.Email, cand.Name = strings.TrimSpace(authObj.Email), strings.TrimSpace(authObj.Name)
-			if strings.HasPrefix(authObj.APIKey, "ya29.") {
-				cand.AccessToken = authObj.APIKey
-			}
-		}
-	}
-	if oauthB64 := items["antigravityUnifiedStateSync.oauthToken"]; oauthB64 != "" {
-		applyUnifiedOAuthValue(&cand, oauthB64)
-	}
-	if cand.Email == "" || (cand.AccessToken == "" && cand.RefreshToken == "") {
 		return nativeAccountCandidate{}, false
 	}
 	return cand, true
