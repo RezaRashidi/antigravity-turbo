@@ -212,3 +212,62 @@ test('admin_users_profiles sortUserRows sorts cleanly by 5h, weekly, pct, stream
     assert.deepEqual(ids('streams_desc'), ['charlie', 'bravo', 'alpha']);
     assert.deepEqual(ids('username_asc'), ['alpha', 'bravo', 'charlie']);
 });
+
+test('all admin UI bundles render overview (with live stream speeds), users, and usage tabs without ReferenceError', () => {
+    const { NS, sandbox } = loadAdminCore();
+    const webDir = path.join(__dirname, '..', 'internal', 'enterprise', 'web');
+    for (const f of ['admin_overview_upstream.js', 'admin_users_profiles.js', 'admin_ops_security.js']) {
+        vm.runInNewContext(fs.readFileSync(path.join(webDir, f), 'utf8'), sandbox, { filename: f });
+    }
+    NS.state.authed = true;
+    NS.state.username = 'admin';
+    NS.state.overview = {
+        active_streams: 3,
+        active_stream_users: 2,
+        live_streams: [
+            { user_id: 'u1', username: 'alice', model_id: 'gemini-4-neon-high', upstream_account: 'up@example.com', elapsed_sec: 8, live_tok_per_sec: 100, est_tokens: 800, exact_tokens: false, waiting_content: false },
+            { user_id: 'u1', username: 'alice', model_id: 'gemini-4-neon-high', upstream_account: 'up@example.com', elapsed_sec: 8, live_tok_per_sec: 100, est_tokens: 800, exact_tokens: false, waiting_content: false },
+            { user_id: 'u2', username: 'bob', model_id: 'gemini-helium-high', upstream_account: 'up@example.com', elapsed_sec: 4, waiting_content: true },
+        ],
+    };
+    NS.state.usageSummary = {
+        totals: {
+            requests: 10, input_tokens: 10000, cache_read_tokens: 8000, output_tokens: 1000, thoughts_tokens: 200,
+            effective_tokens: 2500, e2e_tok_per_sec: 119.0, decode_tok_per_sec: 218.3, avg_ttft_ms: 4309, p50_ttft_ms: 2500,
+            peak_concurrent: 3, exclude_utility: true,
+        },
+        by_model: [{ key: 'gemini-4-neon-high', requests: 10, input_tokens: 10000, cache_hit_pct: 80, p50_ttft_ms: 2500, e2e_tok_per_sec: 119.0, effective_tokens: 2500, cache_savings_usd: 0.1 }],
+        by_upstream: [{ key: 'up@example.com', requests: 10, input_tokens: 10000, cache_hit_pct: 80, p50_ttft_ms: 2500, e2e_tok_per_sec: 119.0, effective_tokens: 2500, cache_savings_usd: 0.1 }],
+        timeline: [],
+        ultra_burn: [],
+    };
+    NS.state.usageTurns = {
+        total: 1, page: 1, limit: 50,
+        rows: [{ id: 1, username: 'alice', model_id: 'gemini-4-neon-high', input_tokens: 1000, cache_read_tokens: 800, output_tokens: 200, thoughts_tokens: 50, effective_tokens: 300, cache_hit_pct: 80, cache_status: 'HIT', ttft_ms: 2500, tok_per_sec: 119.0, status_code: 200, created_at: '2026-12-29T12:00:00Z' }],
+    };
+
+    const collectText = (n) => {
+        if (!n) return '';
+        let out = n.textContent || '';
+        for (const c of (n.children || [])) out += ' ' + collectText(c);
+        return out;
+    };
+
+    NS.state.tab = 'overview';
+    NS.render();
+    const ovText = collectText(NS.app);
+    assert.match(ovText, /Live Active Streams \(3\)/);
+    assert.match(ovText, /~200 tok\/s total/);
+    assert.match(ovText, /thinking 4s/);
+
+    NS.state.tab = 'usage';
+    NS.state.usageSubTab = 'analytics';
+    NS.render();
+    const usText = collectText(NS.app);
+    assert.match(usText, /119\.0 tok\/s/);
+    assert.match(usText, /TTFT p50 2500ms/);
+
+    NS.state.usageSubTab = 'turns';
+    NS.render();
+    assert.match(collectText(NS.app), /119\.0t\/s e2e/);
+});

@@ -9,6 +9,7 @@
     copyText,
     renderPoolQuotaGrid,
     statCard,
+    fmtTok,
     fmtM,
     setMsg,
     syncRouteHash,
