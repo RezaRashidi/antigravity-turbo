@@ -21,6 +21,10 @@ import (
 
 func TestAiCodeGRPCBidiStreamAndTrailers(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_TEST", "1")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(home, ".config", "antigravity"))
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(home, ".config", "antigravity", "accounts"))
 
 	// Upstream HTTPS+HTTP/2 gRPC server simulating aicode.googleapis.com:443
 	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -158,6 +162,7 @@ func TestDualStackTLSMuxForVoiceChat(t *testing.T) {
 	cfgDir := filepath.Join(home, ".config", "antigravity")
 	t.Setenv("HOME", home)
 	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(cfgDir, "accounts"))
 	t.Setenv("SSL_CERT_FILE", "")
 
 	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

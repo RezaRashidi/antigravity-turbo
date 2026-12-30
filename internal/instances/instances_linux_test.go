@@ -98,3 +98,30 @@ func TestInstancesLifecycleCreateListModesAndRemove(t *testing.T) {
 		t.Fatalf("Remove dev2 failed: %v", err)
 	}
 }
+
+func TestApplySkillsModeKeyringMarkerGuard(t *testing.T) {
+	home := t.TempDir()
+	prof := filepath.Join(home, ".antigravity-profile-app-test")
+	marker := filepath.Join(prof, ".gemini", "cache", "antigravity-keyring-unavailable")
+	_ = os.MkdirAll(filepath.Dir(marker), 0o755)
+	_ = os.WriteFile(marker, nil, 0o644)
+
+	// Without any native token file, applySkillsMode must remove stale marker rather than blinding keyring.
+	if err := applySkillsMode(home, prof, "app", "shared"); err != nil {
+		t.Fatalf("applySkillsMode without token failed: %v", err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("expected stale keyring-unavailable marker removed when no token file exists")
+	}
+
+	// Once a native token file exists, applySkillsMode creates the marker to prevent unlock popups.
+	tokFile := filepath.Join(home, ".gemini", "jetski-standalone-oauth-token")
+	_ = os.MkdirAll(filepath.Dir(tokFile), 0o755)
+	_ = os.WriteFile(tokFile, []byte(`{"token":{"refresh_token":"1//test"}}`), 0o600)
+	if err := applySkillsMode(home, prof, "app", "shared"); err != nil {
+		t.Fatalf("applySkillsMode with token failed: %v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("expected keyring-unavailable marker created when native token file exists: %v", err)
+	}
+}

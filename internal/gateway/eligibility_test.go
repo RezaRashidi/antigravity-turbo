@@ -130,3 +130,39 @@ func TestRecoverNativeLoadCodeAssistJSON_UnconditionalDiagLog(t *testing.T) {
 		t.Fatalf("expected unconditional structural diag entries in errors.jsonl, got:\n%s", txt)
 	}
 }
+
+func TestOnboardingOrigAuthPassthroughAnd403VerifyRetry(t *testing.T) {
+	googleCand := &accounts.RawAccountRecord{Email: "user1@example.com", Provider: "google_oauth"}
+	customCand := &accounts.RawAccountRecord{Email: "custom@example.com", Provider: "openai_compat"}
+	origTok := "Bearer ya29.fresh-onboarding-token"
+
+	if !shouldPreferOrigAuthForOnboarding("/v1internal:onboardUser", origTok, googleCand) {
+		t.Fatalf("expected onboardUser with fresh ya29 token to prefer caller origAuth")
+	}
+	if !shouldPreferOrigAuthForOnboarding("/v1internal/operations/op-123", origTok, nil) {
+		t.Fatalf("expected /operations/ with fresh ya29 token to prefer caller origAuth")
+	}
+	if shouldPreferOrigAuthForOnboarding("/v1internal:onboardUser", origTok, customCand) {
+		t.Fatalf("expected non-Google provider not to prefer origAuth on onboardUser")
+	}
+	if shouldPreferOrigAuthForOnboarding("/v1internal:loadCodeAssist", origTok, googleCand) {
+		t.Fatalf("expected loadCodeAssist to keep pool account as primary for account switching")
+	}
+
+	verifyErr := []byte(`{"error":{"code":403,"message":"Verify your account to continue.","details":[{"reason":"VALIDATION_REQUIRED"}]}}`)
+	if !shouldRetryOrigAuthOn403Verify(403, "/v1internal:loadCodeAssist", verifyErr, false, origTok, "Bearer ya29.pool-token") {
+		t.Fatalf("expected 403 VALIDATION_REQUIRED on loadCodeAssist to retry with caller origAuth")
+	}
+	if !shouldRetryOrigAuthOn403Verify(403, "/v1internal:retrieveUserQuotaSummary", verifyErr, false, origTok, "Bearer ya29.pool-token") {
+		t.Fatalf("expected 403 VALIDATION_REQUIRED on retrieveUserQuotaSummary to retry with caller origAuth")
+	}
+	if shouldRetryOrigAuthOn403Verify(403, "/v1internal:loadCodeAssist", verifyErr, true, origTok, "Bearer ya29.pool-token") {
+		t.Fatalf("expected already-retried 403 not to loop")
+	}
+	if shouldRetryOrigAuthOn403Verify(403, "/v1internal:generateContent", verifyErr, false, origTok, "Bearer ya29.pool-token") {
+		t.Fatalf("expected non-eligibility RPC not to retry origAuth")
+	}
+	if shouldPersistRuntimeUnhealthy(403, "verify_required", true, false, nil) {
+		t.Fatalf("expected 403 from origAuth never to mark pool candidate unhealthy")
+	}
+}

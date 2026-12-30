@@ -214,6 +214,28 @@ func applyHistoryMode(home, profDir, kind, mode, skillsMode string) error {
 	return nil
 }
 
+func hasNativeTokenFile(dir string) bool {
+	for _, name := range []string{"jetski-standalone-oauth-token", "jetski-standalone-oauth-token-unified"} {
+		if info, err := os.Stat(filepath.Join(dir, name)); err == nil && !info.IsDir() && info.Size() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func syncKeyringUnavailableMarker(cacheDir string, tokenDirs ...string) {
+	marker := filepath.Join(cacheDir, "antigravity-keyring-unavailable")
+	for _, dir := range tokenDirs {
+		if hasNativeTokenFile(dir) {
+			_ = os.MkdirAll(cacheDir, 0o755)
+			_ = os.WriteFile(marker, nil, 0o644)
+			return
+		}
+	}
+	// Never blind language_server to a live OS keyring when file-based token storage is empty.
+	_ = os.Remove(marker)
+}
+
 func applySkillsMode(home, profDir, kind, mode string) error {
 	sharedGemini := filepath.Join(home, ".gemini")
 	sharedConfig := filepath.Join(sharedGemini, "config")
@@ -250,13 +272,11 @@ func applySkillsMode(home, profDir, kind, mode string) error {
 	}
 	if kind == "ide" {
 		gemide := filepath.Join(profDir, ".gemide")
-		_ = os.MkdirAll(filepath.Join(gemide, "cache"), 0o755)
-		_ = os.WriteFile(filepath.Join(gemide, "cache", "antigravity-keyring-unavailable"), nil, 0o644)
+		syncKeyringUnavailableMarker(filepath.Join(gemide, "cache"), gemide, profGemini, filepath.Join(home, ".gemini"))
 		_ = forceSymlink("../.gemini/config", filepath.Join(gemide, "config"))
 		_ = forceSymlink("../.gemini/GEMINI.md", filepath.Join(gemide, "GEMINI.md"))
 	} else {
-		_ = os.MkdirAll(filepath.Join(profGemini, "cache"), 0o755)
-		_ = os.WriteFile(filepath.Join(profGemini, "cache", "antigravity-keyring-unavailable"), nil, 0o644)
+		syncKeyringUnavailableMarker(filepath.Join(profGemini, "cache"), profGemini, filepath.Join(home, ".gemini"))
 	}
 	return nil
 }

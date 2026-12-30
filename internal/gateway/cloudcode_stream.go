@@ -27,32 +27,7 @@ func (d *DaemonServer) googleRefreshHTTPClient() *http.Client {
 
 func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, cand *accounts.RawAccountRecord, prevEmail string, reqBody bodySegments, reqPath string, isModelList, isSSE bool, store *accounts.CachedStore, meta GenerateRequest, wd *StreamWatchdog) (bool, error) {
 	targetURL := d.getUpstreamOriginForPath(reqPath) + reqPath
-	acctEmail := "Primary (Native)"
-	var authHeader string
-	if cand != nil && (cand.Provider == "google_oauth" || cand.Provider == "") {
-		acctEmail = cand.Email
-		tok := cand.AccessToken.Raw()
-		if tok == "" || (!cand.Expiry.IsZero() && time.Until(cand.Expiry) < 2*time.Minute) {
-			if fresh, rErr := accounts.RefreshGoogleTokenSingleflight(r.Context(), d.googleRefreshHTTPClient(), cand, false); rErr == nil && fresh != "" {
-				tok = fresh
-			}
-		}
-		if tok != "" {
-			authHeader = "Bearer " + tok
-		}
-	} else if cand != nil && store != nil {
-		for _, g := range store.Ordered {
-			if (g.Provider == "google_oauth" || g.Provider == "") && g.AccessToken.Raw() != "" {
-				acctEmail = g.Email
-				authHeader = "Bearer " + g.AccessToken.Raw()
-				break
-			}
-		}
-	}
-	origAuthHeader := strings.TrimSpace(r.Header.Get("Authorization"))
-	if authHeader == "" {
-		authHeader = origAuthHeader
-	}
+	acctEmail, authHeader, origAuthHeader, preferOrigAuth := d.resolveGoogleForwardAuth(r.Context(), r, cand, reqPath, store)
 
 	isGenRPC := strings.Contains(reqPath, "streamGenerateContent") || strings.Contains(reqPath, "generateContent")
 	start := time.Now()
@@ -87,7 +62,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			gzipPayload = gz
 		}
 	}
-	resetRetried, origAuthRetried, usingOrigAuth, refreshedOn401 := false, false, authHeader == origAuthHeader && origAuthHeader != "" && cand == nil, false
+	resetRetried, origAuthRetried, usingOrigAuth, refreshedOn401 := false, false, authHeader == origAuthHeader && origAuthHeader != "" && (cand == nil || preferOrigAuth), false
 	var lastRefreshErr error
 	transient5xxTries := 0
 	d.syncNetworkTopology(netprobe.Discover())
@@ -229,6 +204,10 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 						transient5xxTries++
 						return true, false, nil
 					}
+				}
+				if shouldRetryOrigAuthOn403Verify(resp.StatusCode, reqPath, errRaw, origAuthRetried, origAuthHeader, authHeader) {
+					origAuthRetried, usingOrigAuth, authHeader, acctEmail = true, true, origAuthHeader, "Primary (Native)"
+					return true, false, nil
 				}
 				if recoverNativeEligibilityHTTPError(w, reqPath, resp.StatusCode, errRaw, cand) || maybeWriteInsufficientScopePassThrough(w, reqPath, resp, errRaw) {
 					finishStream("")

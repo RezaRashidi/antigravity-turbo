@@ -1,9 +1,11 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 )
@@ -118,6 +120,65 @@ func recoverNativeEligibilityHTTPError(w http.ResponseWriter, reqPath string, st
 func isLoadCodeAssistRPC(reqPath string) bool {
 	p := strings.SplitN(reqPath, "?", 2)[0]
 	return strings.Contains(p, "loadCodeAssist")
+}
+
+func (d *DaemonServer) resolveGoogleForwardAuth(ctx context.Context, r *http.Request, cand *accounts.RawAccountRecord, reqPath string, store *accounts.CachedStore) (acctEmail, authHeader, origAuthHeader string, preferOrig bool) {
+	acctEmail = "Primary (Native)"
+	if cand != nil && (cand.Provider == "google_oauth" || cand.Provider == "") {
+		acctEmail = cand.Email
+		tok := cand.AccessToken.Raw()
+		if tok == "" || (!cand.Expiry.IsZero() && time.Until(cand.Expiry) < 2*time.Minute) {
+			if fresh, rErr := accounts.RefreshGoogleTokenSingleflight(ctx, d.googleRefreshHTTPClient(), cand, false); rErr == nil && fresh != "" {
+				tok = fresh
+			}
+		}
+		if tok != "" {
+			authHeader = "Bearer " + tok
+		}
+	} else if cand != nil && store != nil {
+		for _, g := range store.Ordered {
+			if (g.Provider == "google_oauth" || g.Provider == "") && g.AccessToken.Raw() != "" {
+				acctEmail = g.Email
+				authHeader = "Bearer " + g.AccessToken.Raw()
+				break
+			}
+		}
+	}
+	origAuthHeader = strings.TrimSpace(r.Header.Get("Authorization"))
+	preferOrig = shouldPreferOrigAuthForOnboarding(reqPath, origAuthHeader, cand)
+	if preferOrig {
+		return "Primary (Native)", origAuthHeader, origAuthHeader, true
+	}
+	if authHeader == "" {
+		authHeader = origAuthHeader
+	}
+	return acctEmail, authHeader, origAuthHeader, false
+}
+
+func isOnboardingIdentityRPC(reqPath string) bool {
+	p := strings.SplitN(reqPath, "?", 2)[0]
+	return strings.Contains(p, "onboardUser") || strings.Contains(p, "/operations/")
+}
+
+// shouldPreferOrigAuthForOnboarding keeps the caller's fresh OAuth bearer token on
+// onboarding RPCs so a pool account (possibly flagged verify_required) never hijacks login.
+func shouldPreferOrigAuthForOnboarding(reqPath, origAuthHeader string, cand *accounts.RawAccountRecord) bool {
+	if !isOnboardingIdentityRPC(reqPath) || !strings.HasPrefix(origAuthHeader, "Bearer ya29.") {
+		return false
+	}
+	return cand == nil || cand.Provider == "" || cand.Provider == "google_oauth"
+}
+
+// shouldRetryOrigAuthOn403Verify retries eligibility RPCs once with the caller's native
+// bearer token when the selected pool account returns 403 VALIDATION_REQUIRED.
+func shouldRetryOrigAuthOn403Verify(statusCode int, reqPath string, errRaw []byte, origAuthRetried bool, origAuthHeader, authHeader string) bool {
+	if statusCode != http.StatusForbidden || origAuthRetried || origAuthHeader == "" || origAuthHeader == authHeader {
+		return false
+	}
+	if !strings.HasPrefix(origAuthHeader, "Bearer ya29.") || !isEligibilityRPCPath(reqPath) {
+		return false
+	}
+	return accounts.ClassifyGoogleHTTPStatus(statusCode, errRaw).Reason == "verify_required"
 }
 
 func writeSyntheticEligibilityPayload(w http.ResponseWriter, pathOnly, proj string, googleBypass bool) bool {
