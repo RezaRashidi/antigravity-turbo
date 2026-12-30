@@ -119,7 +119,7 @@ func SyncNativeAccounts() (int, error) {
 	imported := 0
 	for _, c := range filterSuppressedNativeCandidates(collectNativeCandidates()) {
 		em := strings.TrimSpace(c.Email)
-		if em == "" || !strings.Contains(em, "@") {
+		if em == "" || !strings.Contains(em, "@") || IsEnterpriseBridgeEmail(em) || IsEnterpriseBridgeToken(c.AccessToken) {
 			continue
 		}
 		k := strings.ToLower(em)

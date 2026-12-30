@@ -256,8 +256,33 @@ func isManualOrAutoProxyMode(mode string) bool {
 	}
 }
 
+func isSelfRouterProxyURL(u *url.URL) bool {
+	if u == nil || u.Host == "" {
+		return false
+	}
+	host := strings.Trim(strings.ToLower(u.Hostname()), "[]")
+	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+		return false
+	}
+	rp := strings.TrimSpace(os.Getenv("ANTIGRAVITY_ROUTER_PORT"))
+	if rp == "" {
+		rp = "41999"
+	}
+	return u.Port() == rp
+}
+
 func hasExplicitEnvProxy() bool {
-	return os.Getenv("HTTPS_PROXY") != "" || os.Getenv("https_proxy") != "" || os.Getenv("HTTP_PROXY") != "" || os.Getenv("http_proxy") != ""
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		v := strings.TrimSpace(os.Getenv(k))
+		if v == "" {
+			continue
+		}
+		if u, err := url.Parse(v); err == nil && isSelfRouterProxyURL(u) {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // hasExplicitConfiguredProxy reports whether an explicit user-configured proxy (config file or env var)
@@ -289,7 +314,11 @@ func envProxyFunc(req *http.Request) (*url.URL, error) {
 	if req == nil || req.URL == nil {
 		return nil, nil
 	}
-	return httpproxy.FromEnvironment().ProxyFunc()(req.URL)
+	u, err := httpproxy.FromEnvironment().ProxyFunc()(req.URL)
+	if err == nil && isSelfRouterProxyURL(u) {
+		return nil, nil
+	}
+	return u, err
 }
 
 func isLoopbackEnvProxyAlive(pFn func(*http.Request) (*url.URL, error)) bool {

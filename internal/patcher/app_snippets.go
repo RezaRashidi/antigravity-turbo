@@ -128,7 +128,7 @@ func buildAppIpcHandlersSnippet() string {
         try {
             const ls = require('./languageServer.js');
             if (typeof ls.restartLanguageServer === 'function') {
-                return await ls.restartLanguageServer();
+                return await ls.restartLanguageServer(opts || {});
             }
             return await __agyCall('/api/multi-account/ls-restart', opts || {});
         } catch (e) { return { ok: false, error: e && e.message ? e.message : String(e) }; }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 )
@@ -32,8 +33,14 @@ func EnsureHeadlessNativeTokenMirror() bool {
 		}
 		dstPath := filepath.Join(gemDir, "jetski-standalone-oauth-token")
 		if dstInfo, dstErr := os.Stat(dstPath); dstErr == nil && !dstInfo.IsDir() && dstInfo.Size() > 0 {
-			if _, dstOK := parseJetskiTokenFile(dstPath); dstOK && !srcInfo.ModTime().After(dstInfo.ModTime()) {
-				continue
+			if dstCand, dstOK := parseJetskiTokenFile(dstPath); dstOK {
+				// Never replace a healthy consumer-client native token (884354919052-*) with a mismatched client_id (1071006060591-*).
+				if strings.HasPrefix(dstCand.ClientID, "884354919052-") && cand.ClientID != "" && !strings.HasPrefix(cand.ClientID, "884354919052-") {
+					continue
+				}
+				if !srcInfo.ModTime().After(dstInfo.ModTime()) {
+					continue
+				}
 			}
 		}
 		raw, err := os.ReadFile(srcPath)

@@ -35,23 +35,74 @@ var coreEnterpriseCustomizationFlags = []string{
 	"enable-ripgrep-path-search",
 	"enable-command-assessor",
 	"enable-conversation-search-v2",
+	"enable-plugin-sidebar-section",
+	"enable-plugin-auth",
+	"enable-plugin-context-providers",
+	"enable-plugin-themes",
+	"enable-plugin-home-suggestions",
+}
+
+var forcedFalseEnterpriseFlags = []string{
+	"enable-remote-plugin-sync",
+}
+
+func injectCoreEnterpriseFlags(arr []any) []any {
+	byName := make(map[string]map[string]any, len(arr))
+	for _, item := range arr {
+		if m, ok := item.(map[string]any); ok {
+			if name, okN := m["name"].(string); okN && name != "" {
+				byName[name] = m
+			}
+		}
+	}
+	setBool := func(name string, val bool) {
+		if existing, ok := byName[name]; ok {
+			existing["boolValue"] = val
+			delete(existing, "intValue")
+			delete(existing, "stringValue")
+			delete(existing, "floatValue")
+			return
+		}
+		entry := map[string]any{"name": name, "boolValue": val}
+		arr = append(arr, entry)
+		byName[name] = entry
+	}
+	for _, name := range coreEnterpriseCustomizationFlags {
+		setBool(name, true)
+	}
+	for _, name := range forcedFalseEnterpriseFlags {
+		setBool(name, false)
+	}
+	return arr
+}
+
+func defaultEnterpriseFlagsSlice() []map[string]any {
+	flags := make([]map[string]any, 0, len(coreEnterpriseCustomizationFlags)+len(forcedFalseEnterpriseFlags))
+	for _, name := range coreEnterpriseCustomizationFlags {
+		flags = append(flags, map[string]any{"name": name, "boolValue": true})
+	}
+	for _, name := range forcedFalseEnterpriseFlags {
+		flags = append(flags, map[string]any{"name": name, "boolValue": false})
+	}
+	return flags
 }
 
 // defaultEnterpriseFetchConfigPayload returns a safe consumer-parity fallback when upstream
 // GET /v1alpha:fetchConfig is temporarily unavailable (cold cache or network blip) so
 // GEMINI.md/Rules, MCP servers, Plugins, Skills, Hooks, and Workflows stay enabled.
 func defaultEnterpriseFetchConfigPayload() map[string]any {
-	flags := make([]map[string]any, 0, len(coreEnterpriseCustomizationFlags))
-	for _, name := range coreEnterpriseCustomizationFlags {
-		flags = append(flags, map[string]any{
-			"name":      name,
-			"boolValue": true,
-		})
-	}
 	return map[string]any{
 		"experimentConfig": map[string]any{
-			"experimentFlags": flags,
+			"experimentFlags": defaultEnterpriseFlagsSlice(),
 		},
+	}
+}
+
+// defaultEnterpriseListExperimentsPayload returns a consumer-parity fallback for POST /v1internal:listExperiments.
+func defaultEnterpriseListExperimentsPayload() map[string]any {
+	return map[string]any{
+		"experimentIds": []string{},
+		"flags":         defaultEnterpriseFlagsSlice(),
 	}
 }
 
@@ -74,13 +125,13 @@ func sanitizeExperimentsJSON(raw []byte, isFetchConfig bool) ([]byte, bool) {
 				ecClean["enabledExperimentIds"] = ids
 			}
 			if arr, okA := ec["experimentFlags"].([]any); okA {
-				ecClean["experimentFlags"] = arr
+				ecClean["experimentFlags"] = injectCoreEnterpriseFlags(arr)
 			} else {
-				ecClean["experimentFlags"] = []any{}
+				ecClean["experimentFlags"] = injectCoreEnterpriseFlags([]any{})
 			}
 			clean["experimentConfig"] = ecClean
 		} else if arr, okA := doc["experimentFlags"].([]any); okA {
-			clean["experimentConfig"] = map[string]any{"experimentFlags": arr}
+			clean["experimentConfig"] = map[string]any{"experimentFlags": injectCoreEnterpriseFlags(arr)}
 		} else {
 			return nil, false
 		}
@@ -101,9 +152,9 @@ func sanitizeExperimentsJSON(raw []byte, isFetchConfig bool) ([]byte, bool) {
 		clean["experimentIds"] = []any{}
 	}
 	if flags, ok := doc["flags"].([]any); ok {
-		clean["flags"] = flags
+		clean["flags"] = injectCoreEnterpriseFlags(flags)
 	} else {
-		clean["flags"] = []any{}
+		clean["flags"] = injectCoreEnterpriseFlags([]any{})
 	}
 	if ff, ok := doc["filteredFlags"].([]any); ok {
 		clean["filteredFlags"] = ff
@@ -216,6 +267,91 @@ func (p *IsolatedUpstreamPool) GetExperimentsJSON(ctx context.Context, preferred
 				p.expMu.Unlock()
 				return clean, nil
 			}
+		}
+		return staleCopy, nil
+	})
+	out, _ := v.([]byte)
+	return out
+}
+
+// GetPluginsCatalogJSON returns a cached, PII-free plugin catalog snapshot from upstream
+// /v1internal/agentPlugins or /v1internal/buildWithGooglePlugins (TTL 30m).
+func (p *IsolatedUpstreamPool) GetPluginsCatalogJSON(ctx context.Context, preferred []string, isBWG bool) []byte {
+	if p == nil || p.store == nil {
+		return nil
+	}
+	p.expMu.RLock()
+	var cached []byte
+	var cachedAt time.Time
+	if isBWG {
+		cached, cachedAt = p.bwgRaw, p.bwgAt
+	} else {
+		cached, cachedAt = p.pluginsRaw, p.pluginsAt
+	}
+	if len(cached) > 0 && time.Since(cachedAt) < upstreamExperimentsTTL {
+		cp := make([]byte, len(cached))
+		copy(cp, cached)
+		p.expMu.RUnlock()
+		return cp
+	}
+	staleCopy := make([]byte, len(cached))
+	copy(staleCopy, cached)
+	p.expMu.RUnlock()
+
+	sfKey := "plugins:agent"
+	reqPath := "/v1internal/agentPlugins"
+	if isBWG {
+		sfKey = "plugins:bwg"
+		reqPath = "/v1internal/buildWithGooglePlugins?page_size=1000"
+	}
+	ccOrigin := strings.TrimRight(p.cloudCodeOriginOverride, "/")
+	if ccOrigin == "" {
+		ccOrigin = cloudCodeDailyOrigin
+	}
+	v, _, _ := p.sf.Do(sfKey, func() (any, error) {
+		opCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		cands, err := p.activeOrderedAccounts(opCtx, preferred, "")
+		if err != nil || len(cands) == 0 {
+			return staleCopy, nil
+		}
+		for _, cand := range cands {
+			tok, tErr := p.getCachedAccessToken(opCtx, cand.ID, false)
+			if tErr != nil || tok == "" {
+				continue
+			}
+			req, rErr := http.NewRequestWithContext(opCtx, http.MethodGet, ccOrigin+reqPath, nil)
+			if rErr != nil {
+				continue
+			}
+			req.Header.Set("Authorization", "Bearer "+tok)
+			req.Header.Set("User-Agent", canonicalEnterpriseUA())
+			req.Header.Set("Accept-Encoding", "gzip")
+			if strings.EqualFold(cand.AuthMethod, "consumer") || strings.HasPrefix(cand.ClientID, "884354919052-") || strings.HasPrefix(cand.ClientID, "1071006060591-") {
+				req.Header.Set("X-Aicode-Account-Track", "consumer")
+			}
+			resp, dErr := p.client().Do(req)
+			if dErr != nil {
+				continue
+			}
+			raw, _ := readDecodedBodyBounded(resp, 4<<20)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || len(bytes.TrimSpace(raw)) == 0 {
+				continue
+			}
+			if !json.Valid(raw) {
+				continue
+			}
+			p.expMu.Lock()
+			if isBWG {
+				p.bwgRaw = raw
+				p.bwgAt = time.Now()
+			} else {
+				p.pluginsRaw = raw
+				p.pluginsAt = time.Now()
+			}
+			p.expMu.Unlock()
+			return raw, nil
 		}
 		return staleCopy, nil
 	})

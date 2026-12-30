@@ -294,14 +294,28 @@ var serverLayerExperimentIDs = []string{
 	"enable-thinking-stall-watchdog",
 	"enable-notifications-settings",
 	"enable-conversation-search-v2",
+	"enable-plugin-sidebar-section",
+	"enable-plugin-auth",
+	"enable-plugin-context-providers",
+	"enable-plugin-themes",
+	"enable-plugin-home-suggestions",
+	"enable-mcp-plugin-auth",
+}
+
+var forcedFalseServerExperimentIDs = []string{
+	"enable-remote-plugin-sync",
 }
 
 func resolveServerExperimentBool(flags map[string]any, id string) bool {
-	if flags == nil {
-		return true
+	if flags != nil {
+		if b, ok := flags[id].(bool); ok {
+			return b
+		}
 	}
-	if b, ok := flags[id].(bool); ok {
-		return b
+	for _, f := range forcedFalseServerExperimentIDs {
+		if id == f {
+			return false
+		}
 	}
 	return true
 }
@@ -345,6 +359,9 @@ func upsertProtoFlagArray(arr []any, flags map[string]any) ([]any, bool) {
 	for _, id := range serverLayerExperimentIDs {
 		applyBool(id, resolveServerExperimentBool(flags, id))
 	}
+	for _, id := range forcedFalseServerExperimentIDs {
+		applyBool(id, resolveServerExperimentBool(flags, id))
+	}
 	if resolveServerExperimentBool(flags, "enable-conversation-forking") {
 		applyBool("enable-fork-provenance", true)
 		applyBool("enable-fork-with-subagents", true)
@@ -366,6 +383,13 @@ func upsertProtoFlagArray(arr []any, flags map[string]any) ([]any, bool) {
 func applyServerFlagMap(obj map[string]any, flags map[string]any) bool {
 	changed := false
 	for _, id := range serverLayerExperimentIDs {
+		enabled := resolveServerExperimentBool(flags, id)
+		if cur, ok := obj[id].(bool); !ok || cur != enabled {
+			obj[id] = enabled
+			changed = true
+		}
+	}
+	for _, id := range forcedFalseServerExperimentIDs {
 		enabled := resolveServerExperimentBool(flags, id)
 		if cur, ok := obj[id].(bool); !ok || cur != enabled {
 			obj[id] = enabled

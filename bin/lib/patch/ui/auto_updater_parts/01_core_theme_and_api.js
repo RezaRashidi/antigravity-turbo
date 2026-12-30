@@ -507,13 +507,14 @@ function renderToastSlot() {
 
 function findTurboMountPoint() {
     const rtlWrap = document.getElementById('rtl-topbar-wrapper');
-    if (rtlWrap && rtlWrap.parentElement) return { host: rtlWrap.parentElement, before: rtlWrap.nextElementSibling, isIdeStatus: false };
+    if (rtlWrap && rtlWrap.parentElement) return { host: rtlWrap.parentElement, before: rtlWrap.nextElementSibling, isIdeStatus: false, isFloating: false };
     const expWrap = document.getElementById('suite-flags-topbar-wrapper');
-    if (expWrap && expWrap.parentElement) return { host: expWrap.parentElement, before: expWrap, isIdeStatus: false };
+    if (expWrap && expWrap.parentElement) return { host: expWrap.parentElement, before: expWrap, isIdeStatus: false, isFloating: false };
     const moreBtn = document.querySelector('[data-testid="titlebar-more-actions"], [data-testid="install-editor"]');
-    if (moreBtn && moreBtn.parentElement) return { host: moreBtn.parentElement, before: moreBtn, isIdeStatus: false };
+    if (moreBtn && moreBtn.parentElement) return { host: moreBtn.parentElement, before: moreBtn, isIdeStatus: false, isFloating: false };
     const statusRight = document.querySelector('.part.statusbar .right-items, .part.statusbar .items-container.right-items, [id="workbench.parts.statusbar"] .right-items');
-    if (statusRight) return { host: statusRight, before: statusRight.firstElementChild, isIdeStatus: true };
+    if (statusRight) return { host: statusRight, before: statusRight.firstElementChild, isIdeStatus: true, isFloating: false };
+    if (document.body) return { host: document.body, before: null, isIdeStatus: false, isFloating: true };
     return null;
 }
 
@@ -521,7 +522,13 @@ function getOrMountButton() {
     ensureStyles();
     let wrap = document.getElementById('suite-turbo-topbar-wrapper');
     let btn = document.getElementById('suite-turbo-topbar-btn');
+    const place = findTurboMountPoint();
     if (btn && btn.isConnected) {
+        if (place && wrap && wrap.classList.contains('suite-turbo-floating') && !place.isFloating) {
+            wrap.classList.remove('suite-turbo-floating');
+            if (place.before && place.before.parentElement === place.host) place.host.insertBefore(wrap, place.before);
+            else place.host.appendChild(wrap);
+        }
         if (btn.dataset.agyHubBound === '1' && !btn.dataset.agyUpdaterSyncBound) {
             btn.dataset.agyUpdaterSyncBound = '1';
             btn.addEventListener('click', () => {
@@ -531,12 +538,12 @@ function getOrMountButton() {
         }
         return btn;
     }
-    const place = findTurboMountPoint();
     if (!place || !place.host) return null;
 
     if (!wrap) {
         wrap = domEl('div', {
             id: 'suite-turbo-topbar-wrapper',
+            className: place.isFloating ? 'suite-turbo-floating' : '',
             style: place.isIdeStatus ? 'display:inline-flex;align-items:center;height:100%;' : 'position:relative;display:inline-flex;align-items:center;app-region:no-drag;',
         });
         const bolt = buildBoltSvg(place.isIdeStatus ? 11 : 12);

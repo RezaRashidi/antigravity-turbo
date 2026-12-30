@@ -71,8 +71,11 @@ func TestSanitizeExperimentsJSONStripsPIIAndPreservesFlags(t *testing.T) {
 	if strings.Contains(string(cleanList), "upstream-secret") || strings.Contains(string(cleanList), "secret-gcp-123") {
 		t.Fatalf("PII leaked into sanitized listExperiments: %s", cleanList)
 	}
-	if gjson.GetBytes(cleanList, "flags.#").Int() != 2 || gjson.GetBytes(cleanList, "experimentIds.#").Int() != 2 {
+	if gjson.GetBytes(cleanList, "experimentIds.#").Int() != 2 || gjson.GetBytes(cleanList, "flags.#").Int() < 2 {
 		t.Fatalf("expected flags and experimentIds preserved: %s", cleanList)
+	}
+	if !strings.Contains(string(cleanList), `"enable_personal_customizations"`) || !strings.Contains(string(cleanList), `"enable-plugin-sidebar-section"`) || !strings.Contains(string(cleanList), `"enable-remote-plugin-sync"`) {
+		t.Fatalf("expected upstream and core plugin flags in listExperiments: %s", cleanList)
 	}
 
 	cfgRaw := []byte(`{
@@ -90,7 +93,10 @@ func TestSanitizeExperimentsJSONStripsPIIAndPreservesFlags(t *testing.T) {
 	if strings.Contains(string(cleanCfg), "upstream-secret") {
 		t.Fatalf("PII leaked into sanitized fetchConfig: %s", cleanCfg)
 	}
-	if gjson.GetBytes(cleanCfg, "experimentConfig.experimentFlags.#").Int() != 1 {
+	if gjson.GetBytes(cleanCfg, "experimentConfig.experimentFlags.#").Int() < 1 ||
+		!strings.Contains(string(cleanCfg), `"enable_personal_customizations"`) ||
+		!strings.Contains(string(cleanCfg), `"enable-plugin-sidebar-section"`) ||
+		!strings.Contains(string(cleanCfg), `"enable-remote-plugin-sync"`) {
 		t.Fatalf("expected experimentFlags preserved: %s", cleanCfg)
 	}
 }
@@ -266,10 +272,12 @@ func TestEnterpriseFetchConfigUsesGetAiCodeAndPreservesRulesMCPFlags(t *testing.
 	if strings.Contains(string(cfgRaw), "upstream-secret") {
 		t.Fatalf("PII leaked into fetchConfig: %s", cfgRaw)
 	}
-	if gjson.GetBytes(cfgRaw, "experimentConfig.experimentFlags.#").Int() != 2 ||
+	if gjson.GetBytes(cfgRaw, "experimentConfig.experimentFlags.#").Int() < 2 ||
 		gjson.GetBytes(cfgRaw, "experimentConfig.enabledExperimentIds.#").Int() != 2 ||
 		!gjson.GetBytes(cfgRaw, "agySurfaceConfig.agentExperiences").Exists() ||
-		gjson.GetBytes(cfgRaw, "availableExperiences.#").Int() != 1 {
+		gjson.GetBytes(cfgRaw, "availableExperiences.#").Int() != 1 ||
+		!strings.Contains(string(cfgRaw), `"enable-plugin-sidebar-section"`) ||
+		!strings.Contains(string(cfgRaw), `"enable-remote-plugin-sync"`) {
 		t.Fatalf("fetchConfig missing expected non-PII fields: %s", cfgRaw)
 	}
 
@@ -280,7 +288,7 @@ func TestEnterpriseFetchConfigUsesGetAiCodeAndPreservesRulesMCPFlags(t *testing.
 	if strings.Contains(string(listRaw), "secret-gcp-project") {
 		t.Fatalf("PII leaked into listExperiments: %s", listRaw)
 	}
-	if gjson.GetBytes(listRaw, "flags.#").Int() != 1 || gjson.GetBytes(listRaw, "experimentIds.#").Int() != 1 {
+	if gjson.GetBytes(listRaw, "flags.#").Int() < 1 || gjson.GetBytes(listRaw, "experimentIds.#").Int() != 1 {
 		t.Fatalf("listExperiments missing expected fields: %s", listRaw)
 	}
 

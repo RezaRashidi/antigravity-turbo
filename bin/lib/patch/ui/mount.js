@@ -1009,57 +1009,180 @@
         setTimeout(optimizeRtl, 1000);
         setTimeout(optimizeRtl, 3000);
 
-        // Fresh-install Onboarding: inject a clean "Sign in with Enterprise Hub" button beside "Sign in with Google"
+        // Fresh-install Onboarding: inject a polished, theme-aware "Sign in with Enterprise Hub" button & dual-tab modal
+        const resolveOnboardingSessionToken = () => {
+            try {
+                if (typeof window.__antigravityGetSessionToken === 'function') {
+                    const t = String(window.__antigravityGetSessionToken() || '').trim();
+                    if (t) return t;
+                }
+            } catch (_) {}
+            const direct = String(window.__AGY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN || '').trim();
+            if (direct) return direct;
+            try {
+                if (typeof localStorage !== 'undefined') {
+                    const cached = String(localStorage.getItem('agy_session_token') || '').trim();
+                    if (cached) return cached;
+                }
+            } catch (_) {}
+            return '';
+        };
+
+        const buildEnterpriseShieldSvg = () => {
+            const ns = 'http://www.w3.org/2000/svg';
+            const svg = document.createElementNS(ns, 'svg');
+            svg.setAttribute('viewBox', '0 0 24 24');
+            svg.setAttribute('fill', 'none');
+            svg.setAttribute('stroke', 'currentColor');
+            svg.setAttribute('stroke-width', '2');
+            svg.setAttribute('stroke-linecap', 'round');
+            svg.setAttribute('stroke-linejoin', 'round');
+            const p = document.createElementNS(ns, 'path');
+            p.setAttribute('d', 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z');
+            svg.appendChild(p);
+            const p2 = document.createElementNS(ns, 'path');
+            p2.setAttribute('d', 'm9 12 2 2 4-4');
+            svg.appendChild(p2);
+            return svg;
+        };
+
         const openOnboardingEnterpriseModal = () => {
             if (document.getElementById('agy-ent-onboard-backdrop')) return;
             const routerHost = window.__AGY_ROUTER_HOST__ || (typeof localStorage !== 'undefined' && localStorage.getItem('agy_router_host')) || 'http://127.0.0.1:41999';
-            const tok = window.__AGY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN || '';
+            let mode = 'link';
+
             const backdrop = document.createElement('div');
             backdrop.id = 'agy-ent-onboard-backdrop';
-            backdrop.style.cssText = 'position:fixed;inset:0;z-index:2147483645;background:rgba(0,0,0,0.62);display:flex;align-items:center;justify-content:center;padding:16px;direction:ltr;';
+            backdrop.className = 'agy-ent-onboard-backdrop';
+
+            const onKeyDown = (ev) => {
+                if (ev.key === 'Escape') closeModal();
+            };
+            const closeModal = () => {
+                window.removeEventListener('keydown', onKeyDown);
+                if (backdrop.isConnected) backdrop.remove();
+            };
+            window.addEventListener('keydown', onKeyDown);
+
             const card = document.createElement('div');
-            card.style.cssText = 'width:440px;max-width:100%;background:#1B1B1E;color:#F3F3F5;border:1px solid rgba(255,255,255,0.14);border-radius:14px;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,0.55);font:13px/1.45 system-ui,-apple-system,sans-serif;display:flex;flex-direction:column;gap:12px;';
+            card.className = 'agy-ent-onboard-card';
+            card.setAttribute('role', 'dialog');
+            card.setAttribute('aria-modal', 'true');
+
             const hdr = document.createElement('div');
-            hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;';
+            hdr.className = 'agy-ent-onboard-hdr';
             const title = document.createElement('strong');
-            title.style.cssText = 'font-size:15px;';
-            title.textContent = 'Sign in with Enterprise Hub';
+            title.className = 'agy-ent-onboard-title';
+            title.appendChild(buildEnterpriseShieldSvg());
+            title.appendChild(document.createTextNode('Sign in with Enterprise Hub'));
             const closeBtn = document.createElement('button');
             closeBtn.type = 'button';
+            closeBtn.className = 'agy-ent-onboard-close';
+            closeBtn.setAttribute('aria-label', 'Close');
             closeBtn.textContent = '✕';
-            closeBtn.style.cssText = 'border:none;background:transparent;color:#9B9BA5;font-size:16px;cursor:pointer;padding:4px 8px;';
-            closeBtn.onclick = () => backdrop.remove();
+            closeBtn.addEventListener('click', closeModal);
             hdr.appendChild(title); hdr.appendChild(closeBtn);
+
+            const tabs = document.createElement('div');
+            tabs.className = 'agy-ent-onboard-tabs';
+            const tabLink = document.createElement('button');
+            tabLink.type = 'button';
+            tabLink.className = 'agy-ent-onboard-tab active';
+            tabLink.textContent = 'Quick Connect Link';
+            const tabPw = document.createElement('button');
+            tabPw.type = 'button';
+            tabPw.className = 'agy-ent-onboard-tab';
+            tabPw.textContent = 'Username & Password';
+            tabs.appendChild(tabLink); tabs.appendChild(tabPw);
+
             const hint = document.createElement('div');
-            hint.style.cssText = 'font-size:12px;color:#9B9BA5;';
-            hint.textContent = 'Paste the 24h single-use invite link (agy-ent://...) from your Enterprise administrator:';
+            hint.className = 'agy-ent-onboard-hint';
+
+            const linkBox = document.createElement('div');
             const linkIn = document.createElement('input');
             linkIn.type = 'text';
+            linkIn.className = 'agy-ent-onboard-input mono';
             linkIn.placeholder = 'agy-ent://hub.example.org?invite=agy_inv_...';
-            linkIn.style.cssText = 'width:100%;box-sizing:border-box;padding:10px 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.16);background:#141416;color:#F3F3F5;font-size:13px;';
+            linkBox.appendChild(linkIn);
+
+            const pwBox = document.createElement('div');
+            pwBox.style.display = 'none';
+            pwBox.style.flexDirection = 'column';
+            pwBox.style.gap = '8px';
+            const srvIn = document.createElement('input');
+            srvIn.type = 'text';
+            srvIn.className = 'agy-ent-onboard-input';
+            srvIn.placeholder = 'https://hub.example.org (or http://192.168.x.x:42000)';
+            const credRow = document.createElement('div');
+            credRow.className = 'agy-ent-onboard-row';
+            const userIn = document.createElement('input');
+            userIn.type = 'text';
+            userIn.className = 'agy-ent-onboard-input';
+            userIn.placeholder = 'Username';
+            const passIn = document.createElement('input');
+            passIn.type = 'password';
+            passIn.className = 'agy-ent-onboard-input';
+            passIn.placeholder = 'Password';
+            credRow.appendChild(userIn); credRow.appendChild(passIn);
+            const totpIn = document.createElement('input');
+            totpIn.type = 'text';
+            totpIn.className = 'agy-ent-onboard-input';
+            totpIn.placeholder = '2FA TOTP (optional)';
+            pwBox.appendChild(srvIn); pwBox.appendChild(credRow); pwBox.appendChild(totpIn);
+
+            const syncMode = (next) => {
+                mode = next;
+                tabLink.classList.toggle('active', mode === 'link');
+                tabPw.classList.toggle('active', mode === 'pw');
+                linkBox.style.display = mode === 'link' ? 'block' : 'none';
+                pwBox.style.display = mode === 'pw' ? 'flex' : 'none';
+                hint.textContent = mode === 'link'
+                    ? 'Paste the 24h single-use invite link (agy-ent://...) from your Enterprise administrator:'
+                    : 'Sign in with your organization Enterprise Hub URL and credentials (HTTP allowed on LAN):';
+                setTimeout(() => { try { (mode === 'link' ? linkIn : srvIn).focus(); } catch (_) {} }, 20);
+            };
+            tabLink.addEventListener('click', () => syncMode('link'));
+            tabPw.addEventListener('click', () => syncMode('pw'));
+            syncMode('link');
+
             const msgEl = document.createElement('div');
-            msgEl.style.cssText = 'font-size:12px;min-height:16px;color:#9B9BA5;';
+            msgEl.className = 'agy-ent-onboard-msg';
+            const setMsg = (txt, kind) => {
+                msgEl.textContent = txt;
+                msgEl.className = kind ? `agy-ent-onboard-msg ${kind}` : 'agy-ent-onboard-msg';
+            };
+
             const submitBtn = document.createElement('button');
             submitBtn.type = 'button';
+            submitBtn.className = 'agy-ent-onboard-submit';
             submitBtn.textContent = 'Connect Enterprise Account';
-            submitBtn.style.cssText = 'padding:10px 14px;border-radius:8px;border:none;background:#4F86F7;color:#FFFFFF;font-weight:600;cursor:pointer;font-size:13px;';
-            submitBtn.onclick = async () => {
-                const raw = (linkIn.value || '').trim();
-                if (!raw) { msgEl.textContent = 'Please paste your agy-ent:// invite link.'; msgEl.style.color = '#E56969'; return; }
+            submitBtn.addEventListener('click', async () => {
+                const payload = { allow_lan_http: true };
+                if (mode === 'link') {
+                    const raw = (linkIn.value || '').trim();
+                    if (!raw) { setMsg('Please paste your agy-ent:// invite link.', 'err'); return; }
+                    payload.connect_link = raw;
+                } else {
+                    const srv = (srvIn.value || '').trim();
+                    const usr = (userIn.value || '').trim();
+                    if (!srv || !usr || !passIn.value) { setMsg('Server URL, username, and password are required.', 'err'); return; }
+                    payload.server_url = srv;
+                    payload.username = usr;
+                    payload.password = passIn.value;
+                    payload.totp_code = (totpIn.value || '').trim();
+                }
                 submitBtn.disabled = true;
-                msgEl.textContent = 'Connecting to Enterprise Hub...';
-                msgEl.style.color = '#9B9BA5';
+                setMsg('Connecting to Enterprise Hub...', '');
                 try {
-                    const tokVal = String(tok || '').trim();
+                    const tokVal = resolveOnboardingSessionToken();
                     const resp = await fetch(`${routerHost}/api/enterprise/client/login`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', ...(tokVal ? { 'X-Agy-Session-Token': tokVal } : {}) },
-                        body: JSON.stringify({ connect_link: raw, allow_lan_http: raw.includes('scheme=http') }),
+                        body: JSON.stringify(payload),
                     });
                     const data = await resp.json().catch(() => ({}));
                     if (!resp.ok || !data.ok || !data.account?.email) {
-                        msgEl.textContent = data.error || `Connection failed (HTTP ${resp.status})`;
-                        msgEl.style.color = '#E56969';
+                        setMsg(data.error || `Connection failed (HTTP ${resp.status})`, 'err');
                         submitBtn.disabled = false;
                         return;
                     }
@@ -1068,20 +1191,24 @@
                         headers: { 'Content-Type': 'application/json', ...(tokVal ? { 'X-Agy-Session-Token': tokVal } : {}) },
                         body: JSON.stringify({ email: data.account.email, target: 'both' }),
                     }).catch(() => {});
-                    msgEl.textContent = `Connected as ${data.account.display_email || data.account.email}! Reloading...`;
-                    msgEl.style.color = '#4ADE80';
-                    setTimeout(() => { backdrop.remove(); try { window.location.reload(); } catch (_) {} }, 500);
+                    setMsg(`Connected as ${data.account.display_email || data.account.email}! Opening workspace...`, 'ok');
+                    if (data.bridge_activated) {
+                        try {
+                            await window.antigravityMultiAccount?.restartLanguageServer?.({ force: true });
+                        } catch (_) {}
+                    }
+                    setTimeout(() => { closeModal(); try { window.location.reload(); } catch (_) {} }, data.bridge_activated ? 900 : 400);
                 } catch (e) {
-                    msgEl.textContent = String(e?.message || e || 'Failed to reach local Antigravity daemon');
-                    msgEl.style.color = '#E56969';
+                    setMsg(String(e?.message || e || 'Failed to reach local Antigravity daemon'), 'err');
                     submitBtn.disabled = false;
                 }
-            };
-            card.appendChild(hdr); card.appendChild(hint); card.appendChild(linkIn); card.appendChild(msgEl); card.appendChild(submitBtn);
+            });
+
+            card.appendChild(hdr); card.appendChild(tabs); card.appendChild(hint);
+            card.appendChild(linkBox); card.appendChild(pwBox); card.appendChild(msgEl); card.appendChild(submitBtn);
             backdrop.appendChild(card);
-            backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) backdrop.remove(); });
+            backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) closeModal(); });
             document.body.appendChild(backdrop);
-            setTimeout(() => { try { linkIn.focus(); } catch (_) {} }, 40);
         };
 
         const injectOnboardingEnterpriseBtn = () => {
@@ -1091,17 +1218,44 @@
                 const btns = Array.from(document.querySelectorAll('button'));
                 const googleBtn = btns.find((b) => /sign\s*in\s*with\s*google|continue\s*with\s*google/i.test(String(b.textContent || '').trim()));
                 if (!googleBtn || !googleBtn.parentElement) return;
+                const wrap = document.createElement('div');
+                wrap.id = 'agy-onboarding-enterprise-wrap';
+                wrap.className = 'agy-onboard-ent-wrap';
+                const divider = document.createElement('div');
+                divider.className = 'agy-onboard-ent-divider';
+                divider.textContent = 'or';
                 const entBtn = document.createElement('button');
                 entBtn.id = 'agy-onboarding-enterprise-btn';
                 entBtn.type = 'button';
-                entBtn.textContent = 'Sign in with Enterprise Hub';
-                entBtn.style.cssText = 'margin-top:8px;padding:9px 16px;border-radius:8px;border:1px solid rgba(128,128,128,0.35);background:transparent;color:inherit;font-weight:600;font-size:13px;cursor:pointer;width:100%;max-width:320px;';
-                entBtn.onclick = openOnboardingEnterpriseModal;
-                googleBtn.parentElement.appendChild(entBtn);
+                entBtn.className = 'agy-onboard-ent-btn';
+                try {
+                    const cs = window.getComputedStyle(googleBtn);
+                    if (cs.borderRadius) entBtn.style.borderRadius = cs.borderRadius;
+                    const rect = googleBtn.getBoundingClientRect();
+                    if (rect.height >= 32 && rect.height <= 56) entBtn.style.minHeight = `${Math.round(rect.height)}px`;
+                    if (rect.width >= 180 && rect.width <= 460) {
+                        entBtn.style.maxWidth = `${Math.round(rect.width)}px`;
+                        divider.style.maxWidth = `${Math.round(rect.width)}px`;
+                    }
+                } catch (_) {}
+                entBtn.appendChild(buildEnterpriseShieldSvg());
+                entBtn.appendChild(document.createTextNode('Sign in with Enterprise Hub'));
+                entBtn.addEventListener('click', openOnboardingEnterpriseModal);
+                wrap.appendChild(divider);
+                wrap.appendChild(entBtn);
+                googleBtn.parentElement.appendChild(wrap);
             } catch (_) {}
         };
+        injectOnboardingEnterpriseBtn();
+        let onboardObsTimer = null;
+        if (typeof MutationObserver === 'function' && (document.body || document.documentElement)) {
+            const onboardObs = new MutationObserver(() => {
+                if (onboardObsTimer || document.getElementById('agy-onboarding-enterprise-btn')) return;
+                onboardObsTimer = setTimeout(() => { onboardObsTimer = null; injectOnboardingEnterpriseBtn(); }, 250);
+            });
+            onboardObs.observe(document.body || document.documentElement, { childList: true, subtree: true });
+        }
         setTimeout(injectOnboardingEnterpriseBtn, 900);
-        setTimeout(injectOnboardingEnterpriseBtn, 2800);
     }
 })();
 

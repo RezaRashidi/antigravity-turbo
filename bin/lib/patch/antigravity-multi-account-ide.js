@@ -62,10 +62,29 @@ function syncRouterProcessEnv(rPort = ROUTER_PORT) {
     process.env.CLOUD_CODE_URL = ep;
     process.env.AICODE_ENDPOINT_URL = String(ep || '').replace(/^http:\/\/127\.0\.0\.1:/, 'https://localhost:');
     process.env.ANTIGRAVITY_ROUTER_ALIVE = '1';
+    const cfgDir = process.env.ANTIGRAVITY_CONFIG_DIR || path.join(os.homedir(), '.config', 'antigravity');
     try {
-        const caBundle = path.join(process.env.ANTIGRAVITY_CONFIG_DIR || path.join(os.homedir(), '.config', 'antigravity'), 'local_ca_bundle.pem');
+        const caBundle = path.join(cfgDir, 'local_ca_bundle.pem');
         if (!process.env.SSL_CERT_FILE && fs.existsSync(caBundle)) {
             process.env.SSL_CERT_FILE = caBundle;
+        }
+        const gemDir = path.join(os.homedir(), '.gemini');
+        let bridgeOn = false;
+        for (const fn of ['jetski-standalone-oauth-token', 'jetski-standalone-oauth-token-unified']) {
+            const fp = path.join(gemDir, fn);
+            if (fs.existsSync(fp)) {
+                const raw = String(fs.readFileSync(fp, 'utf8') || '');
+                if (raw.includes('antigravity-enterprise-bridge') || raw.includes('ya29.agy-enterprise-bridge')) { bridgeOn = true; break; }
+            }
+        }
+        if (bridgeOn) {
+            process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
+            const prev = String(process.env.HTTPS_PROXY || process.env.https_proxy || '').trim();
+            if (prev && !prev.includes(ep)) process.env.ANTIGRAVITY_UPSTREAM_PROXY = prev;
+            process.env.HTTPS_PROXY = ep;
+            process.env.https_proxy = ep;
+            const caCert = path.join(cfgDir, 'local_ca.pem');
+            if (!process.env.NODE_EXTRA_CA_CERTS && fs.existsSync(caCert)) process.env.NODE_EXTRA_CA_CERTS = caCert;
         }
     } catch (_) {}
     ensureLoopbackNoProxy();

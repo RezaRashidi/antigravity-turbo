@@ -322,6 +322,7 @@ func Remove(email string) error {
 	tokenFPs = append(tokenFPs, collectCurrentNativeFPsForEmail(target)...)
 	RecordRemovedNativeSuppression(target, tokenFPs)
 	InvalidateCache()
+	_, _ = EnsureSmartOnboardingBridge()
 	_, _, _ = postRouterJSON("/api/multi-account/remove", map[string]string{"email": target}, 2500*time.Millisecond)
 	return nil
 }

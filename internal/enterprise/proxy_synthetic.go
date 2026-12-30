@@ -227,7 +227,7 @@ func (h *Hub) tryServeSyntheticOrTelemetryRPC(w http.ResponseWriter, r *http.Req
 				return true
 			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"experimentIds": []string{}, "flags": []any{}})
+		writeJSON(w, http.StatusOK, defaultEnterpriseListExperimentsPayload())
 		return true
 
 	case strings.HasSuffix(p, ":fetchConfig"), strings.HasSuffix(p, ":fetchDefaultConfig"):
@@ -246,13 +246,51 @@ func (h *Hub) tryServeSyntheticOrTelemetryRPC(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusOK, map[string]any{"state": "DISABLED"})
 		return true
 
+	case strings.HasSuffix(p, "/remote:listPlugins"):
+		writeJSON(w, http.StatusOK, map[string]any{"plugins": []any{}})
+		return true
+	case strings.HasSuffix(p, "/remote:listPluginInstallations"):
+		writeJSON(w, http.StatusOK, map[string]any{"installations": []any{}})
+		return true
+	case strings.HasSuffix(p, "/remote:listProjects"):
+		writeJSON(w, http.StatusOK, map[string]any{"projects": []any{}})
+		return true
+	case strings.HasSuffix(p, "/remote:listConversations"):
+		writeJSON(w, http.StatusOK, map[string]any{"conversations": []any{}})
+		return true
+	case strings.HasSuffix(p, "/remote:watchTopics"):
+		writeJSON(w, http.StatusOK, map[string]any{})
+		return true
+
+	case strings.HasSuffix(p, "/agentPlugins"):
+		if h.isoPool != nil {
+			if raw := h.isoPool.GetPluginsCatalogJSON(r.Context(), cfg.UpstreamAccounts, false); len(raw) > 0 {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(raw)
+				return true
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{})
+		return true
+
+	case strings.HasSuffix(p, "/buildWithGooglePlugins"):
+		if h.isoPool != nil {
+			if raw := h.isoPool.GetPluginsCatalogJSON(r.Context(), cfg.UpstreamAccounts, true); len(raw) > 0 {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(raw)
+				return true
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{})
+		return true
+
 	case strings.HasSuffix(p, ":onboardUserBackgroundTasks"),
 		strings.HasSuffix(p, ":setUserSettings"),
 		strings.HasSuffix(p, ":getCodeAssistGlobalUserSetting"),
 		strings.HasSuffix(p, ":setCodeAssistGlobalUserSetting"),
 		strings.HasSuffix(p, "/cascadeNuxes"),
-		strings.HasSuffix(p, "/agentPlugins"),
-		strings.HasSuffix(p, "/buildWithGooglePlugins"),
 		strings.HasSuffix(p, "/webDocsOptions"):
 		writeJSON(w, http.StatusOK, map[string]any{})
 		return true

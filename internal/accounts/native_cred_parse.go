@@ -233,8 +233,8 @@ func parseWindowsCredBlob(targetName string, blob []byte, userHint string, fallb
 				if tokType == "" {
 					tokType = "Bearer"
 				}
-				// Defense in depth: ignore non-Google OAuth tokens (e.g. figu_/figur_ Figma tokens).
-				if accTok != "" && !isValidGoogleOAuthAccessToken(accTok) {
+				// Defense in depth: ignore non-Google OAuth tokens (e.g. figu_/figur_ Figma tokens) and bridge tokens.
+				if accTok != "" && (!isValidGoogleOAuthAccessToken(accTok) || IsEnterpriseBridgeToken(accTok)) {
 					accTok = ""
 				}
 				if refTok != "" && !isValidGoogleOAuthRefreshToken(refTok) {
@@ -261,7 +261,7 @@ func parseWindowsCredBlob(targetName string, blob []byte, userHint string, fallb
 					em = extractEmailFromJWT(idTok)
 				}
 				em = pickEmail(em)
-				if em == "" {
+				if em == "" || IsEnterpriseBridgeEmail(em) {
 					continue
 				}
 				name, _ := doc["name"].(string)
@@ -346,6 +346,7 @@ func parseJetskiTokenFile(fp string) (nativeAccountCandidate, bool) {
 	var obj struct {
 		jetskiTokenFields
 		IDTokenEmail string             `json:"id_token_email"`
+		WriterID     string             `json:"writer_id"`
 		Name         string             `json:"name"`
 		IDToken      string             `json:"id_token"`
 		AuthMethod   string             `json:"auth_method"`
@@ -353,6 +354,9 @@ func parseJetskiTokenFile(fp string) (nativeAccountCandidate, bool) {
 		Token        *jetskiTokenFields `json:"token"`
 	}
 	if json.Unmarshal(raw, &obj) != nil {
+		return nativeAccountCandidate{}, false
+	}
+	if obj.WriterID == EnterpriseBridgeWriterID || IsEnterpriseBridgeEmail(obj.Email) || IsEnterpriseBridgeEmail(obj.IDTokenEmail) {
 		return nativeAccountCandidate{}, false
 	}
 	em := nonEmptyOr(obj.Email, obj.IDTokenEmail)
@@ -377,6 +381,9 @@ func parseJetskiTokenFile(fp string) (nativeAccountCandidate, bool) {
 		}
 	}
 	if accTok == "" && refTok == "" {
+		return nativeAccountCandidate{}, false
+	}
+	if IsEnterpriseBridgeToken(accTok) {
 		return nativeAccountCandidate{}, false
 	}
 	if em == "" {

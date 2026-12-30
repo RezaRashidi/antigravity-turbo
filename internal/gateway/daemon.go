@@ -230,6 +230,7 @@ func isCloudCodeLSPath(p string) bool {
 	return strings.HasPrefix(p, "/v1internal:") || strings.HasPrefix(p, "/v1internal/") ||
 		strings.HasPrefix(p, "/v1alpha:") || strings.HasPrefix(p, "/v1alpha/") ||
 		strings.HasPrefix(p, "/v1beta:") || strings.HasPrefix(p, "/v1beta/") ||
+		strings.HasPrefix(p, "/v1main:") || strings.HasPrefix(p, "/v1main/") ||
 		strings.HasPrefix(p, "/gemini-native") || isAiCodeGRPCPath(p) || p == "/GetAvailableModels"
 }
 
@@ -459,7 +460,7 @@ func (d *DaemonServer) Start(ctx context.Context) (string, error) {
 		ln = muxLn
 	}
 	d.server = &http.Server{
-		Handler:           h2c.NewHandler(d.Handler(), &http2.Server{}),
+		Handler:           d.wrapConnectHandler(h2c.NewHandler(d.Handler(), &http2.Server{})),
 		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
@@ -482,6 +483,8 @@ func (d *DaemonServer) Start(ctx context.Context) (string, error) {
 			d.EmitUIEvent(UIEvent{Type: "accounts_updated", Reason: "native_sync"})
 			d.getUIBridge().publish(uiBridgeEvent{Type: "accounts_updated", Provider: "google_oauth"})
 		}
+		_, _ = accounts.EnsureSmartOnboardingBridge()
+		_, _ = accounts.SyncPluginSecretsNamespaces()
 	}()
 	go func() { _ = usage.LivePricingSync(ctx) }()
 	go d.StartSleepWatchdog(ctx)

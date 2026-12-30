@@ -58,6 +58,7 @@ func SuperviseHeadlessAppWithPort(ctx context.Context, appDir string, routerPort
 			}
 		}
 		accounts.EnsureHeadlessNativeTokenMirror()
+		_, _ = accounts.EnsureSmartOnboardingBridge()
 		var bin string
 		var args []string
 		label := "Antigravity App"
@@ -69,6 +70,9 @@ func SuperviseHeadlessAppWithPort(ctx context.Context, appDir string, routerPort
 		}
 		cmd := exec.Command(bin, args...)
 		prepareSupervisorCmd(cmd)
+		if accounts.IsEnterpriseBridgeTokenActive() {
+			cmd.Env = appendEnterpriseBridgeEnv(os.Environ(), routerPort)
+		}
 		cmd.Stdout = os.Stderr
 		cmd.Stderr = os.Stderr
 		if err := cmd.Start(); err != nil {
@@ -171,4 +175,47 @@ func buildHeadlessAppCommand(appExe string) (string, []string) {
 		}
 	}
 	return appExe, appArgs
+}
+
+func appendEnterpriseBridgeEnv(baseEnv []string, routerPort int) []string {
+	out := make([]string, 0, len(baseEnv)+8)
+	var prevHTTPS string
+	for _, kv := range baseEnv {
+		if strings.HasPrefix(kv, "HTTPS_PROXY=") {
+			prevHTTPS = strings.TrimPrefix(kv, "HTTPS_PROXY=")
+			continue
+		}
+		if strings.HasPrefix(kv, "https_proxy=") {
+			if prevHTTPS == "" {
+				prevHTTPS = strings.TrimPrefix(kv, "https_proxy=")
+			}
+			continue
+		}
+		if strings.HasPrefix(kv, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=") ||
+			strings.HasPrefix(kv, "NO_PROXY=") || strings.HasPrefix(kv, "no_proxy=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	ep := fmt.Sprintf("http://127.0.0.1:%d", routerPort)
+	if prevHTTPS != "" && !strings.Contains(prevHTTPS, ep) {
+		out = append(out, "ANTIGRAVITY_UPSTREAM_PROXY="+prevHTTPS)
+	}
+	out = append(out,
+		"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1",
+		"HTTPS_PROXY="+ep,
+		"https_proxy="+ep,
+		"NO_PROXY=127.0.0.1,localhost,::1",
+		"no_proxy=127.0.0.1,localhost,::1",
+	)
+	cfgDir := paths.ConfigDir()
+	caBundle := filepath.Join(cfgDir, "local_ca_bundle.pem")
+	caCert := filepath.Join(cfgDir, "local_ca.pem")
+	if _, err := os.Stat(caBundle); err == nil {
+		out = append(out, "SSL_CERT_FILE="+caBundle)
+	}
+	if _, err := os.Stat(caCert); err == nil {
+		out = append(out, "NODE_EXTRA_CA_CERTS="+caCert)
+	}
+	return out
 }

@@ -251,7 +251,25 @@ done
 if [[ $HAS_ENDPOINT -eq 0 && $PROXY_ALIVE -eq 1 ]]; then ARGS+=("--cloud_code_endpoint=${PROXY_ENDPOINT}"); fi
 if [[ $PROXY_ALIVE -eq 1 && -z "${AICODE_ENDPOINT_URL:-}" ]]; then export AICODE_ENDPOINT_URL="${PROXY_ENDPOINT/http:\/\/127.0.0.1:/https:\/\/localhost:}"; fi
 CA_BUNDLE="${ANTIGRAVITY_CONFIG_DIR:-${HOME}/.config/antigravity}/local_ca_bundle.pem"
+CA_CERT="${ANTIGRAVITY_CONFIG_DIR:-${HOME}/.config/antigravity}/local_ca.pem"
 if [[ $PROXY_ALIVE -eq 1 && -z "${SSL_CERT_FILE:-}" && -f "$CA_BUNDLE" ]]; then export SSL_CERT_FILE="$CA_BUNDLE"; fi
+if [[ $PROXY_ALIVE -eq 1 ]]; then
+    BRIDGE_ACTIVE=0
+    for __tf in "${HOME}/.gemini/jetski-standalone-oauth-token" "${HOME}/.gemini/jetski-standalone-oauth-token-unified"; do
+        if [[ -f "$__tf" ]] && grep -q "antigravity-enterprise-bridge" "$__tf" 2>/dev/null; then
+            BRIDGE_ACTIVE=1
+            break
+        fi
+    done
+    if [[ $BRIDGE_ACTIVE -eq 1 ]]; then
+        export AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
+        if [[ -n "${HTTPS_PROXY:-}" && "${HTTPS_PROXY}" != "${PROXY_ENDPOINT}" ]]; then export ANTIGRAVITY_UPSTREAM_PROXY="${HTTPS_PROXY}"; fi
+        export HTTPS_PROXY="${PROXY_ENDPOINT}" https_proxy="${PROXY_ENDPOINT}"
+        export NO_PROXY="${NO_PROXY:+${NO_PROXY},}127.0.0.1,localhost,::1"
+        export no_proxy="${no_proxy:+${no_proxy},}127.0.0.1,localhost,::1"
+        if [[ -f "$CA_CERT" && -z "${NODE_EXTRA_CA_CERTS:-}" ]]; then export NODE_EXTRA_CA_CERTS="$CA_CERT"; fi
+    fi
+fi
 exec "$BIN" "${ARGS[@]}"
 `, binName)
 			if err := os.WriteFile(lsScript, []byte(wrapper), 0o755); err != nil {

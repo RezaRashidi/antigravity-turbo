@@ -151,6 +151,7 @@ func (d *DaemonServer) handleAddProvider(w http.ResponseWriter, r *http.Request)
 		_ = accounts.SetActiveTarget(acc.Email, scope)
 	}
 	accounts.InvalidateCache()
+	_, _ = accounts.EnsureSmartOnboardingBridge()
 	snap := d.accountsLoad()
 	saved := findAccountInSnapshot(snap, acc.Email)
 	if saved == nil {

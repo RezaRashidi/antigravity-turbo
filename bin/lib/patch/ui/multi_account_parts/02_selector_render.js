@@ -160,6 +160,8 @@ function render() {
                     uiEl('button', { id: 'agy-acc-add', className: 'agy-acc-btn-action', text: '+ Google', attrs: { type: 'button', title: 'Add another Google OAuth account' } }),
                     uiEl('span', { className: 'agy-acc-footer-sep' }),
                     uiEl('button', { id: 'agy-acc-providers', className: 'agy-acc-btn-action', text: 'Providers', attrs: { type: 'button', title: 'OpenAI Codex, Gemini API Key & Custom Models' } }),
+                    state?.patches_enabled?.auto_updater !== false ? uiEl('span', { className: 'agy-acc-footer-sep' }) : null,
+                    state?.patches_enabled?.auto_updater !== false ? uiEl('button', { id: 'agy-acc-ent-direct', className: 'agy-acc-btn-action', text: 'Enterprise', attrs: { type: 'button', 'data-provider-tab': 'enterprise', title: 'Open Enterprise Hub settings' } }) : null,
                     uiEl('span', { className: 'agy-acc-footer-sep' }),
                     uiEl('button', { id: 'agy-acc-proxy', className: 'agy-acc-btn-action', attrs: { type: 'button', title: 'Proxy / SOCKS5 Settings' } }, [
                         uiEl('span', { id: 'agy-proxy-pill-dot', style: 'display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--agy-green, #047857);vertical-align:middle;flex-shrink:0;' }),
@@ -1046,6 +1048,12 @@ function render() {
                     window.dispatchEvent(new CustomEvent('antigravity:open-turbo-tab', { detail: { tab: targetTab } }));
                 }
             }
+        });
+        document.getElementById('agy-acc-ent-direct')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            dd?.classList.remove("open");
+            fly?.classList.remove("visible");
+            window.dispatchEvent(new CustomEvent('antigravity:open-turbo-tab', { detail: { tab: 'enterprise' } }));
         });
         document.getElementById("agy-acc-proxy")?.addEventListener("click", (e) => {
             e.stopPropagation();

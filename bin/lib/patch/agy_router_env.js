@@ -151,6 +151,20 @@ function shouldOverrideEndpoint(curVal, googleRe) {
     return !trimmed || googleRe.test(trimmed);
 }
 
+function isEnterpriseBridgeActive(fsModule = fs) {
+    try {
+        if (!fsModule || typeof fsModule.existsSync !== 'function' || typeof fsModule.readFileSync !== 'function') return false;
+        const gemDir = path.join(os.homedir(), '.gemini');
+        for (const name of ['jetski-standalone-oauth-token', 'jetski-standalone-oauth-token-unified']) {
+            const fp = path.join(gemDir, name);
+            if (!fsModule.existsSync(fp)) continue;
+            const raw = String(fsModule.readFileSync(fp, 'utf8') || '');
+            if (raw.includes('antigravity-enterprise-bridge') || raw.includes('ya29.agy-enterprise-bridge')) return true;
+        }
+    } catch (_) {}
+    return false;
+}
+
 /**
  * Returns a cloned env object with active router endpoint overrides applied.
  */
@@ -165,13 +179,30 @@ function applyRouterEnv(env, target, fsModule = fs) {
     if (shouldOverrideEndpoint(out.AICODE_ENDPOINT_URL, AICODE_GOOGLE_RE)) {
         out.AICODE_ENDPOINT_URL = String(target.endpoint || '').replace(/^http:\/\/127\.0\.0\.1:/, 'https://localhost:');
     }
+    const cfgDir = out.ANTIGRAVITY_CONFIG_DIR || path.join(os.homedir(), '.config', 'antigravity');
     try {
-        const caBundle = path.join(out.ANTIGRAVITY_CONFIG_DIR || path.join(os.homedir(), '.config', 'antigravity'), 'local_ca_bundle.pem');
+        const caBundle = path.join(cfgDir, 'local_ca_bundle.pem');
         if (!out.SSL_CERT_FILE && fsModule && typeof fsModule.existsSync === 'function' && fsModule.existsSync(caBundle)) {
             out.SSL_CERT_FILE = caBundle;
         }
     } catch (_) {}
     ensureLoopbackNoProxy(out);
+    if (isEnterpriseBridgeActive(fsModule)) {
+        out.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
+        const prevHttps = String(out.HTTPS_PROXY || out.https_proxy || '').trim();
+        if (prevHttps && !prevHttps.includes(target.endpoint)) {
+            out.ANTIGRAVITY_UPSTREAM_PROXY = prevHttps;
+        }
+        out.HTTPS_PROXY = target.endpoint;
+        out.https_proxy = target.endpoint;
+        try {
+            const caCert = path.join(cfgDir, 'local_ca.pem');
+            if (!out.NODE_EXTRA_CA_CERTS && fsModule && typeof fsModule.existsSync === 'function' && fsModule.existsSync(caCert)) {
+                out.NODE_EXTRA_CA_CERTS = caCert;
+            }
+        } catch (_) {}
+        return out;
+    }
     injectGoProxyIfConfigured(out, fsModule);
     return out;
 }

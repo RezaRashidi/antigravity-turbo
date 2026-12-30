@@ -75,6 +75,10 @@ type IsolatedUpstreamPool struct {
 	expListAt  time.Time
 	expCfgRaw  []byte
 	expCfgAt   time.Time
+	pluginsRaw []byte
+	pluginsAt  time.Time
+	bwgRaw     []byte
+	bwgAt      time.Time
 
 	cloudCodeOriginOverride string
 	aiCodeOriginOverride    string
@@ -118,6 +122,10 @@ func (p *IsolatedUpstreamPool) InvalidateCatalogCache() {
 	p.expListAt = time.Time{}
 	p.expCfgRaw = nil
 	p.expCfgAt = time.Time{}
+	p.pluginsRaw = nil
+	p.pluginsAt = time.Time{}
+	p.bwgRaw = nil
+	p.bwgAt = time.Time{}
 	p.expMu.Unlock()
 }
 

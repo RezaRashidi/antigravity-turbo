@@ -880,7 +880,7 @@ function renderEnterpriseTab(turboState, nodes) {
             }
             if (resp?.ok) {
                 entState.link = ''; entState.pass = ''; entState.totp = '';
-                showToast('Enterprise account added to Account Selector!', 'ok');
+                showToast(resp.bridge_activated ? 'Enterprise connected! Restarting workspace...' : 'Enterprise account added to Account Selector!', 'ok');
                 await fetchCheck(true);
                 const evDet = { provider: 'enterprise_hub', email: resp?.account?.email || '' };
                 window.dispatchEvent(new CustomEvent('antigravity:accounts-updated', { detail: evDet }));
@@ -889,6 +889,9 @@ function renderEnterpriseTab(turboState, nodes) {
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ type: 'accounts_updated', ...evDet }),
                 }).catch(() => {});
+                if (resp.bridge_activated) {
+                    try { await window.antigravityMultiAccount?.restartLanguageServer?.({ force: true }); } catch (_) {}
+                }
             } else {
                 showToast(resp?.error || 'Enterprise login failed', 'err');
             }
