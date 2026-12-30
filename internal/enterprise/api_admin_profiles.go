@@ -91,9 +91,15 @@ func (h *Hub) handleAdminProfileItem(w http.ResponseWriter, r *http.Request) {
 		h.hubLog.Info("quota", "quota profile updated", map[string]any{"name": p.Name, "id": p.ID})
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "profile": p})
 	case http.MethodDelete:
+		users, _ := h.store.ListUsers(r.Context())
 		if err := h.store.DeleteQuotaProfile(r.Context(), id); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": redact.Text(err.Error())})
 			return
+		}
+		for _, u := range users {
+			if u != nil && u.QuotaProfileID == id {
+				h.tokens.InvalidateUser(u.ID)
+			}
 		}
 		_ = h.audit.Append(r.Context(), sess.Username, "quota_profile_delete", id, clientIP, nil)
 		h.hubLog.Info("quota", "quota profile deleted", map[string]any{"id": id})

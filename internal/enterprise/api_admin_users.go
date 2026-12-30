@@ -210,7 +210,7 @@ func (h *Hub) handleAdminUserCRUD(w http.ResponseWriter, r *http.Request, sess *
 		if in.ModelQuotas != nil {
 			cur.ModelQuotas = in.ModelQuotas
 		}
-		if in.MaxConcurrent != nil && *in.MaxConcurrent > 0 {
+		if in.MaxConcurrent != nil && *in.MaxConcurrent >= 0 {
 			cur.MaxConcurrent = *in.MaxConcurrent
 		}
 		if in.MaxActiveTokens != nil && *in.MaxActiveTokens > 0 {

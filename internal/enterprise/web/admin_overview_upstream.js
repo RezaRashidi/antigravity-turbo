@@ -141,7 +141,7 @@
         state.userDrafts[u.id] = {
           display_name: u.display_name || u.username || '',
           quota_profile_id: u.quota_profile_id || '',
-          max_concurrent_streams: String(u.max_concurrent_streams || 2),
+          max_concurrent_streams: String(u.max_concurrent_streams || 0),
           allowed_cidrs: (u.allowed_cidrs || []).join(', '),
           anchor_upstream_id: u.anchor_upstream_id || '',
           notes: u.notes || '',
@@ -198,7 +198,7 @@
       state.userDrafts[userId] = {
         display_name: uObj.display_name || uObj.username || '',
         quota_profile_id: uObj.quota_profile_id || '',
-        max_concurrent_streams: String(uObj.max_concurrent_streams || 2),
+        max_concurrent_streams: String(uObj.max_concurrent_streams || 0),
         allowed_cidrs: (uObj.allowed_cidrs || []).join(', '),
         anchor_upstream_id: uObj.anchor_upstream_id || '',
         notes: uObj.notes || '',

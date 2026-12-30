@@ -271,6 +271,7 @@ func (h *Hub) handleAdminBaselineApplyAll(w http.ResponseWriter, r *http.Request
 		u.QuotaOverride = UserQuotaOverride{}
 		u.AllowedModels = []string{}
 		u.ModelQuotas = map[string]ModelQuotaRule{}
+		u.MaxConcurrent = 0
 		if h.store.UpdateUser(r.Context(), u) == nil {
 			h.tokens.InvalidateUser(u.ID)
 			updated++

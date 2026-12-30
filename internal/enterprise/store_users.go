@@ -61,8 +61,8 @@ func (s *Store) CreateUser(ctx context.Context, in CreateUserInput) (*User, erro
 	if in.Priority <= 0 {
 		in.Priority = 1.0
 	}
-	if in.MaxConcurrent <= 0 {
-		in.MaxConcurrent = 2
+	if in.MaxConcurrent < 0 {
+		in.MaxConcurrent = 0
 	}
 	if in.MaxActiveTokens <= 0 {
 		in.MaxActiveTokens = 5
@@ -213,8 +213,8 @@ func (s *Store) UpdateUser(ctx context.Context, u *User) error {
 	if u.Priority <= 0 {
 		u.Priority = 1.0
 	}
-	if u.MaxConcurrent <= 0 {
-		u.MaxConcurrent = 2
+	if u.MaxConcurrent < 0 {
+		u.MaxConcurrent = 0
 	}
 	if u.MaxActiveTokens <= 0 {
 		u.MaxActiveTokens = 5

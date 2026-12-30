@@ -240,7 +240,25 @@ func (h *Hub) serveGenerateProxy(w http.ResponseWriter, r *http.Request, cfg Con
 		return
 	}
 
+	startTime := time.Now()
+	outcome := CommitOutcome{
+		StatusCode:         http.StatusBadGateway,
+		IsStream:           isStream,
+		ConcurrentAtStart:  1,
+		ClientIP:           clientIP,
+		Upstream5hRemPct:   -1,
+		UpstreamWeekRemPct: -1,
+	}
+	// Register Commit immediately after ReserveWithConfig so activeStreams and inFlight tokens can never leak.
+	defer func() {
+		if outcome.DurationMs == 0 {
+			outcome.DurationMs = time.Since(startTime).Milliseconds()
+		}
+		h.quota.Commit(effCfg.Baseline, user, res, outcome)
+	}()
+
 	convID := extractConversationID(rawBody, r.Header)
+	outcome.CascadeHash = shortCascadeHash(user.ID, convID)
 	affinityKey := ""
 	if convID != "" {
 		affinityKey = h.store.keys.HMACCacheAffinity(user.ID, convID)
@@ -254,28 +272,12 @@ func (h *Hub) serveGenerateProxy(w http.ResponseWriter, r *http.Request, cfg Con
 	}
 	streamCtx, cancel := context.WithTimeout(r.Context(), maxDur)
 	defer cancel()
-	h.quota.RegisterLiveStream(res, user.Username, cancel)
-	concAtStart, _ := h.quota.ActiveStreamCounts()
-	if concAtStart < 1 {
-		concAtStart = 1
+	if res.CountsAsStream {
+		h.quota.RegisterLiveStream(res, user.Username, cancel)
 	}
-
-	startTime := time.Now()
-	outcome := CommitOutcome{
-		StatusCode:         http.StatusBadGateway,
-		IsStream:           isStream,
-		ConcurrentAtStart:  concAtStart,
-		CascadeHash:        shortCascadeHash(user.ID, convID),
-		ClientIP:           clientIP,
-		Upstream5hRemPct:   -1,
-		UpstreamWeekRemPct: -1,
+	if concAtStart, _ := h.quota.ActiveStreamCounts(); concAtStart >= 1 {
+		outcome.ConcurrentAtStart = concAtStart
 	}
-	defer func() {
-		if outcome.DurationMs == 0 {
-			outcome.DurationMs = time.Since(startTime).Milliseconds()
-		}
-		h.quota.Commit(effCfg.Baseline, user, res, outcome)
-	}()
 
 	fwdBody := rawBody
 	if h.upstream != h.isoPool {

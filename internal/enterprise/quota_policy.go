@@ -59,6 +59,13 @@ func DynamicMaxOutputCap(policyCap int, remainingEff int64, mult float64) int {
 	return maxAffordable
 }
 
+// isBackgroundUtilityModel reports lightweight IDE autocomplete / worker models that should still
+// accrue token quota without consuming a user's interactive chat concurrency slot.
+func isBackgroundUtilityModel(modelID string) bool {
+	low := strings.ToLower(strings.TrimSpace(modelID))
+	return strings.HasPrefix(low, "tab_") || low == "gemini-flash-worker-agy"
+}
+
 // IsFamilyDisabled returns true when a profile explicitly configures and disables the target model family pool.
 func IsFamilyDisabled(baseline BaselinePolicy, family string) bool {
 	if len(baseline.FamilyPools) == 0 {

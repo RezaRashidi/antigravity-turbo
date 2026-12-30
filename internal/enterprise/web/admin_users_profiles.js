@@ -351,7 +351,7 @@
           state.userDrafts[u.id] = {
             display_name: u.display_name || u.username || '',
             quota_profile_id: u.quota_profile_id || (assignedProf ? assignedProf.id : ''),
-            max_concurrent_streams: String(u.max_concurrent_streams || 2),
+            max_concurrent_streams: String(u.max_concurrent_streams || 0),
             allowed_cidrs: (u.allowed_cidrs || []).join(', '),
             anchor_upstream_id: u.anchor_upstream_id || '',
             notes: u.notes || '',
@@ -435,7 +435,7 @@
     const draft = state.userDrafts[u.id] || {
       display_name: u.display_name || u.username || '',
       quota_profile_id: u.quota_profile_id || (defProf ? defProf.id : ''),
-      max_concurrent_streams: String(u.max_concurrent_streams || 2),
+      max_concurrent_streams: String(u.max_concurrent_streams || 0),
       allowed_cidrs: (u.allowed_cidrs || []).join(', '),
       anchor_upstream_id: u.anchor_upstream_id || '',
       notes: u.notes || '',
@@ -524,7 +524,7 @@
       });
       const pSel = buildProfileSelect(draft.quota_profile_id, (e) => { draft.quota_profile_id = e.target.value; });
       const mcIn = el('input', {
-        className: 'ent-input ent-full', type: 'number', min: '1', value: draft.max_concurrent_streams,
+        className: 'ent-input ent-full', type: 'number', min: '0', placeholder: '0 = Inherit profile', value: draft.max_concurrent_streams,
         onInput: (e) => { draft.max_concurrent_streams = e.target.value; },
       });
       const cidrsIn = el('input', {
@@ -552,8 +552,14 @@
           el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Quota Profile' }), pSel]),
         ]),
         el('div', { className: 'ent-grid2' }, [
-          el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Max Concurrent Streams' }), mcIn]),
-          el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Anchor Upstream Account' }), anchorSel]),
+          el('div', { className: 'ent-field' }, [
+            el('label', {
+              className: 'ent-label',
+              text: `Max Concurrent Streams (0 = Inherit: ${(assignedProf && assignedProf.max_concurrent_streams) || 2} from ${(assignedProf && assignedProf.name) || 'Baseline'})`,
+            }),
+            mcIn,
+          ]),
+          el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Reset Anchor Account (5h/Weekly Sync)' }), anchorSel]),
         ]),
         el('div', { className: 'ent-grid2' }, [
           el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Allowed CIDRs (comma-separated)' }), cidrsIn]),
@@ -567,9 +573,9 @@
               const cidrs = draft.allowed_cidrs.split(',').map((s) => s.trim()).filter(Boolean);
               const payload = {
                 display_name: draft.display_name.trim() || u.username,
-                use_baseline: true,
+                use_baseline: u.use_baseline !== false,
                 quota_profile_id: draft.quota_profile_id,
-                max_concurrent_streams: Math.max(1, Number(draft.max_concurrent_streams) || 2),
+                max_concurrent_streams: Math.max(0, Number(draft.max_concurrent_streams) || 0),
                 allowed_cidrs: cidrs,
                 anchor_upstream_id: draft.anchor_upstream_id,
                 notes: draft.notes.trim(),

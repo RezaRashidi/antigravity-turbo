@@ -488,9 +488,7 @@ func (c *ModelCatalogCache) Get(ctx context.Context, up UpstreamProvider, prefer
 		return nil, err
 	}
 	res, _ := v.([]UpstreamModelMeta)
-	out := make([]UpstreamModelMeta, len(res))
-	copy(out, res)
-	return out, nil
+	return append([]UpstreamModelMeta(nil), res...), nil
 }
 
 // Invalidate forces the next Get to refresh from upstream.

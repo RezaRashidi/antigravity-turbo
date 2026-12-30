@@ -41,15 +41,16 @@ type userQuotaState struct {
 
 // QuotaReservation tracks an in-flight token reservation created by Reserve and settled by Commit.
 type QuotaReservation struct {
-	UserID       string
-	TokenID      string
-	ModelID      string
-	Family       string
-	EstInputTok  int64
-	ReservedTok  int64
-	RemainingEff int64
-	StreamSeq    uint64
-	Committed    bool
+	UserID         string
+	TokenID        string
+	ModelID        string
+	Family         string
+	EstInputTok    int64
+	ReservedTok    int64
+	RemainingEff   int64
+	StreamSeq      uint64
+	CountsAsStream bool
+	Committed      bool
 }
 
 // QuotaEngine enforces dual-window (5h + weekly) global/family/per-model token caps and concurrency
@@ -282,7 +283,8 @@ func (qe *QuotaEngine) ReserveWithConfig(cfg Config, user *User, tokenID, modelI
 	defer st.mu.Unlock()
 
 	qe.pruneExpiredLocked(st, now)
-	if st.activeStreams >= maxConc {
+	countsStream := !isBackgroundUtilityModel(modelID)
+	if countsStream && st.activeStreams >= maxConc {
 		return nil, &QuotaDeniedError{
 			Reason:    "CONCURRENCY_LIMIT",
 			ModelID:   modelID,
@@ -338,7 +340,9 @@ func (qe *QuotaEngine) ReserveWithConfig(cfg Config, user *User, tokenID, modelI
 		remTight = 0
 	}
 
-	st.activeStreams++
+	if countsStream {
+		st.activeStreams++
+	}
 	st.inFlightGlobal += estReserved
 	if st.inFlightByFamily == nil {
 		st.inFlightByFamily = map[string]int64{}
@@ -347,14 +351,15 @@ func (qe *QuotaEngine) ReserveWithConfig(cfg Config, user *User, tokenID, modelI
 	st.inFlightByModel[modelID] += estReserved
 	st.nextStreamSeq++
 	return &QuotaReservation{
-		UserID:       user.ID,
-		TokenID:      tokenID,
-		ModelID:      modelID,
-		Family:       fam,
-		EstInputTok:  estInputTok,
-		ReservedTok:  estReserved,
-		RemainingEff: remTight,
-		StreamSeq:    st.nextStreamSeq,
+		UserID:         user.ID,
+		TokenID:        tokenID,
+		ModelID:        modelID,
+		Family:         fam,
+		EstInputTok:    estInputTok,
+		ReservedTok:    estReserved,
+		RemainingEff:   remTight,
+		StreamSeq:      st.nextStreamSeq,
+		CountsAsStream: countsStream,
 	}, nil
 }
 
@@ -416,7 +421,7 @@ func (qe *QuotaEngine) Commit(baseline BaselinePolicy, user *User, res *QuotaRes
 
 	if st := qe.getUserState(res.UserID); st != nil {
 		st.mu.Lock()
-		if st.activeStreams > 0 {
+		if res.CountsAsStream && st.activeStreams > 0 {
 			st.activeStreams--
 		}
 		delete(st.streamCancels, res.StreamSeq)

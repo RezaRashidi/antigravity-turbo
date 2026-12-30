@@ -548,6 +548,126 @@ func TestQuotaProfilesAndPerModelLimits(t *testing.T) {
 	}
 }
 
+func TestUserMaxConcurrentInheritsProfileAndAllowsOverride(t *testing.T) {
+	ctx := context.Background()
+	hub, _ := setupTestHub(t, &mockUpstream{})
+	cfg := hub.GetConfig()
+	cfg.Baseline.DefaultMaxConcurrent = 8
+	if err := hub.SaveConfig(ctx, cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	p, err := hub.Store().CreateQuotaProfile(ctx, QuotaProfileInput{
+		Name:                 "Team-8",
+		Limit5hTokens:        50_000_000,
+		LimitWeeklyTokens:    200_000_000,
+		MaxConcurrentStreams: 3,
+		MaxOutputTokensCap:   16384,
+		AllowedModels:        []string{"*"},
+	})
+	if err != nil {
+		t.Fatalf("CreateQuotaProfile: %v", err)
+	}
+	u, err := hub.Store().CreateUser(ctx, CreateUserInput{
+		Username:       "concuser",
+		DisplayName:    "Conc User",
+		Password:       "StrongPass!2026",
+		UseBaseline:    true,
+		QuotaProfileID: p.ID,
+		MaxConcurrent:  0,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if u.MaxConcurrent != 0 {
+		t.Fatalf("expected MaxConcurrent=0 (inherit profile), got %d", u.MaxConcurrent)
+	}
+	eff := hub.EffectiveConfigForUser(ctx, hub.GetConfig(), u)
+	var resList []*QuotaReservation
+	for i := 0; i < 3; i++ {
+		res, rErr := hub.quota.ReserveWithConfig(eff, u, "tok-1", "gemini-4-neon-high", 1000)
+		if rErr != nil {
+			t.Fatalf("expected slot %d/3 allowed from profile, got %v", i+1, rErr)
+		}
+		resList = append(resList, res)
+	}
+	if _, rErr := hub.quota.ReserveWithConfig(eff, u, "tok-1", "gemini-4-neon-high", 1000); rErr == nil {
+		t.Fatalf("expected 4th concurrent stream rejected by profile limit 3")
+	}
+	for _, res := range resList {
+		hub.quota.Commit(eff.Baseline, u, res, CommitOutcome{})
+	}
+
+	// Explicit per-user override = 1 overrides profile = 3; resetting back to 0 restores inheritance.
+	u.MaxConcurrent = 1
+	if err := hub.Store().UpdateUser(ctx, u); err != nil {
+		t.Fatalf("UpdateUser override=1: %v", err)
+	}
+	r1, rErr := hub.quota.ReserveWithConfig(eff, u, "tok-1", "gemini-4-neon-high", 1000)
+	if rErr != nil {
+		t.Fatalf("expected slot 1/1 allowed, got %v", rErr)
+	}
+	if _, rErr := hub.quota.ReserveWithConfig(eff, u, "tok-1", "gemini-4-neon-high", 1000); rErr == nil {
+		t.Fatalf("expected 2nd stream rejected under explicit override=1")
+	}
+	hub.quota.Commit(eff.Baseline, u, r1, CommitOutcome{})
+
+	u.MaxConcurrent = 0
+	if err := hub.Store().UpdateUser(ctx, u); err != nil {
+		t.Fatalf("UpdateUser reset=0: %v", err)
+	}
+	uReloaded, _ := hub.Store().GetUserByID(ctx, u.ID)
+	if uReloaded.MaxConcurrent != 0 {
+		t.Fatalf("expected MaxConcurrent persisted as 0 after reset, got %d", uReloaded.MaxConcurrent)
+	}
+	if p.CountingMode != "cache90" {
+		t.Fatalf("expected profile counting_mode normalized to cache90, got %q", p.CountingMode)
+	}
+
+	// Background utility models (tab_* / gemini-flash-worker-agy) must never consume or be blocked by chat concurrency slots.
+	u.MaxConcurrent = 1
+	chatRes, rErr := hub.quota.ReserveWithConfig(eff, u, "tok-1", "gemini-4-neon-high", 1000)
+	if rErr != nil {
+		t.Fatalf("chat slot 1/1 failed: %v", rErr)
+	}
+	tabRes, tErr := hub.quota.ReserveWithConfig(eff, u, "tok-1", "tab_flash_lite_preview", 500)
+	if tErr != nil {
+		t.Fatalf("expected tab_flash_lite_preview allowed alongside saturated chat slot, got %v", tErr)
+	}
+	if tabRes.CountsAsStream {
+		t.Fatalf("expected tab_flash_lite_preview not to count as interactive stream slot")
+	}
+	workerRes, wErr := hub.quota.ReserveWithConfig(eff, u, "tok-1", "gemini-flash-worker-agy", 500)
+	if wErr != nil {
+		t.Fatalf("expected gemini-flash-worker-agy allowed alongside saturated chat slot, got %v", wErr)
+	}
+	hub.quota.Commit(eff.Baseline, u, tabRes, CommitOutcome{StatusCode: 200})
+	hub.quota.Commit(eff.Baseline, u, workerRes, CommitOutcome{StatusCode: 200})
+	// Chat slot must still be held (not decremented by tab/worker Commits).
+	if _, rErr := hub.quota.ReserveWithConfig(eff, u, "tok-1", "gemini-4-neon-high", 1000); rErr == nil {
+		t.Fatalf("expected 2nd chat stream still rejected while 1st chat is active")
+	}
+	hub.quota.Commit(eff.Baseline, u, chatRes, CommitOutcome{StatusCode: 200})
+
+	// Unassigned user (QuotaProfileID == "") must inherit default profile automatically.
+	defP, err := hub.Store().CreateQuotaProfile(ctx, QuotaProfileInput{
+		Name:                 "Default-9",
+		IsDefault:            true,
+		Limit5hTokens:        60_000_000,
+		LimitWeeklyTokens:    240_000_000,
+		MaxConcurrentStreams: 9,
+		MaxOutputTokensCap:   32768,
+		AllowedModels:        []string{"*"},
+	})
+	if err != nil {
+		t.Fatalf("CreateQuotaProfile default: %v", err)
+	}
+	unassigned := &User{ID: "u-unassigned", Username: "unassigned", Status: "active", UseBaseline: true, QuotaProfileID: ""}
+	effDef := hub.EffectiveConfigForUser(ctx, hub.GetConfig(), unassigned)
+	if effDef.Baseline.DefaultMaxConcurrent != defP.MaxConcurrentStreams {
+		t.Fatalf("expected unassigned user to inherit default profile MaxConcurrent=%d, got %d", defP.MaxConcurrentStreams, effDef.Baseline.DefaultMaxConcurrent)
+	}
+}
+
 func TestModelGroupingAndSeparateProviderPools(t *testing.T) {
 	rawModels := []UpstreamModelMeta{
 		{ID: "gemini-helium-low", Family: "gemini"},

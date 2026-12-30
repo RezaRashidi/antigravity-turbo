@@ -64,11 +64,7 @@ func sanitizeQuotaProfileInput(in QuotaProfileInput) (QuotaProfileInput, error) 
 	if in.MaxOutputTokensCap <= 0 {
 		in.MaxOutputTokensCap = 16384
 	}
-	if !strings.EqualFold(strings.TrimSpace(in.CountingMode), "weighted") {
-		in.CountingMode = "direct"
-	} else {
-		in.CountingMode = "weighted"
-	}
+	in.CountingMode = "cache90"
 	in.FamilyPools = NormalizeFamilyPools(in.FamilyPools, in.Limit5hTokens, in.LimitWeeklyTokens)
 	if gp, ok := in.FamilyPools["gemini"]; ok {
 		in.Limit5hTokens = gp.Limit5hTokens
@@ -121,10 +117,10 @@ func scanQuotaProfile(row interface{ Scan(dest ...any) error }) (*QuotaProfile, 
 		return nil, err
 	}
 	p.IsDefault = isDef != 0
-	p.CountingMode = cm
-	if p.CountingMode != "weighted" {
-		p.CountingMode = "direct"
+	if cm == "" || cm == "direct" || cm == "weighted" {
+		cm = "cache90"
 	}
+	p.CountingMode = cm
 	_ = json.Unmarshal([]byte(fpJ), &p.FamilyPools)
 	_ = json.Unmarshal([]byte(grJ), &p.GroupRules)
 	_ = json.Unmarshal([]byte(modsJ), &p.AllowedModels)
@@ -344,12 +340,44 @@ func (s *Store) DeleteQuotaProfile(ctx context.Context, id string) error {
 	return nil
 }
 
-// EffectiveConfigForUser overlays the user's assigned QuotaProfile (if any) onto cfg.Baseline.
+// GetDefaultQuotaProfile fetches the default (is_default=1) quota profile from the atomic cache.
+func (s *Store) GetDefaultQuotaProfile(ctx context.Context) (*QuotaProfile, error) {
+	mPtr := s.profileCache.Load()
+	if mPtr == nil {
+		list, err := s.ListQuotaProfiles(ctx)
+		if err != nil {
+			return nil, err
+		}
+		m := make(map[string]*QuotaProfile, len(list))
+		for _, p := range list {
+			if p != nil {
+				m[p.ID] = p
+			}
+		}
+		s.profileCache.Store(&m)
+		mPtr = &m
+	}
+	for _, p := range *mPtr {
+		if p != nil && p.IsDefault {
+			cp := *p
+			return &cp, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+// EffectiveConfigForUser overlays the user's assigned QuotaProfile (or default profile when unassigned) onto cfg.Baseline.
 func (h *Hub) EffectiveConfigForUser(ctx context.Context, cfg Config, user *User) Config {
-	if user == nil || strings.TrimSpace(user.QuotaProfileID) == "" {
+	if user == nil {
 		return cfg
 	}
-	p, err := h.store.GetQuotaProfileByID(ctx, user.QuotaProfileID)
+	var p *QuotaProfile
+	var err error
+	if pid := strings.TrimSpace(user.QuotaProfileID); pid != "" {
+		p, err = h.store.GetQuotaProfileByID(ctx, pid)
+	} else {
+		p, err = h.store.GetDefaultQuotaProfile(ctx)
+	}
 	if err != nil || p == nil {
 		return cfg
 	}

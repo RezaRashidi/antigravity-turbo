@@ -35,7 +35,7 @@ func runMigrations(ctx context.Context, db *sql.DB) error {
 			quota_override_json TEXT NOT NULL DEFAULT '{}',
 			allowed_models_json TEXT NOT NULL DEFAULT '[]',
 			model_quotas_json TEXT NOT NULL DEFAULT '{}',
-			max_concurrent_streams INTEGER NOT NULL DEFAULT 2,
+			max_concurrent_streams INTEGER NOT NULL DEFAULT 0,
 			max_active_tokens INTEGER NOT NULL DEFAULT 5,
 			notes TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL,
