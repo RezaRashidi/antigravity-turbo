@@ -39,29 +39,43 @@ func (s *AppState) currentErrCategorySpec() errCategorySpec {
 	return errCategoryChoices[s.errCategoryIdx]
 }
 
+func (s *AppState) triggerErrorsRefreshAsync(toastMsg string) {
+	go func() {
+		s.RefreshErrorsOnly()
+		if toastMsg != "" && !s.isActionBusy() {
+			s.setToast("success", toastMsg, "", false)
+		}
+	}()
+}
+
 func (s *AppState) handleErrorTabEvents(gtx layout.Context) {
 	if s.errSearchBtn.Clicked(gtx) {
-		s.runAsync("Searching error logs", func() (string, error) { return "", nil })
+		s.triggerErrorsRefreshAsync("")
 	}
 	if s.errRefreshBtn.Clicked(gtx) {
-		s.runAsync("Refreshing error logs", func() (string, error) { return "Refreshed error logs", nil })
+		s.triggerErrorsRefreshAsync("Refreshed error logs")
 	}
 	if s.errClearBtn.Clicked(gtx) {
 		s.errSearchIn.SetText("")
+		s.errDaemonLogBool.Value = false
 		s.mu.Lock()
 		s.lastErrQuery = ""
 		s.errCategoryIdx = 0
+		s.errDaemonLog = false
 		s.mu.Unlock()
-		s.runAsync("Clearing log filter", func() (string, error) { return "", nil })
+		s.triggerErrorsRefreshAsync("")
 	}
 	if s.errCatBtn.Clicked(gtx) {
 		s.mu.Lock()
 		s.errCategoryIdx = (s.errCategoryIdx + 1) % len(errCategoryChoices)
 		s.mu.Unlock()
-		s.RefreshErrorsOnly()
+		s.triggerErrorsRefreshAsync("")
 	}
 	if s.errDaemonLogBool.Update(gtx) {
-		s.RefreshErrorsOnly()
+		s.mu.Lock()
+		s.errDaemonLog = s.errDaemonLogBool.Value
+		s.mu.Unlock()
+		s.triggerErrorsRefreshAsync("")
 	}
 	if s.errDiagExportBtn.Clicked(gtx) {
 		s.mu.Lock()
@@ -78,7 +92,7 @@ func (s *AppState) handleErrorTabEvents(gtx layout.Context) {
 		s.errDiagConfirmOpen = false
 		pMode, pURL := s.proxyCfg.Mode, s.proxyCfg.URL
 		s.mu.Unlock()
-		s.runAsync("Exporting Diagnostics Bundle", func() (string, error) {
+		s.runAsyncKey("diag:export", "Exporting Diagnostics Bundle", func() (string, error) {
 			res, err := diagbundle.Create(diagbundle.Options{
 				ProxyMode: pMode,
 				ProxyURL:  pURL,

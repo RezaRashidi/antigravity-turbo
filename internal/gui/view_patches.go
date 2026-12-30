@@ -2,6 +2,8 @@ package gui
 
 import (
 	"fmt"
+	"image"
+	"image/color"
 	"strings"
 
 	"gioui.org/font"
@@ -9,13 +11,12 @@ import (
 	"gioui.org/op"
 	"gioui.org/unit"
 	"gioui.org/widget/material"
-	"github.com/Masterminds/semver/v3"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/features"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
 
-// Section 2: Patches & Updates (App & IDE Updates Check + Patch Matrix + Releases + Custom Models Proxy)
+// Section 2: Patches & Updates — Clean Card-on-Canvas Modular Patch Manager + Releases
 func (s *AppState) layoutPatchesAndUpdates(gtx layout.Context, th *material.Theme, pal ApplePalette) layout.Dimensions {
 	s.mu.Lock()
 	patches := append([]patcher.TargetPatchStatus(nil), s.appPatches...)
@@ -37,74 +38,7 @@ func (s *AppState) layoutPatchesAndUpdates(gtx layout.Context, th *material.Them
 	scLatest := s.selfCheck.LatestVersion
 	modelsOnline := s.modelsOnline[41999]
 	s.mu.Unlock()
-	var children []layout.FlexChild
-	children = append(children, layout.Rigid(s.sectionHeading(th, pal, "Patches, App/IDE Updates & Releases")))
-	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			macro := op.Record(gtx.Ops)
-			dims := layout.UniformInset(unit.Dp(14)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				if gtx.Constraints.Max.X > 0 {
-					gtx.Constraints.Min.X = gtx.Constraints.Max.X
-				}
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return m3WrapRow(gtx, unit.Dp(8), unit.Dp(4),
-							m3TonalPillWidget(th, pal.Accent, pal.PrimaryTxt, "GUIDE"),
-							withSel(m3Title(th, pal, "What Are Turbo Patches & How They Work"), pal, s.sel("pu:guide:hdr")).Layout,
-						)
-					}),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						body := withSel(m3Body(th, pal, "Turbo patches inject modular upgrades into Antigravity App (app.asar) and Antigravity IDE (resources/app/out) — including Multi-Account Routing, RTL Typography, Context/Cost Tracking, Conversation Forking, LAN Share, and Custom Models."), pal, s.sel("pu:guide:b1"))
-						return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, body.Layout)
-					}),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						sub := withSel(m3Sub(th, pal, "Safe & Reversible: Before modifying App, Turbo preserves an untouched app.asar.orig backup, records applied patch versions in suite_patches.json, and keeps IDE product.json checksums synced. Toggle any individual patch, update outdated modules one-by-one, or click Unpatch All anytime without touching chats or accounts."), pal, s.sel("pu:guide:b2"))
-						return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, sub.Layout)
-					}),
-				)
-			})
-			call := macro.Stop()
-			fillRectStroke(gtx, dims.Size, unit.Dp(14), pal.SelectedBg, pal.Accent, 1.1)
-			call.Add(gtx.Ops)
-			return dims
-		})
-	}))
-	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		return appleCard(gtx, pal, unit.Dp(12), func(gtx layout.Context) layout.Dimensions {
-			var acts []layout.Widget
-			acts = append(acts,
-				appleButton(th, pal, &s.checkReleasesBtn, "Check All Updates", true).Layout,
-				appleButton(th, pal, &s.selfUpdateBtn, "Self-Update Turbo", false).Layout,
-			)
-			if s.isFeatureVisible("wizard_repo") {
-				acts = append(acts, appleButton(th, pal, &s.updateRepoBtn, "Update Repo (Linux)", false).Layout)
-			}
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(withSel(m3Title(th, pal, fmt.Sprintf("App v%s -> v%s   •   IDE v%s -> v%s", fallbackDash(appVer), appLat, fallbackDash(ideVer), ideLat)), pal, s.sel("pu:hdr")).Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(8)}.Layout(gtx, withSel(m3Sub(th, pal, fmt.Sprintf("Turbo Engine v%s (Latest v%s)", version.Current(), fallbackDash(scLatest))), pal, s.sel("pu:sub")).Layout)
-				}),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6), acts...)
-				}),
-			)
-		})
-	}))
-	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return m3WrapRow(gtx, unit.Dp(10), unit.Dp(6),
-				func(gtx layout.Context) layout.Dimensions {
-					return m3SegmentedTabs(gtx, th, pal, []m3SegTab{
-						{Click: &s.targetAppBtn, Label: "Antigravity App", Active: s.activeTarget == "app"},
-						{Click: &s.targetIdeBtn, Label: "Antigravity IDE", Active: s.activeTarget == "ide"},
-					})
-				},
-				m3Sub(th, pal, fmt.Sprintf("Viewing %s patches, releases & engine updates for current OS", strings.ToUpper(s.activeTarget))).Layout,
-			)
-		})
-	}))
 
-	// Visible patches filtered cleanly to current OS (outdated first, then applied, then inactive)
 	var visiblePatches []patcher.TargetPatchStatus
 	var outdatedNames []string
 	for _, p := range patches {
@@ -125,48 +59,139 @@ func (s *AppState) layoutPatchesAndUpdates(gtx layout.Context, th *material.Them
 			}
 		}
 		visiblePatches = append(sortedOut, sortedRest...)
+	}
+
+	tgtTotal, tgtPatched, tgtOutdated, tgtMissing, _, _ := patcher.SummarizeTargetPatches(patches)
+	upperTarget := strings.ToUpper(s.activeTarget)
+	curTargetVer := appVer
+	curLatestVer := appLat
+	if s.activeTarget == "ide" {
+		curTargetVer = ideVer
+		curLatestVer = ideLat
+	}
+
+	var children []layout.FlexChild
+	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		return layout.Inset{Bottom: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					l := material.H6(th, "Patches & Updates")
+					l.TextSize = unit.Sp(23)
+					l.Color = pal.Text
+					l.Font.Weight = font.Bold
+					return l.Layout(gtx)
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					sub := m3Sub(th, pal, "Modular, reversible patches with automatic app.asar.orig backup and IDE checksum sync.")
+					return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, sub.Layout)
+				}),
+			)
+		})
+	}))
+
+	// Unified Target & Engine Toolbar Card
+	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		return appleCard(gtx, pal, unit.Dp(16), func(gtx layout.Context) layout.Dimensions {
+			appTabLbl := "Antigravity App"
+			if appVer != "" {
+				appTabLbl = "App v" + appVer
+			}
+			ideTabLbl := "Antigravity IDE"
+			if ideVer != "" {
+				ideTabLbl = "IDE v" + ideVer
+			}
+			segW := func(gtx layout.Context) layout.Dimensions {
+				return m3SegmentedTabs(gtx, th, pal, []m3SegTab{
+					{Click: &s.targetAppBtn, Label: appTabLbl, Active: s.activeTarget == "app"},
+					{Click: &s.targetIdeBtn, Label: ideTabLbl, Active: s.activeTarget == "ide"},
+				})
+			}
+			var topActs []layout.Widget
+			topActs = append(topActs,
+				s.actionButtonWidget(th, pal, &s.checkReleasesBtn, "Check Updates", "remote:check", true),
+				s.actionButtonWidget(th, pal, &s.selfUpdateBtn, "Self-Update Turbo", "gui:update", false),
+			)
+			if s.isFeatureVisible("wizard_repo") {
+				topActs = append(topActs, s.actionButtonWidget(th, pal, &s.updateRepoBtn, "Update Repo", "repo:update", false))
+			}
+			daemonTxt, daemonBg, daemonFg := "Router: Stopped", pal.Track, pal.Muted
+			if modelsOnline {
+				daemonTxt, daemonBg, daemonFg = "Router: Online (:41999)", pal.SuccessBg, pal.Green
+			}
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if gtx.Constraints.Max.X < gtx.Dp(680) {
+						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+							layout.Rigid(segW),
+							layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6), topActs...)
+							}),
+						)
+					}
+					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(segW),
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return layout.Dimensions{} }),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6), topActs...)
+						}),
+					)
+				}),
+				layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6),
+						m3TonalPillWidget(th, pal.Track, pal.Text, fmt.Sprintf("Turbo v%s (Latest v%s)", version.Current(), fallbackDash(scLatest))),
+						m3TonalPillWidget(th, pal.Track, pal.Text, fmt.Sprintf("%s v%s -> v%s", upperTarget, fallbackDash(curTargetVer), curLatestVer)),
+						m3TonalPillWidget(th, daemonBg, daemonFg, daemonTxt),
+					)
+				}),
+			)
+		})
+	}))
+
+	// Outdated patches alert banner (only when needed)
+	if len(outdatedNames) > 0 {
 		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Bottom: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				macro := op.Record(gtx.Ops)
-				dims := layout.UniformInset(unit.Dp(12)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				dims := layout.UniformInset(unit.Dp(14)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min.X = gtx.Constraints.Max.X
 					txtCol := func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								h := m3BodyBold(th, pal, fmt.Sprintf("%d Outdated %s Patch(es) Available", len(outdatedNames), strings.ToUpper(s.activeTarget)))
+								h := m3BodyBold(th, pal, fmt.Sprintf("%d Outdated %s Patch(es) Available", len(outdatedNames), upperTarget))
 								h.Color = pal.Amber
 								return h.Layout(gtx)
 							}),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								sub := m3Sub(th, pal, strings.Join(outdatedNames, "  •  "))
 								sub.Color = pal.Text
-								return layout.Inset{Top: unit.Dp(2)}.Layout(gtx, sub.Layout)
+								return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, sub.Layout)
 							}),
 						)
 					}
-					btn := appleButton(th, pal, &s.updTargetBtn, fmt.Sprintf("Update Outdated (%d)", len(outdatedNames)), true)
-					if gtx.Constraints.Max.X < gtx.Dp(540) {
+					btn := s.actionButtonWidget(th, pal, &s.updTargetBtn, fmt.Sprintf("Update Outdated (%d)", len(outdatedNames)), "patch:"+s.activeTarget, true)
+					if gtx.Constraints.Max.X < gtx.Dp(560) {
 						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 							layout.Rigid(txtCol),
-							layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
-							layout.Rigid(btn.Layout),
+							layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
+							layout.Rigid(btn),
 						)
 					}
 					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 						layout.Flexed(1, txtCol),
-						layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
-						layout.Rigid(btn.Layout),
+						layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
+						layout.Rigid(btn),
 					)
 				})
 				call := macro.Stop()
-				fillRectStroke(gtx, dims.Size, unit.Dp(12), pal.WarnBg, pal.Amber, 1.2)
+				fillRectStroke(gtx, dims.Size, unit.Dp(14), pal.WarnBg, pal.Amber, 1.2)
 				call.Add(gtx.Ops)
 				return dims
 			})
 		}))
 	}
 
-	_, tgtPatched, tgtOutdated, tgtMissing, _, _ := patcher.SummarizeTargetPatches(patches)
 	mainPatchLbl := "Check Patch Updates"
 	mainPatchAccent := false
 	if tgtPatched == 0 {
@@ -180,266 +205,184 @@ func (s *AppState) layoutPatchesAndUpdates(gtx layout.Context, th *material.Them
 		mainPatchAccent = true
 	}
 
+	// Clean section header directly on canvas (eliminates box-in-box clutter)
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
-			var pRows []layout.FlexChild
-			pRows = append(pRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				unpatchLbl := "Unpatch All"
-				if s.isConfirmArmed("unpatch-all:" + s.activeTarget) {
-					unpatchLbl = "Confirm Unpatch?"
-				}
-				rowBtns := []layout.Widget{
-					m3Title(th, pal, strings.ToUpper(s.activeTarget)+" Patches & Checksums").Layout,
-					appleButton(th, pal, &s.patchAllBtn, mainPatchLbl, mainPatchAccent).Layout,
-					appleButton(th, pal, &s.forceRepatchBtn, "Force Re-Patch", false).Layout,
-					appleDangerButton(th, pal, &s.unpatchAllBtn, unpatchLbl).Layout,
-				}
-				if s.activeTarget == "ide" {
-					rowBtns = append(rowBtns, appleButton(th, pal, &s.syncChecksumsBtn, "Sync IDE Checksums", false).Layout)
-				}
-				return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6), rowBtns...)
-			}))
-			pRows = append(pRows, layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout))
-
-			labelByID := map[string]string{}
-			for _, vp := range visiblePatches {
-				labelByID[vp.ID] = vp.Label
+		return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			unpatchLbl, _ := s.confirmBtnLabel(gtx, "unpatch-all:"+s.activeTarget, "Unpatch All", "Confirm Unpatch?")
+			titleGroup := func(gtx layout.Context) layout.Dimensions {
+				return m3WrapRow(gtx, unit.Dp(10), unit.Dp(4),
+					m3Title(th, pal, upperTarget+" Patch Modules").Layout,
+					m3TonalPillWidget(th, pal.SelectedBg, pal.SelectedTxt, fmt.Sprintf("%d / %d Active", tgtPatched, tgtTotal)),
+				)
 			}
-			for idx, p := range visiblePatches {
-				item := p
-				isLast := idx == len(visiblePatches)-1
-				key := s.activeTarget + ":" + item.ID
-				cs := s.patchToggles[key]
-				osTag := features.FormatPlatforms(item.Platforms)
-				agVer := ""
-				if item.TestedVersions != nil {
-					if v, ok := item.TestedVersions[s.activeTarget]; ok && v != "" {
-						agVer = fmt.Sprintf(" • %s v%s", strings.ToUpper(s.activeTarget), v)
-					}
+			bulkBtns := []layout.Widget{
+				s.actionButtonWidget(th, pal, &s.patchAllBtn, mainPatchLbl, "patch:"+s.activeTarget, mainPatchAccent),
+				s.actionButtonWidget(th, pal, &s.forceRepatchBtn, "Force Re-Patch", "patch:force:"+s.activeTarget, false),
+				s.dangerButtonWidget(th, pal, &s.unpatchAllBtn, unpatchLbl, "unpatch:"+s.activeTarget),
+			}
+			if s.activeTarget == "ide" {
+				bulkBtns = append(bulkBtns, s.actionButtonWidget(th, pal, &s.syncChecksumsBtn, "Sync Checksums", "checksums:ide", false))
+			}
+			if gtx.Constraints.Max.X < gtx.Dp(740) {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(titleGroup),
+					layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6), bulkBtns...)
+					}),
+				)
+			}
+			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+				layout.Rigid(titleGroup),
+				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return layout.Dimensions{} }),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6), bulkBtns...)
+				}),
+			)
+		})
+	}))
+
+	// Individual crisp elevated Patch Cards directly on page canvas
+	labelByID := map[string]string{}
+	for _, vp := range visiblePatches {
+		labelByID[vp.ID] = vp.Label
+	}
+	for _, p := range visiblePatches {
+		item := p
+		key := s.activeTarget + ":" + item.ID
+		cs := s.patchToggles[key]
+
+		var statusTxt string
+		statusBg, statusFg := pal.Track, pal.Muted
+		accentStripe := color.NRGBA{}
+		cardBorder := pal.Border
+		var cardStroke float32 = 1
+		if item.Installed && item.Outdated {
+			statusTxt = fmt.Sprintf("v%s -> v%s", fallbackDash(item.InstalledVersion), item.LatestVersion)
+			statusBg, statusFg = pal.WarnBg, pal.Amber
+			accentStripe = pal.Amber
+			cardBorder = withAlpha(pal.Amber, 0.55)
+			cardStroke = 1.2
+		} else if item.Installed {
+			statusTxt = "Applied • v" + fallbackDash(item.InstalledVersion)
+			statusBg, statusFg = pal.SuccessBg, pal.Green
+			accentStripe = pal.Green
+		} else {
+			statusTxt = "Inactive • v" + item.LatestVersion
+		}
+
+		depTxt := ""
+		depBg, depFg := pal.Track, pal.Muted
+		if len(item.Requires) > 0 {
+			var rNames []string
+			for _, rid := range item.Requires {
+				if lbl := labelByID[rid]; lbl != "" {
+					rNames = append(rNames, lbl)
+				} else {
+					rNames = append(rNames, rid)
 				}
-				metaLine := fmt.Sprintf("v%s • %s%s (Installed: %s)", item.LatestVersion, osTag, agVer, fallbackDash(item.InstalledVersion))
-				if item.Installed && item.Outdated {
-					metaLine = fmt.Sprintf("Outdated: v%s -> v%s available • %s%s", fallbackDash(item.InstalledVersion), item.LatestVersion, osTag, agVer)
-				}
-				depTxt := ""
-				depBg, depFg := pal.Track, pal.Muted
-				if len(item.Requires) > 0 {
-					var rNames []string
-					for _, rid := range item.Requires {
-						if lbl := labelByID[rid]; lbl != "" {
-							rNames = append(rNames, lbl)
-						} else {
-							rNames = append(rNames, rid)
+			}
+			if len(item.MissingPrereqs) > 0 {
+				depTxt = "Requires: " + strings.Join(rNames, ", ") + " (Missing)"
+				depBg, depFg = pal.WarnBg, pal.Amber
+			} else {
+				depTxt = "Requires: " + strings.Join(rNames, ", ") + " ✓"
+				depBg, depFg = pal.SuccessBg, pal.Green
+			}
+		} else if len(item.RequiredBy) > 0 {
+			depTxt = fmt.Sprintf("Base Module • %d add-ons", len(item.RequiredBy))
+		}
+
+		osTag := features.FormatPlatforms(item.Platforms)
+		testedTag := ""
+		if item.TestedVersions != nil {
+			if v, ok := item.TestedVersions[s.activeTarget]; ok && v != "" {
+				testedTag = fmt.Sprintf(" • Tested on %s v%s", upperTarget, v)
+			}
+		}
+
+		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				macro := op.Record(gtx.Ops)
+				dims := layout.Inset{Top: unit.Dp(16), Bottom: unit.Dp(16), Left: unit.Dp(20), Right: unit.Dp(18)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					var inner []layout.FlexChild
+					inner = append(inner, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						leftHdr := func(gtx layout.Context) layout.Dimensions {
+							return m3WrapRow(gtx, unit.Dp(8), unit.Dp(4),
+								func(gtx layout.Context) layout.Dimensions {
+									t := withSel(m3BodyBold(th, pal, item.Label), pal, s.sel("patch:"+key+":lbl"))
+									t.TextSize = unit.Sp(16)
+									return t.Layout(gtx)
+								},
+								m3TonalPillWidget(th, statusBg, statusFg, statusTxt),
+							)
 						}
-					}
-					if len(item.MissingPrereqs) > 0 {
-						depTxt = "Requires: " + strings.Join(rNames, ", ") + " (Missing)"
-						depBg, depFg = pal.WarnBg, pal.Amber
-					} else {
-						depTxt = "Prerequisite: " + strings.Join(rNames, ", ") + " ✓"
-						depBg, depFg = pal.SuccessBg, pal.Green
-					}
-				} else if len(item.RequiredBy) > 0 {
-					var cNames []string
-					for _, cid := range item.RequiredBy {
-						if lbl := labelByID[cid]; lbl != "" {
-							cNames = append(cNames, lbl)
-						} else {
-							cNames = append(cNames, cid)
+						rightHdr := func(gtx layout.Context) layout.Dimensions {
+							var rItems []layout.FlexChild
+							if cs != nil && item.Installed && item.Outdated {
+								rItems = append(rItems,
+									layout.Rigid(s.actionButtonWidget(th, pal, &cs.updateBtn, "Update", "patch:single:"+key, true)),
+									layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+								)
+							}
+							if cs != nil {
+								rItems = append(rItems, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									return s.busySwitch(gtx, th, &cs.toggle, item.Label, pal.Green)
+								}))
+							}
+							return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, rItems...)
 						}
-					}
-					depTxt = "BASE • Used by: " + strings.Join(cNames, ", ")
-				}
-				rowLeft := func(gtx layout.Context) layout.Dimensions {
-					var colChildren []layout.FlexChild
-					colChildren = append(colChildren, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						var hdrRow []layout.Widget
-						hdrRow = append(hdrRow, withSel(m3BodyBold(th, pal, item.Label), pal, s.sel("patch:"+key+":lbl")).Layout)
-						if depTxt != "" {
-							dTxt, dBg, dFg := depTxt, depBg, depFg
-							hdrRow = append(hdrRow, func(gtx layout.Context) layout.Dimensions {
-								return m3TonalPill(gtx, th, dBg, dFg, dTxt)
-							})
-						}
-						return m3WrapRow(gtx, unit.Dp(6), unit.Dp(4), hdrRow...)
+						return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+							layout.Flexed(1, leftHdr),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
+							layout.Rigid(rightHdr),
+						)
 					}))
 					if strings.TrimSpace(item.Description) != "" {
-						colChildren = append(colChildren, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						inner = append(inner, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							desc := withSel(m3Sub(th, pal, item.Description), pal, s.sel("patch:"+key+":desc"))
-							desc.Color = pal.Text
-							return layout.Inset{Top: unit.Dp(2)}.Layout(gtx, desc.Layout)
+							desc.TextSize = unit.Sp(14)
+							return layout.Inset{Top: unit.Dp(7)}.Layout(gtx, desc.Layout)
 						}))
 					}
-					colChildren = append(colChildren, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						sub := withSel(m3Sub(th, pal, metaLine), pal, s.sel("patch:"+key+":meta"))
-						if item.Installed && item.Outdated {
-							sub.Color = pal.Amber
-							sub.Font.Weight = font.SemiBold
+					inner = append(inner, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						var metaWidgets []layout.Widget
+						if depTxt != "" {
+							metaWidgets = append(metaWidgets, m3TonalPillWidget(th, depBg, depFg, depTxt))
 						}
-						return layout.Inset{Top: unit.Dp(3)}.Layout(gtx, sub.Layout)
+						metaLbl := withSel(m3Sub(th, pal, osTag+testedTag), pal, s.sel("patch:"+key+":meta"))
+						metaLbl.TextSize = unit.Sp(13)
+						metaWidgets = append(metaWidgets, metaLbl.Layout)
+						return layout.Inset{Top: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							return m3WrapRow(gtx, unit.Dp(8), unit.Dp(4), metaWidgets...)
+						})
 					}))
-					insetLeft := unit.Dp(0)
-					if len(item.Requires) > 0 {
-						insetLeft = unit.Dp(14)
-					}
-					return layout.Inset{Left: insetLeft}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return layout.Flex{Axis: layout.Vertical}.Layout(gtx, colChildren...)
-					})
+					inner = append(inner, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return s.layoutPatchConfirmBanner(gtx, th, pal, item.ID)
+					}))
+					return layout.Flex{Axis: layout.Vertical}.Layout(gtx, inner...)
+				})
+				call := macro.Stop()
+				fillRectStroke(gtx, dims.Size, unit.Dp(14), pal.Card, cardBorder, cardStroke)
+				if accentStripe.A > 0 && dims.Size.Y > gtx.Dp(24) {
+					stripeH := dims.Size.Y - gtx.Dp(22)
+					st := op.Offset(image.Pt(gtx.Dp(4), gtx.Dp(11))).Push(gtx.Ops)
+					fillRectStroke(gtx, image.Point{X: gtx.Dp(3), Y: stripeH}, unit.Dp(2), accentStripe, color.NRGBA{}, 0)
+					st.Pop()
 				}
-				pRows = append(pRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return m3DividerRow(gtx, pal, isLast, func(gtx layout.Context) layout.Dimensions {
-						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-									layout.Flexed(1, rowLeft),
-									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										if cs != nil && item.Installed && item.Outdated {
-											return layout.Inset{Right: unit.Dp(8)}.Layout(gtx, appleButton(th, pal, &cs.updateBtn, "Update -> v"+item.LatestVersion, true).Layout)
-										}
-										return layout.Dimensions{}
-									}),
-									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										if item.Installed && item.Outdated {
-											return layout.Inset{Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-												return m3TonalPill(gtx, th, pal.WarnBg, pal.Amber, "Outdated")
-											})
-										}
-										if item.Installed {
-											return layout.Inset{Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-												return m3TonalPill(gtx, th, pal.SuccessBg, pal.Green, "Applied")
-											})
-										}
-										return layout.Inset{Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-											return m3TonalPill(gtx, th, pal.Track, pal.Muted, "Inactive")
-										})
-									}),
-									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										if cs == nil {
-											return layout.Dimensions{}
-										}
-										sw := material.Switch(th, &cs.toggle, item.Label)
-										sw.Color.Enabled = pal.Green
-										return sw.Layout(gtx)
-									}),
-								)
-							}),
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return s.layoutPatchConfirmBanner(gtx, th, pal, item.ID)
-							}),
-						)
-					})
-				}))
-			}
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, pRows...)
-		})
-	}))
+				call.Add(gtx.Ops)
+				return dims
+			})
+		}))
+	}
 
+	children = append(children, layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout))
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		appStat := "Stopped"
-		if modelsOnline {
-			appStat = "Running (Go :41999)"
-		}
-		return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
-			return withSel(m3BodyBold(th, pal, fmt.Sprintf("Unified Go Router & Custom Models Daemon: %s", appStat)), pal, s.sel("pu:models")).Layout(gtx)
-		})
+		return s.layoutReleasesCard(gtx, th, pal, upperTarget, curTargetVer, rels)
 	}))
-
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		curTargetVer := appVer
-		if s.activeTarget == "ide" {
-			curTargetVer = ideVer
-		}
-		prevRelVer := findPrevReleaseVersion(rels, curTargetVer)
-		downgradeLbl := "Downgrade " + strings.ToUpper(s.activeTarget)
-		if prevRelVer != "" {
-			downgradeLbl = fmt.Sprintf("Downgrade %s -> v%s", strings.ToUpper(s.activeTarget), prevRelVer)
-		}
-		return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
-			var relChildren []layout.FlexChild
-			relChildren = append(relChildren, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6),
-					appleButton(th, pal, &s.installLatestBtn, "Update "+strings.ToUpper(s.activeTarget)+" Latest", true).Layout,
-					appleButton(th, pal, &s.downgradeBtn, downgradeLbl, false).Layout,
-					appleButton(th, pal, &s.forceReinstBtn, "Force Reinstall", false).Layout,
-				)
-			}))
-			relChildren = append(relChildren, layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout))
-			relChildren = append(relChildren, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				if gtx.Constraints.Max.X < gtx.Dp(540) {
-					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-						layout.Rigid(s.layoutEditor(th, pal, &s.customURLIn, "Custom .tar.gz / .zip / .exe URL...")),
-						layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
-						layout.Rigid(appleButton(th, pal, &s.installUrlBtn, "Install URL", false).Layout),
-					)
-				}
-				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-					layout.Flexed(1, s.layoutEditor(th, pal, &s.customURLIn, "Custom .tar.gz / .zip / .exe URL...")),
-					layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-					layout.Rigid(appleButton(th, pal, &s.installUrlBtn, "Install URL", false).Layout),
-				)
-			}))
-			maxRels := len(rels)
-			if maxRels > 10 {
-				maxRels = 10
-			}
-			if maxRels > 0 {
-				relChildren = append(relChildren, layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout))
-			}
-			for i := 0; i < maxRels; i++ {
-				item := rels[i]
-				isLast := i == maxRels-1
-				tag := classifyReleaseActionLabel(item.rel.Version, curTargetVer, item.rel.Cached)
-				relChildren = append(relChildren, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return m3DividerRow(gtx, pal, isLast, func(gtx layout.Context) layout.Dimensions {
-						return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-							layout.Flexed(1, m3BodyBold(th, pal, strings.ToUpper(s.activeTarget)+" v"+item.rel.Version).Layout),
-							layout.Rigid(appleButton(th, pal, &item.btn, tag, false).Layout),
-						)
-					})
-				}))
-			}
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, relChildren...)
-		})
+		return s.layoutCliOutputCard(gtx, th, pal)
 	}))
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
-}
-
-func findPrevReleaseVersion(rels []*releaseBtn, curVer string) string {
-	curClean := strings.TrimPrefix(strings.TrimSpace(curVer), "v")
-	curSV, curErr := semver.NewVersion(curClean)
-	for i, rb := range rels {
-		rvClean := strings.TrimPrefix(strings.TrimSpace(rb.rel.Version), "v")
-		if rvClean == curClean && i+1 < len(rels) {
-			return rels[i+1].rel.Version
-		}
-		if curErr == nil {
-			if rv, err := semver.NewVersion(rvClean); err == nil && rv.LessThan(curSV) {
-				return rb.rel.Version
-			}
-		}
-	}
-	return ""
-}
-
-func classifyReleaseActionLabel(relVer, curVer string, cached bool) string {
-	relClean := strings.TrimPrefix(strings.TrimSpace(relVer), "v")
-	curClean := strings.TrimPrefix(strings.TrimSpace(curVer), "v")
-	label := "Install / Rollback"
-	if curClean != "" && curClean != "?" && curClean != "Unknown" {
-		if relClean == curClean {
-			label = "Reinstall (Current)"
-		} else if rv, e1 := semver.NewVersion(relClean); e1 == nil {
-			if cv, e2 := semver.NewVersion(curClean); e2 == nil {
-				if rv.LessThan(cv) {
-					label = "Downgrade"
-				} else if rv.GreaterThan(cv) {
-					label = "Upgrade"
-				}
-			}
-		}
-	}
-	if cached {
-		return label + " (Cached)"
-	}
-	return label
 }

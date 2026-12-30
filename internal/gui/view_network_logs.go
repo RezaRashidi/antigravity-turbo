@@ -20,17 +20,18 @@ func (s *AppState) layoutNetworkAndUsage(gtx layout.Context, th *material.Theme,
 			var mWidgets []layout.Widget
 			for i, m := range modes {
 				idx := i
+				mode := m
 				lbl := strings.ToUpper(m)
 				if m == "direct" {
 					lbl = "DIRECT (INC. TUN)"
 				}
 				active := s.proxyCfg.Mode == m || (m == "direct" && s.proxyCfg.Mode == "tun")
-				mWidgets = append(mWidgets, appleButton(th, pal, &s.proxyModeBtns[idx], lbl, active).Layout)
+				mWidgets = append(mWidgets, s.actionButtonWidget(th, pal, &s.proxyModeBtns[idx], lbl, "proxy:mode:"+mode, active))
 			}
 			urlBtns := func(gtx layout.Context) layout.Dimensions {
 				return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6),
-					appleButton(th, pal, &s.proxySaveBtn, "Save URL", true).Layout,
-					appleButton(th, pal, &s.netScanBtn, "Scan Proxy Ports", false).Layout,
+					s.actionButtonWidget(th, pal, &s.proxySaveBtn, "Save URL", "proxy:save", true),
+					s.actionButtonWidget(th, pal, &s.netScanBtn, "Scan Proxy Ports", "net:scan", false),
 				)
 			}
 			displayMode := strings.ToUpper(s.proxyCfg.Mode)
@@ -65,12 +66,12 @@ func (s *AppState) layoutNetworkAndUsage(gtx layout.Context, th *material.Theme,
 		return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
 			var bWidgets []layout.Widget
 			bWidgets = append(bWidgets,
-				appleButton(th, pal, &s.benchGoBtn, "Latency Bench (Proxy vs Direct)", true).Layout,
-				appleButton(th, pal, &s.benchFullBtn, "Full Network & TLS Benchmark", false).Layout,
-				appleButton(th, pal, &s.usageBtn, "Token Usage Summary", false).Layout,
+				s.actionButtonWidget(th, pal, &s.benchGoBtn, "Latency Bench (Proxy vs Direct)", "bench:go", true),
+				s.actionButtonWidget(th, pal, &s.benchFullBtn, "Full Network & TLS Benchmark", "bench:full", false),
+				s.actionButtonWidget(th, pal, &s.usageBtn, "Token Usage Summary", "net:usage", false),
 			)
 			if s.isFeatureVisible("restart_services") {
-				bWidgets = append(bWidgets, appleButton(th, pal, &s.restartSvcBtn, "Restart Services (Linux)", false).Layout)
+				bWidgets = append(bWidgets, s.actionButtonWidget(th, pal, &s.restartSvcBtn, "Restart Services (Linux)", "svc:restart", false))
 			}
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(m3Title(th, pal, "Network & AI Speed Benchmark").Layout),
@@ -96,7 +97,7 @@ func (s *AppState) layoutNetworkAndUsage(gtx layout.Context, th *material.Theme,
 							return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 								layout.Flexed(1, withSel(m3Body(th, pal, fmt.Sprintf("%s (%s)", item.cand.URL, item.cand.Source)), pal, s.sel("net:cand:"+item.cand.URL)).Layout),
 								layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-								layout.Rigid(appleButton(th, pal, &item.btn, "Use", false).Layout),
+								layout.Rigid(s.actionButtonWidget(th, pal, &item.btn, "Use", "proxy:cand:"+item.cand.URL, false)),
 							)
 						})
 					}))
@@ -112,7 +113,7 @@ func (s *AppState) layoutNetworkAndUsage(gtx layout.Context, th *material.Theme,
 // Section 7: Errors by Error ID & Live Traffic Logs
 func (s *AppState) layoutErrorsAndTraffic(gtx layout.Context, th *material.Theme, pal ApplePalette) layout.Dimensions {
 	var children []layout.FlexChild
-	children = append(children, layout.Rigid(s.sectionHeading(th, pal, "Error ID Troubleshooter & Live Traffic (Linux & Windows)")))
+	children = append(children, layout.Rigid(s.sectionHeading(th, pal, "Error ID Troubleshooter & Live Traffic")))
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		return appleCard(gtx, pal, unit.Dp(12), func(gtx layout.Context) layout.Dimensions {
 			ctrlRow := func(gtx layout.Context) layout.Dimensions {
@@ -150,7 +151,11 @@ func (s *AppState) layoutErrorsAndTraffic(gtx layout.Context, th *material.Theme
 			)
 		})
 	}))
-	if s.errDiagConfirmOpen {
+	s.mu.Lock()
+	diagConfirmOpen := s.errDiagConfirmOpen
+	diagResultPath := s.errDiagResultPath
+	s.mu.Unlock()
+	if diagConfirmOpen {
 		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return appleCard(gtx, pal, unit.Dp(12), func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -158,7 +163,7 @@ func (s *AppState) layoutErrorsAndTraffic(gtx layout.Context, th *material.Theme
 					layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						return m3WrapRow(gtx, unit.Dp(8), unit.Dp(8),
-							appleButton(th, pal, &s.errDiagConfirmBtn, "Confirm & Export ZIP", true).Layout,
+							s.actionButtonWidget(th, pal, &s.errDiagConfirmBtn, "Confirm & Export ZIP", "diag:export", true),
 							appleButton(th, pal, &s.errDiagCancelBtn, "Cancel", false).Layout,
 						)
 					}),
@@ -166,11 +171,11 @@ func (s *AppState) layoutErrorsAndTraffic(gtx layout.Context, th *material.Theme
 			})
 		}))
 	}
-	if s.errDiagResultPath != "" {
+	if diagResultPath != "" {
 		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return appleCard(gtx, pal, unit.Dp(10), func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-					layout.Flexed(1, m3Sub(th, pal, "Saved Diagnostics ZIP: "+s.errDiagResultPath).Layout),
+					layout.Flexed(1, m3Sub(th, pal, "Saved Diagnostics ZIP: "+diagResultPath).Layout),
 					layout.Rigid(appleButton(th, pal, &s.errDiagCopyBtn, "Copy ZIP Path", false).Layout),
 				)
 			})
@@ -181,6 +186,10 @@ func (s *AppState) layoutErrorsAndTraffic(gtx layout.Context, th *material.Theme
 		if maxErrs > 12 {
 			maxErrs = 12
 		}
+		errBadgeTxt := fmt.Sprintf("%d Error(s)", len(s.errors))
+		if len(s.errors) > maxErrs {
+			errBadgeTxt = fmt.Sprintf("Showing %d of %d", maxErrs, len(s.errors))
+		}
 		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
 				var eRows []layout.FlexChild
@@ -189,7 +198,7 @@ func (s *AppState) layoutErrorsAndTraffic(gtx layout.Context, th *material.Theme
 						return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 							layout.Flexed(1, m3Title(th, pal, "Recorded Upstream & Router Errors").Layout),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return m3TonalPill(gtx, th, pal.ErrorBg, pal.Red, fmt.Sprintf("%d Error(s)", len(s.errors)))
+								return m3TonalPill(gtx, th, pal.ErrorBg, pal.Red, errBadgeTxt)
 							}),
 						)
 					})
@@ -259,9 +268,11 @@ func (s *AppState) layoutErrorsAndTraffic(gtx layout.Context, th *material.Theme
 	if s.logTail != "" {
 		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
-				l := withSel(m3Sub(th, pal, s.logTail), pal, s.sel("log:tail"))
-				l.Color = pal.Text
-				return l.Layout(gtx)
+				return layoutScrollableTextCard(gtx, th, pal, &s.anim.logTailList, unit.Dp(280), func(gtx layout.Context) layout.Dimensions {
+					l := withSel(m3Sub(th, pal, s.logTail), pal, s.sel("log:tail"))
+					l.Color = pal.Text
+					return l.Layout(gtx)
+				})
 			})
 		}))
 	}

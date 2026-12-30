@@ -61,7 +61,7 @@ func (s *AppState) collectRefreshSnapshot() *refreshSnapshot {
 		errQ = s.errSearchIn.Text()
 	}
 	catMode := s.currentErrCategorySpec().key
-	incDaemon := s.errDaemonLogBool.Value
+	incDaemon := s.errDaemonLog
 	s.mu.Unlock()
 
 	appInfo := paths.DetectApp(appOv)
@@ -147,30 +147,51 @@ func (s *AppState) setBanner(msg, errMsg string, running bool) {
 	s.setToast(kind, msg, errMsg, running)
 }
 
+func (s *AppState) setStartupLoading(active bool, msg string) {
+	s.mu.Lock()
+	s.startupLoading = active
+	if active && msg != "" && !s.jobRunning {
+		s.toastKind = "info"
+		s.jobBanner = summarizeToastText(msg)
+		s.jobErr = ""
+		s.toastExpires = time.Time{}
+	} else if !active && !s.jobRunning && !s.remoteCheckRunning && s.jobErr == "" {
+		s.jobBanner = ""
+		s.toastKind = ""
+		s.toastExpires = time.Time{}
+	}
+	s.publishSnapshotLocked()
+	s.mu.Unlock()
+	s.invalidate()
+}
+
 func (s *AppState) setToastLocked(kind, msg, errMsg string, running bool) {
 	s.toastKind = kind
 	s.jobBanner = summarizeToastText(msg)
 	s.jobErr = summarizeToastText(errMsg)
+	now := time.Now()
 	if running {
-		s.jobRunning = true
-	} else if s.activeJobLabel == "" && len(s.jobQueue) == 0 {
-		s.jobRunning = false
-	}
-	if !running {
-		if errMsg != "" {
-			s.toastKind = "error"
-			s.toastExpires = time.Now().Add(9 * time.Second)
-		} else if s.jobBanner != "" {
-			if kind == "warning" {
-				s.toastExpires = time.Now().Add(5 * time.Second)
-			} else {
-				s.toastExpires = time.Now().Add(4500 * time.Millisecond)
-			}
-		} else {
-			s.toastExpires = time.Time{}
-		}
-	} else {
 		s.toastKind = "info"
+		s.toastShownAt = now
+		s.toastDuration = 0
+		s.toastExpires = time.Time{}
+		return
+	}
+	if errMsg != "" {
+		s.toastKind = "error"
+		s.toastShownAt = now
+		s.toastDuration = 9 * time.Second
+		s.toastExpires = now.Add(s.toastDuration)
+	} else if s.jobBanner != "" {
+		dur := 4500 * time.Millisecond
+		if kind == "warning" {
+			dur = 5 * time.Second
+		}
+		s.toastShownAt = now
+		s.toastDuration = dur
+		s.toastExpires = now.Add(dur)
+	} else {
+		s.toastDuration = 0
 		s.toastExpires = time.Time{}
 	}
 }
@@ -185,9 +206,14 @@ func (s *AppState) setToast(kind, msg, errMsg string, running bool) {
 
 func (s *AppState) dismissBanner() {
 	s.mu.Lock()
+	if s.jobRunning || s.startupLoading {
+		s.mu.Unlock()
+		return
+	}
 	s.jobBanner = ""
 	s.jobErr = ""
 	s.toastKind = ""
+	s.toastDuration = 0
 	s.toastExpires = time.Time{}
 	s.publishSnapshotLocked()
 	s.mu.Unlock()
@@ -223,7 +249,7 @@ func (s *AppState) RefreshErrorsOnly() {
 	s.mu.Lock()
 	errQ := s.lastErrQuery
 	catMode := s.currentErrCategorySpec().key
-	incDaemon := s.errDaemonLogBool.Value
+	incDaemon := s.errDaemonLog
 	s.mu.Unlock()
 	errs := readErrorRecordsFiltered(errQ, catMode, 40)
 	tail := readTurboLogsTailFiltered(errQ, incDaemon)
@@ -231,7 +257,9 @@ func (s *AppState) RefreshErrorsOnly() {
 		s.mu.Lock()
 		s.errors = errs
 		s.logTail = tail
-		s.errCopyBtns = make([]widget.Clickable, len(errs))
+		if len(s.errCopyBtns) != len(errs) {
+			s.errCopyBtns = make([]widget.Clickable, len(errs))
+		}
 		s.pruneSelectablesLocked()
 		s.publishSnapshotLocked()
 		s.mu.Unlock()

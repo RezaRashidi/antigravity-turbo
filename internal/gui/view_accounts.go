@@ -15,7 +15,7 @@ import (
 // Section 1: Accounts & Quotas (Account Selector Parity + Set Primary + Add/Remove + Bind App/IDE)
 func (s *AppState) layoutAccountsAndQuotas(gtx layout.Context, th *material.Theme, pal ApplePalette) layout.Dimensions {
 	var children []layout.FlexChild
-	children = append(children, layout.Rigid(s.sectionHeading(th, pal, "Accounts, Quotas & Active Selection (Linux & Windows)")))
+	children = append(children, layout.Rigid(s.sectionHeading(th, pal, "Accounts, Quotas & Active Selection")))
 	primaryAcc := ""
 	for _, a := range s.accSnapshot.Accounts {
 		if a.IsPrimary {
@@ -91,7 +91,7 @@ func (s *AppState) layoutAccountsAndQuotas(gtx layout.Context, th *material.Them
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6),
-							appleButton(th, pal, &s.accSharedBtn, sharedBtnLbl, isSharedScope).Layout,
+							s.actionButtonWidget(th, pal, &s.accSharedBtn, sharedBtnLbl, "acc:shared", isSharedScope),
 							m3TonalPillWidget(th, sharedBg, sharedFg, sharedDesc),
 						)
 					})
@@ -107,11 +107,11 @@ func (s *AppState) layoutAccountsAndQuotas(gtx layout.Context, th *material.Them
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6),
 						m3Sub(th, pal, "Failover Policy:").Layout,
-						appleButton(th, pal, &s.policySmartBtn, "Smart Quota Failover", s.failoverPolicy != "manual").Layout,
-						appleButton(th, pal, &s.policyManualBtn, "Strict Manual", s.failoverPolicy == "manual").Layout,
-						appleButton(th, pal, &s.smartSwitchBtn, "Smart Switch Best", false).Layout,
-						appleButton(th, pal, &s.accAddOAuthBtn, "+ Add Google Account", true).Layout,
-						appleButton(th, pal, &s.accRefreshAllBtn, "↻ Refresh & Sync", false).Layout,
+						s.actionButtonWidget(th, pal, &s.policySmartBtn, "Smart Quota Failover", "acc:policy:smart", s.failoverPolicy != "manual"),
+						s.actionButtonWidget(th, pal, &s.policyManualBtn, "Strict Manual", "acc:policy:manual", s.failoverPolicy == "manual"),
+						s.actionButtonWidget(th, pal, &s.smartSwitchBtn, "Smart Switch Best", "acc:smart-switch", false),
+						s.actionButtonWidget(th, pal, &s.accAddOAuthBtn, "+ Add Google Account", "acc:oauth", true),
+						s.actionButtonWidget(th, pal, &s.accRefreshAllBtn, "↻ Refresh & Sync", "acc:refresh-all", false),
 					)
 				}),
 			)
@@ -121,7 +121,7 @@ func (s *AppState) layoutAccountsAndQuotas(gtx layout.Context, th *material.Them
 
 	if len(s.accSnapshot.Accounts) == 0 {
 		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return appleCard(gtx, pal, unit.Dp(14), m3Body(th, pal, "No multi-account JSON files found yet. Click '+ Add Account' to add an account.").Layout)
+			return appleCard(gtx, pal, unit.Dp(14), m3Body(th, pal, "No multi-account JSON files found yet. Click '+ Add Google Account' to add an account.").Layout)
 		}))
 	}
 
@@ -264,7 +264,8 @@ func (s *AppState) layoutAccountsAndQuotas(gtx layout.Context, th *material.Them
 										return lbl.Layout(gtx)
 									}),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										return drawProgressBar(gtx, pal, barColor, float32(pct)/100.0)
+										smFrac := s.anim.smoothProgress(gtx, "accq:"+a.Email+":"+key, float32(pct)/100.0)
+										return drawProgressBar(gtx, pal, barColor, smFrac)
 									}),
 								)
 							})
@@ -272,40 +273,46 @@ func (s *AppState) layoutAccountsAndQuotas(gtx layout.Context, th *material.Them
 					}
 				}
 
+				rowIdx := i
+				totalAccs := len(s.accSnapshot.Accounts)
 				// Action buttons row (wrapped cleanly on resize)
 				inner = append(inner, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						var btns []layout.Widget
 						if isSharedScope {
-							activeBtnLbl := "Use in App & IDE"
 							if isAppAct && isIdeAct {
-								activeBtnLbl = "✓ Active in App & IDE"
+								btns = append(btns, s.disabledButtonWidget(th, pal, &row.setActive, "✓ Active in App & IDE"))
+							} else {
+								btns = append(btns, s.actionButtonWidget(th, pal, &row.setActive, "Use in App & IDE", "acc:active:"+a.Email, true))
 							}
-							btns = append(btns, appleButton(th, pal, &row.setActive, activeBtnLbl, !(isAppAct && isIdeAct)).Layout)
 						} else {
-							appLbl := "Use in App"
 							if isAppAct {
-								appLbl = "✓ App Active"
+								btns = append(btns, s.disabledButtonWidget(th, pal, &row.setApp, "✓ App Active"))
+							} else {
+								btns = append(btns, s.actionButtonWidget(th, pal, &row.setApp, "Use in App", "acc:app:"+a.Email, true))
 							}
-							ideLbl := "Use in IDE"
 							if isIdeAct {
-								ideLbl = "✓ IDE Active"
+								btns = append(btns, s.disabledButtonWidget(th, pal, &row.setIde, "✓ IDE Active"))
+							} else {
+								btns = append(btns, s.actionButtonWidget(th, pal, &row.setIde, "Use in IDE", "acc:ide:"+a.Email, true))
 							}
-							btns = append(btns,
-								appleButton(th, pal, &row.setApp, appLbl, !isAppAct).Layout,
-								appleButton(th, pal, &row.setIde, ideLbl, !isIdeAct).Layout,
-							)
 						}
-						primLbl := "Set ★ Startup Default"
+						btns = append(btns, s.actionButtonWidget(th, pal, &row.refreshOne, "↻ Refresh", "acc:ref:"+a.Email, false))
 						if a.IsPrimary {
-							primLbl = "★ Startup Default"
+							btns = append(btns, s.disabledButtonWidget(th, pal, &row.setPrim, "★ Startup Default"))
+						} else {
+							btns = append(btns, s.actionButtonWidget(th, pal, &row.setPrim, "Set ★ Startup Default", "acc:prim:"+a.Email, false))
 						}
-						btns = append(btns,
-							appleButton(th, pal, &row.refreshOne, "↻ Refresh", false).Layout,
-							appleButton(th, pal, &row.setPrim, primLbl, false).Layout,
-							appleButton(th, pal, &row.moveUp, "↑", false).Layout,
-							appleButton(th, pal, &row.moveDown, "↓", false).Layout,
-						)
+						if rowIdx == 0 {
+							btns = append(btns, s.disabledButtonWidget(th, pal, &row.moveUp, "↑"))
+						} else {
+							btns = append(btns, s.actionButtonWidget(th, pal, &row.moveUp, "↑", "acc:up:"+a.Email, false))
+						}
+						if rowIdx >= totalAccs-1 {
+							btns = append(btns, s.disabledButtonWidget(th, pal, &row.moveDown, "↓"))
+						} else {
+							btns = append(btns, s.actionButtonWidget(th, pal, &row.moveDown, "↓", "acc:down:"+a.Email, false))
+						}
 						if a.ActionURL != "" || a.AppealURL != "" || a.VerifyURL != "" {
 							urlLbl := "Copy Action URL"
 							if a.ActionLabel != "" {
@@ -317,11 +324,8 @@ func (s *AppState) layoutAccountsAndQuotas(gtx layout.Context, th *material.Them
 							}
 							btns = append(btns, appleButton(th, pal, &row.copyVerify, urlLbl, false).Layout)
 						}
-						rmLbl := "Remove"
-						if s.isConfirmArmed("remove-acc:" + a.Email) {
-							rmLbl = "Confirm Remove?"
-						}
-						btns = append(btns, appleDangerButton(th, pal, &row.remove, rmLbl).Layout)
+						rmLbl, _ := s.confirmBtnLabel(gtx, "remove-acc:"+a.Email, "Remove", "Confirm Remove?")
+						btns = append(btns, s.dangerButtonWidget(th, pal, &row.remove, rmLbl, "acc:rm:"+a.Email))
 						return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6), btns...)
 					})
 				}))
@@ -329,5 +333,8 @@ func (s *AppState) layoutAccountsAndQuotas(gtx layout.Context, th *material.Them
 			})
 		}))
 	}
+	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		return s.layoutCliOutputCard(gtx, th, pal)
+	}))
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 }

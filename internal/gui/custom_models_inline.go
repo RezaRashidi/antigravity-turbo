@@ -177,12 +177,15 @@ func (s *AppState) handleCustomEndpointInlineEvents(gtx layout.Context, row *cmE
 		em := row.email
 		a.cmDelConfirmID = ""
 		s.runAsync("Deleting "+em, func() (string, error) {
+			if err := accounts.DeleteCustomEndpoint(em); err != nil {
+				return "", err
+			}
 			s.postUI(func() {
 				if a.cmEditingID == em {
 					a.cmCloseInlineEdit()
 				}
 			})
-			return "Deleted " + em, accounts.DeleteCustomEndpoint(em)
+			return "Deleted " + em, nil
 		})
 	}
 	if a.cmEditingID != row.email {
@@ -242,10 +245,18 @@ func (s *AppState) handleCustomEndpointInlineEvents(gtx layout.Context, row *cmE
 			in.DiscoveredModels = merged
 			accSaved, err := accounts.SaveCustomEndpoint(ctx, in)
 			if err != nil {
+				s.postUI(func() {
+					if a.cmEditingID == in.ID {
+						a.cmInline.statusMsg = err.Error()
+						a.cmInline.statusErr = true
+					}
+				})
 				return "", err
 			}
 			if isAct && accSaved.Email != "" && scope != "both" {
-				_ = accounts.SetActiveTarget(accSaved.Email, scope)
+				if actErr := accounts.SetActiveTarget(accSaved.Email, scope); actErr != nil {
+					return "", fmt.Errorf("synced %s, but activation failed: %w", fallbackDash(accSaved.Label), actErr)
+				}
 			}
 			s.postUI(func() {
 				if a.cmEditingID == in.ID {

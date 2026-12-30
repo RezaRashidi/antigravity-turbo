@@ -26,7 +26,7 @@ func (s *AppState) handlePatchAndUpdateEvents(gtx layout.Context) {
 	if s.unpatchAllBtn.Clicked(gtx) {
 		tgt := s.activeTarget
 		if s.armOrConsumeConfirm("unpatch-all:"+tgt, "Click Unpatch All again within 4s to confirm restoring "+strings.ToUpper(tgt)) {
-			s.runAsync("Restoring unpatched "+strings.ToUpper(tgt), func() (string, error) {
+			s.runAsyncKey("unpatch:"+tgt, "Restoring unpatched "+strings.ToUpper(tgt), func() (string, error) {
 				appDir, ideDir, _, _ := s.getInstallDirs()
 				if tgt == "ide" {
 					if strings.TrimSpace(ideDir) == "" {
@@ -35,6 +35,7 @@ func (s *AppState) handlePatchAndUpdateEvents(gtx layout.Context) {
 					if err := patcher.UnpatchIDE(ideDir); err != nil {
 						return "", err
 					}
+					s.setTargetRestartPendingIfRunning("ide", "IDE restored to original — restart Antigravity IDE to load changes.")
 					return "IDE restored to original", nil
 				}
 				if strings.TrimSpace(appDir) == "" {
@@ -43,12 +44,13 @@ func (s *AppState) handlePatchAndUpdateEvents(gtx layout.Context) {
 				if err := patcher.UnpatchApp(appDir); err != nil {
 					return "", err
 				}
+				s.setTargetRestartPendingIfRunning("app", "App restored to original — restart Antigravity App to load changes.")
 				return "App restored to original", nil
 			})
 		}
 	}
 	if s.syncChecksumsBtn.Clicked(gtx) {
-		s.runAsync("Verifying IDE product.json checksums", func() (string, error) {
+		s.runAsyncKey("checksums:ide", "Verifying IDE product.json checksums", func() (string, error) {
 			_, ideDir, _, _ := s.getInstallDirs()
 			if strings.TrimSpace(ideDir) == "" {
 				return "", fmt.Errorf("Antigravity IDE is not installed — set its path in Control Center")
@@ -61,7 +63,11 @@ func (s *AppState) handlePatchAndUpdateEvents(gtx layout.Context) {
 		})
 	}
 	for _, ef := range s.expToggles {
-		ef.toggle.Update(gtx)
+		if ef.toggle.Update(gtx) {
+			s.mu.Lock()
+			s.expDirty = true
+			s.mu.Unlock()
+		}
 	}
 	s.handlePricingEvents(gtx)
 	if s.saveExpBtn.Clicked(gtx) {
@@ -72,10 +78,13 @@ func (s *AppState) handlePatchAndUpdateEvents(gtx layout.Context) {
 		for _, ef := range s.expToggles {
 			nextFlags[ef.id] = ef.toggle.Value
 		}
-		s.runAsync("Saving Experiment Flags", func() (string, error) {
+		s.runAsyncKey("exp:save", "Saving Experiment Flags", func() (string, error) {
 			if err := writeExperimentsFlagsFile(nextFlags); err != nil {
 				return "", err
 			}
+			s.mu.Lock()
+			s.expDirty = false
+			s.mu.Unlock()
 			return "Saved Experiment Flags to experiments.json", nil
 		})
 	}
@@ -90,23 +99,30 @@ func (s *AppState) handlePatchAndUpdateEvents(gtx layout.Context) {
 		s.InstallTargetVersion(s.activeTarget, "latest", false)
 	}
 	if s.downgradeBtn.Clicked(gtx) {
-		s.InstallTargetVersion(s.activeTarget, "downgrade", false)
+		tgt := s.activeTarget
+		if s.armOrConsumeConfirm("downgrade:"+tgt, "Click Downgrade again within 4s to confirm rolling back "+strings.ToUpper(tgt)) {
+			s.InstallTargetVersion(tgt, "downgrade", false)
+		}
 	}
 	if s.forceReinstBtn.Clicked(gtx) {
-		s.InstallTargetVersion(s.activeTarget, "latest", true)
+		tgt := s.activeTarget
+		if s.armOrConsumeConfirm("reinstall:"+tgt, "Click Force Reinstall again within 4s to confirm overwriting "+strings.ToUpper(tgt)) {
+			s.InstallTargetVersion(tgt, "latest", true)
+		}
 	}
 	if s.updateRepoBtn.Clicked(gtx) {
-		s.runAsync("Updating Suite repository", func() (string, error) {
+		s.runAsyncKey("repo:update", "Updating Suite repository", func() (string, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			return pullSuiteRepo(ctx)
 		})
 	}
 	if s.installUrlBtn.Clicked(gtx) {
-		if u := strings.TrimSpace(s.customURLIn.Text()); u != "" {
-			s.InstallTargetVersion(s.activeTarget, u, true)
-		} else {
+		u := strings.TrimSpace(s.customURLIn.Text())
+		if u == "" {
 			s.setToast("warning", "Enter a .tar.gz / .zip / .exe URL first", "", false)
+		} else if s.armOrConsumeConfirm("install-url:"+s.activeTarget, "Click Install URL again within 4s to confirm installing from custom URL") {
+			s.InstallTargetVersion(s.activeTarget, u, true)
 		}
 	}
 }
@@ -262,7 +278,7 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 	}
 	if s.uninstallBtns[0].Clicked(gtx) {
 		if s.armOrConsumeConfirm("unpatch:app", "Click again within 4s to confirm unpatching App & removing shortcuts") {
-			s.runAsync("Unpatching & removing App shortcuts (keeping data)", func() (string, error) {
+			s.runAsyncKey("unpatch:app", "Unpatching & removing App shortcuts (keeping data)", func() (string, error) {
 				appDir, _, appOv, ideOv := s.getInstallDirs()
 				if _, err := shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, Remove: true, AppDir: appOv, IDEDir: ideOv}); err != nil {
 					return "", err
@@ -271,6 +287,7 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 					if err := patcher.UnpatchApp(appDir); err != nil {
 						return "", err
 					}
+					s.setTargetRestartPendingIfRunning("app", "App restored to original — restart Antigravity App to load changes.")
 				}
 				return "Restored unpatched App & removed shortcuts (user data kept)", nil
 			})
@@ -325,7 +342,11 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 		if s.proxyModeBtns[i].Clicked(gtx) {
 			m := modes[i]
 			rawU := strings.TrimSpace(s.proxyURLIn.Text())
-			s.runAsync("Setting proxy mode "+strings.ToUpper(m), func() (string, error) {
+			if (m == "http" || m == "socks5") && rawU == "" {
+				s.setToast("warning", "Enter a "+strings.ToUpper(m)+" proxy URL first before enabling "+strings.ToUpper(m)+" mode", "", false)
+				continue
+			}
+			s.runAsyncKey("proxy:mode:"+m, "Setting proxy mode "+strings.ToUpper(m), func() (string, error) {
 				if err := writeProxyConfigFile(m, rawU); err != nil {
 					return "", err
 				}
@@ -336,20 +357,27 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 	if s.proxySaveBtn.Clicked(gtx) {
 		rawU := strings.TrimSpace(s.proxyURLIn.Text())
 		m := s.proxyCfg.Mode
-		if strings.HasPrefix(strings.ToLower(rawU), "socks") {
+		if rawU == "" {
+			if m == "http" || m == "socks5" {
+				m = "auto"
+			}
+		} else if strings.HasPrefix(strings.ToLower(rawU), "socks") {
 			m = "socks5"
-		} else if rawU != "" && (m == "direct" || m == "auto" || m == "tun") {
+		} else if m == "direct" || m == "auto" || m == "tun" {
 			m = "http"
 		}
-		s.runAsync("Saving proxy URL", func() (string, error) {
+		s.runAsyncKey("proxy:save", "Saving proxy URL", func() (string, error) {
 			if err := writeProxyConfigFile(m, rawU); err != nil {
 				return "", err
+			}
+			if rawU == "" {
+				return "Cleared proxy URL (mode: " + strings.ToUpper(m) + ")", nil
 			}
 			return "Saved proxy URL: " + netprobe.RedactProxyURL(rawU), nil
 		})
 	}
 	if s.netScanBtn.Clicked(gtx) {
-		s.runAsync("Scanning proxy ports & TUN interfaces", func() (string, error) {
+		s.runAsyncKey("net:scan", "Scanning proxy ports & TUN interfaces", func() (string, error) {
 			netprobe.ResetCache()
 			rep := netprobe.Discover()
 			if rep.TunActive {
@@ -359,22 +387,26 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 		})
 	}
 	if s.benchGoBtn.Clicked(gtx) {
-		s.runAsync("Running Pure-Go latency benchmark", func() (string, error) {
+		s.runAsyncKey("bench:go", "Running Pure-Go latency benchmark", func() (string, error) {
 			return runGoNetworkBenchmark(s.getProxyURL())
 		})
 	}
 	if s.benchFullBtn.Clicked(gtx) {
-		s.runAsync("Running Full Suite AI Benchmark", func() (string, error) {
+		s.runAsyncKey("bench:full", "Running Full Suite AI Benchmark", func() (string, error) {
 			return runFullBenchmarkGo(s.getProxyURL())
 		})
 	}
 	if s.usageBtn.Clicked(gtx) {
-		s.runAsync("Loading Token Usage & Cost Report", func() (string, error) {
-			return readUsageReportGo(), nil
+		s.runAsyncKey("net:usage", "Loading Token Usage & Cost Report", func() (string, error) {
+			rep := readUsageReportGo()
+			s.mu.Lock()
+			s.cliOutput = rep
+			s.mu.Unlock()
+			return "Loaded Token Usage report (see output below)", nil
 		})
 	}
 	if s.restartSvcBtn.Clicked(gtx) {
-		s.runAsync("Restarting Systemd & X11 Daemons", func() (string, error) {
+		s.runAsyncKey("svc:restart", "Restarting Systemd & X11 Daemons", func() (string, error) {
 			_, _, appOv, ideOv := s.getInstallDirs()
 			return restartServicesGo(appOv, ideOv)
 		})
@@ -406,7 +438,9 @@ func (s *AppState) handleDynamicWidgetEvents(gtx layout.Context) {
 		if rb.btn.Clicked(gtx) {
 			ver := rb.rel.Version
 			s.mu.Unlock()
-			s.InstallTargetVersion("app", ver, false)
+			if s.armOrConsumeConfirm("install-rel:app:"+ver, "Click again within 4s to confirm installing App v"+ver) {
+				s.InstallTargetVersion("app", ver, false)
+			}
 			s.mu.Lock()
 			break
 		}
@@ -415,7 +449,9 @@ func (s *AppState) handleDynamicWidgetEvents(gtx layout.Context) {
 		if rb.btn.Clicked(gtx) {
 			ver := rb.rel.Version
 			s.mu.Unlock()
-			s.InstallTargetVersion("ide", ver, false)
+			if s.armOrConsumeConfirm("install-rel:ide:"+ver, "Click again within 4s to confirm installing IDE v"+ver) {
+				s.InstallTargetVersion("ide", ver, false)
+			}
 			s.mu.Lock()
 			break
 		}

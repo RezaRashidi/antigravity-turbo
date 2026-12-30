@@ -9,8 +9,6 @@ import (
 	"gioui.org/io/clipboard"
 	"gioui.org/layout"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/instances"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/keyring"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/shortcut"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
@@ -41,14 +39,15 @@ func (s *AppState) handleEvents(gtx layout.Context) {
 
 func (s *AppState) handleNavAndUsageEvents(gtx layout.Context) {
 	for i := range s.navBtns {
-		if s.navBtns[i].Clicked(gtx) {
+		if s.navBtns[i].Clicked(gtx) && i != s.section {
+			s.list.Position = s.anim.triggerTabTransition(gtx.Now, s.section, s.list.Position, i)
 			s.section = i
-			s.list.Position = layout.Position{}
 		}
 	}
 	if s.toastCloseBtn.Clicked(gtx) {
 		s.dismissBanner()
 	}
+	s.handleShellExtrasEvents(gtx)
 	if s.githubBtn.Clicked(gtx) || s.ccGithubBtn.Clicked(gtx) {
 		if err := openExternalURL(updater.RepoURL); err != nil {
 			s.setToast("error", "", err.Error(), false)
@@ -100,9 +99,6 @@ func (s *AppState) handleNavAndUsageEvents(gtx layout.Context) {
 		if s.getSelfCheck().UpdateAvailable {
 			s.UpdateAndRestartGUI()
 		} else {
-			s.runAsync("Refreshing local status", func() (string, error) {
-				return "", nil
-			})
 			s.FetchRemoteChecksAsync()
 		}
 	}
@@ -122,12 +118,13 @@ func (s *AppState) handleNavAndUsageEvents(gtx layout.Context) {
 		if ur == "" {
 			ur = "7d"
 		}
-		s.RefreshUsageAsync(ur)
-		s.setBanner("Refreshing today's token usage...", "", false)
+		s.refreshUsageAsyncInternal(ur, true)
 	}
 	if s.openUsageTabBtn.Clicked(gtx) {
-		s.section = secFlagsUsage
-		s.list.Position = layout.Position{}
+		if s.section != secUsage {
+			s.list.Position = s.anim.triggerTabTransition(gtx.Now, s.section, s.list.Position, secUsage)
+			s.section = secUsage
+		}
 		s.mu.Lock()
 		ur := s.usageRange
 		s.mu.Unlock()
@@ -137,8 +134,7 @@ func (s *AppState) handleNavAndUsageEvents(gtx layout.Context) {
 		s.mu.Lock()
 		ur := s.usageRange
 		s.mu.Unlock()
-		s.RefreshUsageAsync(ur)
-		s.setBanner("Refreshing live token usage...", "", false)
+		s.refreshUsageAsyncInternal(ur, true)
 	}
 	usageRanges := [7]string{"today", "yesterday", "48h", "7d", "30d", "all", "custom"}
 	for i := range s.usageRangeBtns {
@@ -153,11 +149,19 @@ func (s *AppState) handleNavAndUsageEvents(gtx layout.Context) {
 		}
 	}
 	if s.usageCustomApplyBtn.Clicked(gtx) {
-		s.mu.Lock()
-		s.usageRange = "custom"
-		s.mu.Unlock()
-		s.selectedUsageDay = -1
-		s.RefreshUsageAsync("custom")
+		fromS := strings.TrimSpace(s.usageFromIn.Text())
+		toS := strings.TrimSpace(s.usageToIn.Text())
+		if len(fromS) != 10 || len(toS) != 10 || fromS > toS {
+			s.setToast("warning", "Enter valid YYYY-MM-DD dates (From <= To)", "", false)
+		} else {
+			s.mu.Lock()
+			s.usageRange = "custom"
+			s.lastUsageFrom = fromS
+			s.lastUsageTo = toS
+			s.mu.Unlock()
+			s.selectedUsageDay = -1
+			s.refreshUsageAsyncInternal("custom", true)
+		}
 	}
 	for i := range s.usageDayBtns {
 		if s.usageDayBtns[i].btn.Clicked(gtx) {
@@ -167,143 +171,24 @@ func (s *AppState) handleNavAndUsageEvents(gtx layout.Context) {
 }
 
 func (s *AppState) handleInstanceEvents(gtx layout.Context) {
-	// Instance selection + inline direct launch / patch / install controls
+	// Primary App & IDE card actions (Install / Update / Patch / Launch)
 	for i, ib := range s.instBtns {
-		if ib.installBtn.Clicked(gtx) {
+		item := ib.inst
+		if ib.installBtn.Clicked(gtx) || ib.updateBtn.Clicked(gtx) {
 			s.selectedInst = i
-			s.InstallTargetVersion(ib.inst.Kind, "latest", false)
-		}
-		if ib.patchBtn.Clicked(gtx) {
+			s.InstallTargetVersion(item.Kind, "latest", false)
+		} else if ib.patchBtn.Clicked(gtx) {
 			s.selectedInst = i
-			s.UpdateTargetPatches(ib.inst.Kind)
-		}
-		if ib.launchBtn.Clicked(gtx) {
+			s.UpdateTargetPatches(item.Kind)
+		} else if ib.launchBtn.Clicked(gtx) {
 			s.selectedInst = i
-			if err := launchInstanceDetached(ib.inst); err != nil {
+			if err := launchInstanceDetached(item); err != nil {
 				s.setToast("error", "", "Launch failed: "+err.Error(), false)
 			} else {
-				s.setBanner("Launched "+ib.inst.Name, "", false)
+				s.setBanner("Launched "+item.Name, "", false)
 			}
-		}
-		if ib.selectBtn.Clicked(gtx) {
+		} else if ib.selectBtn.Clicked(gtx) {
 			s.selectedInst = i
-		}
-	}
-	if inst := s.currentInst(); inst != nil {
-		sel := *inst
-		if s.instLaunchBtn.Clicked(gtx) {
-			if err := launchInstanceDetached(sel); err != nil {
-				s.setToast("error", "", "Launch failed: "+err.Error(), false)
-			} else {
-				s.setBanner("Launched "+sel.Name, "", false)
-			}
-		}
-		if s.instShortcutBtn.Clicked(gtx) {
-			s.runAsync("Refreshing Desktop & Menu shortcuts", func() (string, error) {
-				_, _, appOv, ideOv := s.getInstallDirs()
-				created, err := shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, TurboExe: preferredShortcutTurboExe(), AppDir: appOv, IDEDir: ideOv})
-				return fmt.Sprintf("Updated %d shortcut(s)", len(created)), err
-			})
-		}
-		if s.instToggleHist.Clicked(gtx) {
-			if !isValidInstanceID(sel.ID) {
-				s.setToast("error", "", "Invalid instance ID: "+sel.ID, false)
-				return
-			}
-			s.runAsync("Toggling History Mode", func() (string, error) {
-				next := "shared"
-				if strings.Contains(strings.ToLower(sel.HistoryMode), "shared") {
-					next = "isolated"
-				}
-				if err := instances.SetHistoryMode(sel.ID, next); err != nil {
-					return "", err
-				}
-				return fmt.Sprintf("Set %s history mode to %s", sel.ID, next), nil
-			})
-		}
-		if s.instToggleSkills.Clicked(gtx) {
-			if !isValidInstanceID(sel.ID) {
-				s.setToast("error", "", "Invalid instance ID: "+sel.ID, false)
-				return
-			}
-			s.runAsync("Toggling Skills Mode", func() (string, error) {
-				next := "shared"
-				if strings.Contains(strings.ToLower(sel.SkillsMode), "shared") {
-					next = "isolated"
-				}
-				if err := instances.SetSkillsMode(sel.ID, next); err != nil {
-					return "", err
-				}
-				return fmt.Sprintf("Set %s skills mode to %s", sel.ID, next), nil
-			})
-		}
-		if s.instToggleAccts.Clicked(gtx) {
-			if !isValidInstanceID(sel.ID) {
-				s.setToast("error", "", "Invalid instance ID: "+sel.ID, false)
-				return
-			}
-			s.runAsync("Toggling Accounts Isolation", func() (string, error) {
-				next := "isolated"
-				if strings.Contains(strings.ToLower(sel.AccountsMode), "isol") {
-					next = "shared"
-				}
-				if err := instances.SetAccountsMode(sel.ID, next); err != nil {
-					return "", err
-				}
-				return fmt.Sprintf("Set %s accounts mode to %s", sel.ID, next), nil
-			})
-		}
-		if s.instToggleKey.Clicked(gtx) {
-			if !isValidInstanceID(sel.ID) {
-				s.setToast("error", "", "Invalid instance ID: "+sel.ID, false)
-				return
-			}
-			s.runAsync("Toggling Keyring Mode", func() (string, error) {
-				next := "normal"
-				if strings.Contains(sel.KeyringMode, "File") {
-					next = "gnome"
-				}
-				target := strings.ToLower(sel.ID)
-				if target == "ide1" {
-					target = "ide"
-				} else if target != "app1" && target != "app2" && target != "ide" {
-					target = "all"
-				}
-				cfg, err := keyring.SetMode(target, next)
-				if err != nil {
-					return "", err
-				}
-				return fmt.Sprintf("Keyring modes updated (app1=%s app2=%s ide=%s)", cfg.App1, cfg.App2, cfg.IDE), nil
-			})
-		}
-		if s.instRelocateBtn.Clicked(gtx) {
-			s.runAsync("Checking / relocating non-standard paths", func() (string, error) {
-				_, _, appOv, ideOv := s.getInstallDirs()
-				return detectInstallSummaryGo(appOv, ideOv), nil
-			})
-		}
-		if s.instDeleteBtn.Clicked(gtx) && !sel.IsPrimary {
-			if !isValidInstanceID(sel.ID) {
-				s.setToast("error", "", "Invalid instance ID: "+sel.ID, false)
-				return
-			}
-			if s.armOrConsumeConfirm("delete-inst:"+sel.ID, "Click Delete Clone again within 4s to confirm removing "+sel.ID) {
-				s.runAsync("Removing clone "+sel.ID, func() (string, error) {
-					var err error
-					if sel.Kind != "" {
-						err = instances.RemoveKind(sel.Kind, sel.ID)
-					} else {
-						err = instances.Remove(sel.ID)
-					}
-					if err != nil {
-						return "", err
-					}
-					return "Removed clone " + sel.ID, nil
-				})
-			}
-		}
-		if s.instUpdateBtn.Clicked(gtx) {
-			s.InstallTargetVersion(sel.Kind, "latest", false)
 		}
 	}
 
@@ -314,7 +199,7 @@ func (s *AppState) handleInstanceEvents(gtx layout.Context) {
 		s.appOv = appDir
 		s.ideOv = ideDir
 		s.mu.Unlock()
-		s.runAsync("Saving App/IDE installation directories", func() (string, error) {
+		s.runAsyncKey("paths:save", "Saving App/IDE installation directories", func() (string, error) {
 			if err := paths.SaveInstallOverrides(appDir, ideDir); err != nil {
 				return "", err
 			}
@@ -322,49 +207,16 @@ func (s *AppState) handleInstanceEvents(gtx layout.Context) {
 		})
 	}
 	if s.detectRelocBtn.Clicked(gtx) {
-		s.runAsync("Scanning installed instances", func() (string, error) {
+		s.runAsyncKey("paths:scan", "Scanning installed instances", func() (string, error) {
 			_, _, appOv, ideOv := s.getInstallDirs()
 			return detectInstallSummaryGo(appOv, ideOv), nil
 		})
 	}
 	if s.shortcutBtn.Clicked(gtx) {
-		s.runAsync("Creating Desktop & Menu shortcuts", func() (string, error) {
+		s.runAsyncKey("shortcuts:apply", "Creating Desktop & Menu shortcuts", func() (string, error) {
 			_, _, appOv, ideOv := s.getInstallDirs()
 			created, err := shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, TurboExe: preferredShortcutTurboExe(), AppDir: appOv, IDEDir: ideOv})
 			return fmt.Sprintf("Created/updated %d shortcut(s)", len(created)), err
-		})
-	}
-	if s.instTypeSelBtn.Clicked(gtx) {
-		if s.instNewType == "app" {
-			s.instNewType = "ide"
-		} else {
-			s.instNewType = "app"
-		}
-	}
-	if s.instHistSelBtn.Clicked(gtx) {
-		if s.instNewHist == "shared" {
-			s.instNewHist = "isolated"
-		} else {
-			s.instNewHist = "shared"
-		}
-	}
-	if s.instCreateBtn.Clicked(gtx) {
-		name := strings.TrimSpace(s.instNameIn.Text())
-		if name == "" {
-			s.setToast("warning", "Enter a clone name first (e.g. work)", "", false)
-			return
-		}
-		if !isValidInstanceID(name) {
-			s.setToast("error", "", "Invalid instance ID (use letters, digits, ., _, -): "+name, false)
-			return
-		}
-		kind, hist := s.instNewType, s.instNewHist
-		s.runAsync("Creating clone "+name, func() (string, error) {
-			inst, err := instances.Create(kind, name, hist)
-			if err != nil {
-				return "", err
-			}
-			return fmt.Sprintf("Created %s clone %s (%s)", strings.ToUpper(inst.Kind), inst.ID, inst.HistoryMode), nil
 		})
 	}
 }
@@ -399,20 +251,22 @@ func (s *AppState) handleAccountEvents(gtx layout.Context) {
 		})
 	}
 	if s.accAddOAuthBtn.Clicked(gtx) {
-		s.runAsync("Starting Google OAuth sign-in", func() (string, error) {
+		s.runAsyncKey("acc:oauth", "Starting Google OAuth sign-in", func() (string, error) {
 			out, err := accounts.StartOAuthLogin()
 			if err != nil {
 				return "", err
 			}
 			if strings.HasPrefix(strings.TrimSpace(out), "http") {
-				s.postUI(func() { s.cliOutput = "Google OAuth URL:\n" + strings.TrimSpace(out) })
+				s.mu.Lock()
+				s.cliOutput = "Google OAuth URL:\n" + strings.TrimSpace(out)
+				s.mu.Unlock()
 				return "Browser opened for Google sign-in — complete login in browser", nil
 			}
 			return out, nil
 		})
 	}
 	if s.accRefreshAllBtn.Clicked(gtx) {
-		s.runAsync("Syncing App/IDE logins & refreshing quotas", func() (string, error) {
+		s.runAsyncKey("acc:refresh-all", "Syncing App/IDE logins & refreshing quotas", func() (string, error) {
 			snap, err := accounts.RefreshAll(true)
 			if err != nil {
 				return "", err

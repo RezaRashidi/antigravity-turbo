@@ -105,6 +105,7 @@ type instanceRowBtn struct {
 	launchBtn  widget.Clickable
 	patchBtn   widget.Clickable
 	installBtn widget.Clickable
+	updateBtn  widget.Clickable
 }
 
 type candBtn struct {
@@ -203,6 +204,7 @@ type usageBarBtn struct {
 }
 
 type asyncJob struct {
+	key   string
 	label string
 	fn    func() (string, error)
 }

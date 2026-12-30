@@ -99,7 +99,6 @@ type addonUIState struct {
 	cmDiscList     widget.List
 	cmDiscovered   []*cmDiscModelRow
 	cmEndpoints    []*cmEndpointRowBtns
-	cmPresetsList  []string
 	cmDiscoverSeq  uint64
 	cmReloadSeq    map[string]uint64
 
@@ -283,22 +282,31 @@ func (s *AppState) layoutAddonPatchGuard(gtx layout.Context, th *material.Theme,
 		macro := op.Record(gtx.Ops)
 		inner := layout.UniformInset(unit.Dp(12)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
+			txtCol := func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						h := m3BodyBold(th, pal, fmt.Sprintf("%s Patch Inactive on %s", addonLabel, strings.ToUpper(s.activeTarget)))
+						h.Color = pal.Amber
+						return h.Layout(gtx)
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						sub := m3Sub(th, pal, fmt.Sprintf("%s  •  Step 2: %s (Inactive)", step1, addonLabel))
+						return layout.Inset{Top: unit.Dp(3)}.Layout(gtx, sub.Layout)
+					}),
+				)
+			}
+			actW := s.actionButtonWidget(th, pal, btn, btnLbl, "patch:toggle:"+s.activeTarget+":"+patchID, true)
+			if gtx.Constraints.Max.X < gtx.Dp(580) {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(txtCol),
+					layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
+					layout.Rigid(actW),
+				)
+			}
 			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							h := m3BodyBold(th, pal, fmt.Sprintf("%s Patch Inactive on %s", addonLabel, strings.ToUpper(s.activeTarget)))
-							h.Color = pal.Amber
-							return h.Layout(gtx)
-						}),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							sub := m3Sub(th, pal, fmt.Sprintf("%s  •  Step 2: %s (Inactive)", step1, addonLabel))
-							return layout.Inset{Top: unit.Dp(3)}.Layout(gtx, sub.Layout)
-						}),
-					)
-				}),
+				layout.Flexed(1, txtCol),
 				layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
-				layout.Rigid(appleButton(th, pal, btn, btnLbl, true).Layout),
+				layout.Rigid(actW),
 			)
 		})
 		call := macro.Stop()
@@ -345,25 +353,29 @@ func (s *AppState) handleCodexAndGeminiKeyEvents(gtx layout.Context) {
 	}
 	if a.codexLogin.Clicked(gtx) {
 		lbl := strings.TrimSpace(a.codexLabelIn.Text())
-		s.runAsync("Starting ChatGPT Codex OAuth sign-in", func() (string, error) {
+		s.runAsyncKey("codex:oauth", "Starting ChatGPT Codex OAuth sign-in", func() (string, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 			acc, err := accounts.StartCodexOAuthLogin(ctx, accounts.CodexOAuthOptions{Label: lbl, Timeout: 5 * time.Minute, Activate: true})
 			if err != nil {
 				return "", err
 			}
-			_ = accounts.SetActiveTarget(acc.Email, scope)
+			if actErr := accounts.SetActiveTarget(acc.Email, scope); actErr != nil {
+				return "", fmt.Errorf("signed in %s, but activation failed: %w", acc.Email, actErr)
+			}
 			s.postUI(func() { a.codexLabelIn.SetText("") })
 			return "Signed in Codex account: " + acc.Email, nil
 		})
 	}
 	if a.codexImport.Clicked(gtx) {
-		s.runAsync("Importing ~/.codex/auth.json", func() (string, error) {
+		s.runAsyncKey("codex:import", "Importing ~/.codex/auth.json", func() (string, error) {
 			acc, err := accounts.ImportCodexCLIAuth()
 			if err != nil {
 				return "", err
 			}
-			_ = accounts.SetActiveTarget(acc.Email, scope)
+			if actErr := accounts.SetActiveTarget(acc.Email, scope); actErr != nil {
+				return "", fmt.Errorf("imported %s, but activation failed: %w", acc.Email, actErr)
+			}
 			return "Imported Codex account: " + acc.Email, nil
 		})
 	}
@@ -374,28 +386,30 @@ func (s *AppState) handleCodexAndGeminiKeyEvents(gtx layout.Context) {
 		paid := a.gemPaidBool.Value
 		if key == "" {
 			s.setBanner("", "Enter Gemini API Key first", false)
-			return
-		}
-		s.runAsync("Saving Gemini API Key", func() (string, error) {
-			acc, err := accounts.SaveProviderAccount("gemini_api_key", lbl, key, base, paid)
-			if err != nil {
-				return "", err
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = accounts.SetNativeGeminiApiKey(ctx, key)
-			st, _ := accounts.GetNativeGeminiApiKeyStatus(ctx)
-			s.postUI(func() {
-				a.nativeStatus = st
-				a.nativeKnown = true
-				a.gemKeyIn.SetText("")
+		} else {
+			s.runAsyncKey("gem:save", "Saving Gemini API Key", func() (string, error) {
+				acc, err := accounts.SaveProviderAccount("gemini_api_key", lbl, key, base, paid)
+				if err != nil {
+					return "", err
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = accounts.SetNativeGeminiApiKey(ctx, key)
+				st, _ := accounts.GetNativeGeminiApiKeyStatus(ctx)
+				s.postUI(func() {
+					a.nativeStatus = st
+					a.nativeKnown = true
+					a.gemKeyIn.SetText("")
+				})
+				if actErr := accounts.SetActiveTarget(acc.Email, scope); actErr != nil {
+					return "", fmt.Errorf("saved %s, but activation failed: %w", acc.Email, actErr)
+				}
+				return "Saved & activated Gemini Key " + acc.Email, nil
 			})
-			_ = accounts.SetActiveTarget(acc.Email, scope)
-			return "Saved & activated Gemini Key " + acc.Email, nil
-		})
+		}
 	}
 	if a.gemNativeCheck.Clicked(gtx) {
-		s.runAsync("Checking Native LS BYOK status", func() (string, error) {
+		s.runAsyncKey("gem:check", "Checking Native LS BYOK status", func() (string, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
 			st, err := accounts.GetNativeGeminiApiKeyStatus(ctx)
@@ -410,36 +424,38 @@ func (s *AppState) handleCodexAndGeminiKeyEvents(gtx layout.Context) {
 		})
 	}
 	if a.gemNativeClear.Clicked(gtx) {
-		s.runAsync("Clearing Native LS Gemini Key", func() (string, error) {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if err := accounts.SetNativeGeminiApiKey(ctx, ""); err != nil {
-				return "", err
-			}
-			st, _ := accounts.GetNativeGeminiApiKeyStatus(ctx)
-			s.postUI(func() {
-				a.nativeStatus = st
-				a.nativeKnown = true
+		if s.armOrConsumeConfirm("gem:native-clear", "Click Clear Native Key again within 4s to confirm clearing Native LS Gemini Key") {
+			s.runAsyncKey("gem:clear", "Clearing Native LS Gemini Key", func() (string, error) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := accounts.SetNativeGeminiApiKey(ctx, ""); err != nil {
+					return "", err
+				}
+				st, _ := accounts.GetNativeGeminiApiKeyStatus(ctx)
+				s.postUI(func() {
+					a.nativeStatus = st
+					a.nativeKnown = true
+				})
+				return "Cleared Native LS Gemini Key", nil
 			})
-			return "Cleared Native LS Gemini Key", nil
-		})
+		}
 	}
 	for _, r := range append(append([]*addonAccountBtns{}, a.codexRows...), a.gemRows...) {
 		row := r
 		if row.useBtn.Clicked(gtx) {
-			s.runAsync("Switching "+strings.ToUpper(scope)+" account to "+row.email, func() (string, error) {
+			s.runAsyncKey("addon:use:"+row.email, "Switching "+strings.ToUpper(scope)+" account to "+row.email, func() (string, error) {
 				return "Switched account to " + row.email, accounts.SetActiveTarget(row.email, scope)
 			})
 		}
 		if row.refBtn.Clicked(gtx) {
-			s.runAsync("Refreshing "+row.email, func() (string, error) {
+			s.runAsyncKey("addon:ref:"+row.email, "Refreshing "+row.email, func() (string, error) {
 				_, err := accounts.RefreshAccount(row.email, true)
 				return "Refreshed " + row.email, err
 			})
 		}
 		if row.rmBtn.Clicked(gtx) {
 			if s.armOrConsumeConfirm("addon-rm:"+row.email, "Click again within 4s to confirm removing "+row.email) {
-				s.runAsync("Removing "+row.email, func() (string, error) {
+				s.runAsyncKey("addon:rm:"+row.email, "Removing "+row.email, func() (string, error) {
 					return "Removed " + row.email, accounts.Remove(row.email)
 				})
 			}

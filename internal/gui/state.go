@@ -2,10 +2,8 @@ package gui
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -62,29 +60,36 @@ type AppState struct {
 	usageRange         string
 	selectedUsageDay   int
 	jobRunning         bool
+	startupLoading     bool
 	jobQueue           []asyncJob
 	guiUpdating        bool
 	guiUpdatePct       int
 	guiUpdateStage     string
 	remoteCheckRunning bool
+	activeJobKey       string
 	activeJobLabel     string
 	jobBanner          string
 	jobErr             string
 	toastKind          string
+	toastShownAt       time.Time
+	toastDuration      time.Duration
 	toastExpires       time.Time
 	lastRefresh        time.Time
 	lastErrPoll        time.Time
 	lastErrQuery       string
+	errDaemonLog       bool
+	expDirty           bool
 	lastUsageFrom      string
 	lastUsageTo        string
 	activeTarget       string // "app" or "ide"
+	anim               uiAnimState
 
 	// Confirm-twice map for destructive actions
 	confirmKeys map[string]time.Time
 	selectables map[string]*widget.Selectable
 
 	// Sidebar & header widgets
-	navBtns       [11]widget.Clickable
+	navBtns       [12]widget.Clickable
 	themeBtn      widget.Clickable
 	themeBool     widget.Bool
 	refreshBtn    widget.Clickable
@@ -109,20 +114,6 @@ type AppState struct {
 	openUsageTabBtn      widget.Clickable
 	todayUsageRefBtn     widget.Clickable
 	instBtns             []*instanceRowBtn
-	instLaunchBtn        widget.Clickable
-	instToggleHist       widget.Clickable
-	instToggleSkills     widget.Clickable
-	instToggleAccts      widget.Clickable
-	instToggleKey        widget.Clickable
-	instRelocateBtn      widget.Clickable
-	instShortcutBtn      widget.Clickable
-	instDeleteBtn        widget.Clickable
-	instUpdateBtn        widget.Clickable
-	instCreateBtn        widget.Clickable
-	instHistSelBtn       widget.Clickable
-	instTypeSelBtn       widget.Clickable
-	instNewHist          string
-	instNewType          string
 	applyDirBtn          widget.Clickable
 	detectRelocBtn       widget.Clickable
 	shortcutBtn          widget.Clickable
@@ -225,7 +216,6 @@ type AppState struct {
 	customURLIn   widget.Editor
 	proxyURLIn    widget.Editor
 	errSearchIn   widget.Editor
-	instNameIn    widget.Editor
 	appDirIn      widget.Editor
 	ideDirIn      widget.Editor
 	importPathIn  widget.Editor
@@ -244,6 +234,7 @@ type AppState struct {
 	pendingUIFns []func()
 	errPollBusy  atomic.Bool
 	uiLoopActive atomic.Bool
+	usageReqSeq  atomic.Uint64
 	snapPtr      atomic.Pointer[ViewSnapshot]
 	checkSelfFn  func(context.Context) updater.SelfCheckResult
 	fetchUsageFn func(string, string, string) (UsageDashboardData, bool)
@@ -258,6 +249,7 @@ func newShellAppState(w *app.Window, appDirOv, ideDirOv string) *AppState {
 	if !hasPref {
 		isDark = DetectSystemDarkTheme()
 	}
+	a1Icon, a2Icon, ideIcon := readIconThemesFile()
 	st := &AppState{
 		win:              w,
 		appOv:            appDirOv,
@@ -267,11 +259,9 @@ func newShellAppState(w *app.Window, appDirOv, ideDirOv string) *AppState {
 		activeTarget:     "app",
 		usageRange:       "7d",
 		selectedUsageDay: -1,
-		instNewHist:      "shared",
-		instNewType:      "app",
-		iconAcc1Theme:    "black",
-		iconAcc2Theme:    "black",
-		iconIdeTheme:     "white",
+		iconAcc1Theme:    a1Icon,
+		iconAcc2Theme:    a2Icon,
+		iconIdeTheme:     ideIcon,
 		featureMap:       features.ByID(),
 		backupManifest:   backups.CategoryManifest(),
 		confirmKeys:      map[string]time.Time{},
@@ -279,10 +269,11 @@ func newShellAppState(w *app.Window, appDirOv, ideDirOv string) *AppState {
 		modelsOnline:     map[int]bool{},
 		expFlags:         map[string]bool{},
 	}
+	st.anim.init()
 	st.list.Axis = 1
 	st.navList.Axis = 1
 	for _, ed := range []*widget.Editor{
-		&st.customURLIn, &st.proxyURLIn, &st.errSearchIn, &st.instNameIn,
+		&st.customURLIn, &st.proxyURLIn, &st.errSearchIn,
 		&st.appDirIn, &st.ideDirIn, &st.importPathIn, &st.backupLabelIn,
 		&st.rtlFaIn, &st.rtlEnIn, &st.rtlCodeIn, &st.usageFromIn, &st.usageToIn,
 	} {
@@ -358,101 +349,6 @@ func (s *AppState) armOrConsumeConfirm(key, prompt string) bool {
 	s.confirmKeys[key] = time.Now().Add(4500 * time.Millisecond)
 	s.setToast("warning", prompt, "", false)
 	return false
-}
-
-func (s *AppState) runAsync(label string, fn func() (string, error)) {
-	if fn == nil {
-		return
-	}
-	s.mu.Lock()
-	if s.jobRunning {
-		for i := range s.jobQueue {
-			if s.jobQueue[i].label == label {
-				s.jobQueue[i].fn = fn
-				s.toastKind = "info"
-				s.jobBanner = fmt.Sprintf("%s... (%d queued)", s.activeJobLabel, len(s.jobQueue))
-				s.toastExpires = time.Time{}
-				s.mu.Unlock()
-				s.invalidate()
-				return
-			}
-		}
-		s.jobQueue = append(s.jobQueue, asyncJob{label: label, fn: fn})
-		s.toastKind = "info"
-		s.jobBanner = fmt.Sprintf("%s... (+%d queued: %s)", s.activeJobLabel, len(s.jobQueue), label)
-		s.toastExpires = time.Time{}
-		s.mu.Unlock()
-		s.invalidate()
-		return
-	}
-	s.jobRunning = true
-	s.activeJobLabel = label
-	s.toastKind = "info"
-	s.jobBanner = label + "..."
-	s.jobErr = ""
-	s.toastExpires = time.Time{}
-	s.mu.Unlock()
-	s.invalidate()
-
-	go func(curLabel string, curFn func() (string, error)) {
-		var completed []string
-		var lastErr error
-		for {
-			out, err := curFn()
-			s.RefreshSync()
-			s.mu.Lock()
-			if err != nil {
-				lastErr = err
-			} else if out == asyncToastHandled {
-				// Toast and cliOutput were already updated on the UI thread via postUI.
-			} else if out != "" {
-				s.cliOutput = out
-				completed = append(completed, summarizeToastText(out))
-			}
-			if len(s.jobQueue) > 0 {
-				next := s.jobQueue[0]
-				s.jobQueue = s.jobQueue[1:]
-				curLabel = next.label
-				curFn = next.fn
-				s.activeJobLabel = curLabel
-				s.toastKind = "info"
-				if len(s.jobQueue) > 0 {
-					s.jobBanner = fmt.Sprintf("%s... (%d more queued)", curLabel, len(s.jobQueue))
-				} else {
-					s.jobBanner = curLabel + "..."
-				}
-				s.jobErr = ""
-				s.toastExpires = time.Time{}
-				s.mu.Unlock()
-				s.invalidate()
-				continue
-			}
-			s.jobRunning = false
-			s.activeJobLabel = ""
-			if lastErr != nil {
-				s.toastKind = "error"
-				s.jobErr = summarizeToastText(lastErr.Error())
-				s.jobBanner = ""
-				s.toastExpires = time.Now().Add(9 * time.Second)
-			} else if out != asyncToastHandled || len(completed) > 0 {
-				s.toastKind = "success"
-				if len(completed) > 1 {
-					s.jobBanner = summarizeToastText(strings.Join(completed, " | "))
-				} else if len(completed) == 1 {
-					s.jobBanner = completed[0]
-				} else {
-					s.jobBanner = ""
-				}
-				s.jobErr = ""
-				if s.jobBanner != "" {
-					s.toastExpires = time.Now().Add(4500 * time.Millisecond)
-				}
-			}
-			s.mu.Unlock()
-			s.invalidate()
-			return
-		}
-	}(label, fn)
 }
 
 func isLocalPortOpen(port int) bool {

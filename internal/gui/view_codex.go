@@ -15,8 +15,20 @@ func (s *AppState) layoutCodexTab(gtx layout.Context, th *material.Theme, pal Ap
 	var children []layout.FlexChild
 	children = append(children, layout.Rigid(s.sectionHeading(th, pal, "OpenAI Codex (ChatGPT Subscription OAuth)")))
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		d, _ := s.layoutAddonPatchGuard(gtx, th, pal, "codex", "OpenAI Codex (ChatGPT OAuth)")
-		return d
+		_, ok := s.findPatchStatus(s.activeTarget, "codex")
+		patchInstalled := ok
+		if st, found := s.findPatchStatus(s.activeTarget, "codex"); found {
+			patchInstalled = st.Installed
+		}
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return s.layoutTargetSwitcherBanner(gtx, th, pal, !patchInstalled)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				d, _ := s.layoutAddonPatchGuard(gtx, th, pal, "codex", "OpenAI Codex (ChatGPT OAuth)")
+				return d
+			}),
+		)
 	}))
 
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -30,8 +42,8 @@ func (s *AppState) layoutCodexTab(gtx layout.Context, th *material.Theme, pal Ap
 				layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6),
-						appleButton(th, pal, &a.codexLogin, "Sign in with ChatGPT (Codex OAuth)", true).Layout,
-						appleButton(th, pal, &a.codexImport, "Import ~/.codex/auth.json", false).Layout,
+						s.actionButtonWidget(th, pal, &a.codexLogin, "Sign in with ChatGPT (Codex OAuth)", "codex:oauth", true),
+						s.actionButtonWidget(th, pal, &a.codexImport, "Import ~/.codex/auth.json", "codex:import", false),
 					)
 				}),
 			)
@@ -113,21 +125,23 @@ func (s *AppState) layoutCodexTab(gtx layout.Context, th *material.Theme, pal Ap
 							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 								layout.Rigid(m3Sub(th, pal, fmt.Sprintf("%s (%s) — %d%%", strings.ToUpper(q.Family), q.Window, pct)).Layout),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									return drawProgressBar(gtx, pal, barClr, float32(pct)/100.0)
+									smFrac := s.anim.smoothProgress(gtx, "codexq:"+row.email+":"+q.Family+":"+q.Window, float32(pct)/100.0)
+									return drawProgressBar(gtx, pal, barClr, smFrac)
 								}),
 							)
 						})
 					}))
 				}
-				rmLbl := "Log Out"
-				if s.isConfirmArmed("addon-rm:" + row.email) {
-					rmLbl = "Confirm Log Out?"
-				}
 				rows = append(rows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					rmLbl, _ := s.confirmBtnLabel(gtx, "addon-rm:"+row.email, "Log Out", "Confirm Log Out?")
+					useW := s.actionButtonWidget(th, pal, &row.useBtn, useLbl, "addon:use:"+row.email, true)
+					if isAct {
+						useW = s.disabledButtonWidget(th, pal, &row.useBtn, useLbl)
+					}
 					return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6),
-						appleButton(th, pal, &row.useBtn, useLbl, !isAct).Layout,
-						appleButton(th, pal, &row.refBtn, "↻ Refresh", false).Layout,
-						appleDangerButton(th, pal, &row.rmBtn, rmLbl).Layout,
+						useW,
+						s.actionButtonWidget(th, pal, &row.refBtn, "↻ Refresh", "addon:ref:"+row.email, false),
+						s.dangerButtonWidget(th, pal, &row.rmBtn, rmLbl, "addon:rm:"+row.email),
 					)
 				}))
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, rows...)

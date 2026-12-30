@@ -168,7 +168,7 @@ func (s *AppState) handlePricingEvents(gtx layout.Context) {
 	}
 	if p.loadModelBtn.Clicked(gtx) {
 		if !p.loadModelRates(p.modelIDIn.Text()) {
-			s.setToast("warn", "", "Model not in catalog yet; enter custom Input/Output/Cache rates and click Save Model Rate", false)
+			s.setToast("warning", "Model not in catalog yet; enter custom Input/Output/Cache rates and click Save Model Rate", "", false)
 		}
 	}
 	if p.saveModelBtn.Clicked(gtx) {
@@ -216,7 +216,7 @@ func (s *AppState) handlePricingEvents(gtx layout.Context) {
 				return "", err
 			}
 			syncRouterPost("/api/usage/pricing", map[string]any{"action": "reset-model", "modelId": mid})
-			p.loadModelRates(mid)
+			s.postUI(func() { p.loadModelRates(mid) })
 			return fmt.Sprintf("Reset override for %s (using catalog/fallback rate)", mid), nil
 		})
 	}
@@ -224,54 +224,55 @@ func (s *AppState) handlePricingEvents(gtx layout.Context) {
 
 func (s *AppState) layoutDefaultPricingCard(gtx layout.Context, th *material.Theme, pal ApplePalette) layout.Dimensions {
 	p := &s.pricing
-	return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
+	return appleCard(gtx, pal, unit.Dp(18), func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6),
-					m3Title(th, pal, "Default Fallback Model Pricing (USD / 1M tokens)").Layout,
-					appleButton(th, pal, &p.saveBtn, "Save Pricing", true).Layout,
-					appleButton(th, pal, &p.resetBtn, "Reset Defaults", false).Layout,
+					m3Title(th, pal, "Model Pricing & Overrides (USD / 1M tokens)").Layout,
+					s.actionButtonWidget(th, pal, &p.saveBtn, "Save Defaults", "pricing:save", true),
+					s.actionButtonWidget(th, pal, &p.resetBtn, "Reset Defaults", "pricing:reset", false),
 				)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(8)}.Layout(gtx,
-					m3Sub(th, pal, "Used safely when Fallback Pricing flag is ON and an unlisted/future model appears (zero hardcoded JS prices; overrides also read from model_prices.json).").Layout,
+				return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(12)}.Layout(gtx,
+					m3Sub(th, pal, "Fallback rates for unlisted models plus per-model overrides stored in model_prices.json.").Layout,
 				)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return m3ResponsiveGrid(gtx, unit.Dp(150), unit.Dp(8), unit.Dp(6),
+				return m3ResponsiveGrid(gtx, unit.Dp(150), unit.Dp(10), unit.Dp(8),
 					func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-							layout.Rigid(m3Sub(th, pal, "Input ($/1M)").Layout),
-							layout.Rigid(layout.Spacer{Height: unit.Dp(3)}.Layout),
+							layout.Rigid(m3Sub(th, pal, "Default Input ($/1M)").Layout),
+							layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
 							layout.Rigid(s.layoutEditor(th, pal, &p.inputIn, "2.0")),
 						)
 					},
 					func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-							layout.Rigid(m3Sub(th, pal, "Output ($/1M)").Layout),
-							layout.Rigid(layout.Spacer{Height: unit.Dp(3)}.Layout),
+							layout.Rigid(m3Sub(th, pal, "Default Output ($/1M)").Layout),
+							layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
 							layout.Rigid(s.layoutEditor(th, pal, &p.outputIn, "12.0")),
 						)
 					},
 					func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-							layout.Rigid(m3Sub(th, pal, "Cache Read ($/1M)").Layout),
-							layout.Rigid(layout.Spacer{Height: unit.Dp(3)}.Layout),
+							layout.Rigid(m3Sub(th, pal, "Default Cache Read ($/1M)").Layout),
+							layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
 							layout.Rigid(s.layoutEditor(th, pal, &p.cacheIn, "0.2")),
 						)
 					},
 				)
 			}),
+			layout.Rigid(layout.Spacer{Height: unit.Dp(14)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return m3DividerRow(gtx, pal, false, func(gtx layout.Context) layout.Dimensions {
+				return m3DividerRow(gtx, pal, true, func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6),
-								m3BodyBold(th, pal, "Per-Model Price Overrides (model_prices.json)").Layout,
-								appleButton(th, pal, &p.loadModelBtn, "Load Model", false).Layout,
-								appleButton(th, pal, &p.saveModelBtn, "Save Model Rate", true).Layout,
-								appleButton(th, pal, &p.resetModBtn, "Reset Override", false).Layout,
+								m3BodyBold(th, pal, "Per-Model Overrides").Layout,
+								s.actionButtonWidget(th, pal, &p.loadModelBtn, "Load Model", "", false),
+								s.actionButtonWidget(th, pal, &p.saveModelBtn, "Save Model Rate", "pricing:save-mod", true),
+								s.actionButtonWidget(th, pal, &p.resetModBtn, "Reset Override", "pricing:reset-mod", false),
 							)
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -279,9 +280,9 @@ func (s *AppState) layoutDefaultPricingCard(gtx layout.Context, th *material.The
 							for idx, key := range guiModelPricingPresets {
 								i := idx
 								label := key
-								chips = append(chips, appleButton(th, pal, &p.presetBtns[i], label, usage.NormalizeModelPriceKey(p.modelIDIn.Text()) == key).Layout)
+								chips = append(chips, s.actionButtonWidget(th, pal, &p.presetBtns[i], label, "", usage.NormalizeModelPriceKey(p.modelIDIn.Text()) == key))
 							}
-							return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							return layout.Inset{Top: unit.Dp(10), Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 								return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6), chips...)
 							})
 						}),
@@ -374,6 +375,26 @@ func writeGuiThemePref(dark bool) error {
 		doc["theme"] = "light"
 	}
 	return writeConfigJSONFile(fp, doc)
+}
+
+func readIconThemesFile() (acc1, acc2, ide string) {
+	acc1, acc2, ide = "black", "black", "white"
+	fp := filepath.Join(paths.ConfigDir(), "icon_themes.json")
+	raw, err := os.ReadFile(fp)
+	if err != nil {
+		return acc1, acc2, ide
+	}
+	var doc map[string]string
+	if json.Unmarshal(raw, &doc) != nil {
+		return acc1, acc2, ide
+	}
+	valid := func(v, def string) string {
+		if v == "black" || v == "white" {
+			return v
+		}
+		return def
+	}
+	return valid(doc["app1"], acc1), valid(doc["app2"], acc2), valid(doc["ide"], ide)
 }
 
 func saveIconThemesFile(acc1, acc2, ide string) error {

@@ -147,8 +147,11 @@ func restartServicesGo(appOv, ideOv string) (string, error) {
 	}
 	if scBin, lookErr := exec.LookPath("systemctl"); lookErr == nil && scBin != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = exec.CommandContext(ctx, scBin, "--user", "try-restart", "antigravity-turbo.service", "antigravity-turbo-daemon.service").Run()
+		out, scErr := exec.CommandContext(ctx, scBin, "--user", "try-restart", "antigravity-turbo.service", "antigravity-turbo-daemon.service").CombinedOutput()
 		cancel()
+		if scErr != nil {
+			return fmt.Sprintf("Refreshed %d shortcut(s), but systemd user restart returned: %s", len(created), summarizeToastText(string(out))), nil
+		}
 	}
 	return fmt.Sprintf("Refreshed %d shortcut(s) and checked user services", len(created)), nil
 }

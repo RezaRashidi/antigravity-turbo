@@ -15,7 +15,7 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
 
-// Section 0: Control Center — Unified Health/Updates Summary + Clear App/IDE/Clone Cards
+// Section 0: Control Center — Unified Antigravity Suite Overview + Today's Usage + Paths
 func (s *AppState) layoutControlCenter(gtx layout.Context, th *material.Theme, pal ApplePalette) layout.Dimensions {
 	s.mu.Lock()
 	appPatches := append([]patcher.TargetPatchStatus(nil), s.appPatches...)
@@ -25,7 +25,7 @@ func (s *AppState) layoutControlCenter(gtx layout.Context, th *material.Theme, p
 	ideTotal, idePatched, ideOutdated, ideMissing, _, _ := patcher.SummarizeTargetPatches(idePatches)
 
 	var children []layout.FlexChild
-	children = append(children, layout.Rigid(s.sectionHeading(th, pal, "Control Center — Apps, Updates & Instances")))
+	children = append(children, layout.Rigid(s.sectionHeading(th, pal, "Control Center")))
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		return s.layoutOverviewCard(gtx, th, pal, appTotal, appPatched, appOutdated, appMissing, ideTotal, idePatched, ideOutdated, ideMissing)
 	}))
@@ -33,22 +33,8 @@ func (s *AppState) layoutControlCenter(gtx layout.Context, th *material.Theme, p
 		return s.layoutTodayUsageCard(gtx, th, pal)
 	}))
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		return s.layoutInstancesCard(gtx, th, pal, appTotal, appPatched, appOutdated, appMissing, ideTotal, idePatched, ideOutdated, ideMissing)
-	}))
-	if inst := s.currentInst(); inst != nil {
-		sel := *inst
-		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return s.layoutInstanceInspectorCard(gtx, th, pal, sel)
-		}))
-	}
-	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		return s.layoutCustomPathsCard(gtx, th, pal)
 	}))
-	if s.isFeatureVisible("instances_isolation") {
-		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return s.layoutCloneCreatorCard(gtx, th, pal)
-		}))
-	}
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		return s.layoutCliOutputCard(gtx, th, pal)
 	}))
@@ -74,65 +60,23 @@ func (s *AppState) layoutOverviewCard(
 	accSnap := s.accSnapshot
 	proxyMode := s.proxyCfg.Mode
 	sc := s.selfCheck
+	instBtns := append([]*instanceRowBtn(nil), s.instBtns...)
 	s.mu.Unlock()
 
-	renderKpi := func(key, title, val, sub string, toneColor color.NRGBA, updBtn *widget.Clickable, updLbl string) layout.Widget {
-		return func(gtx layout.Context) layout.Dimensions {
-			minH := gtx.Dp(104)
-			macro := op.Record(gtx.Ops)
-			dims := layout.UniformInset(unit.Dp(11)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				gtx.Constraints.Min.X = gtx.Constraints.Max.X
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						l := withSel(m3Sub(th, pal, title), pal, s.sel("kpi:"+key+":t"))
-						return l.Layout(gtx)
-					}),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						v := withSel(m3Title(th, pal, val), pal, s.sel("kpi:"+key+":v"))
-						v.TextSize = unit.Sp(16.5)
-						return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4)}.Layout(gtx, v.Layout)
-					}),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						sLbl := withSel(m3Sub(th, pal, sub), pal, s.sel("kpi:"+key+":s"))
-						sLbl.Color = toneColor
-						sLbl.Font.Weight = font.SemiBold
-						if updBtn == nil || updLbl == "" {
-							return sLbl.Layout(gtx)
-						}
-						return m3WrapRow(gtx, unit.Dp(6), unit.Dp(4),
-							sLbl.Layout,
-							appleButton(th, pal, updBtn, updLbl, true).Layout,
-						)
-					}),
-				)
-			})
-			call := macro.Stop()
-			if dims.Size.Y < minH {
-				dims.Size.Y = minH
-			}
-			fillRectStroke(gtx, dims.Size, unit.Dp(12), pal.CardAlt, pal.Border, 1)
-			call.Add(gtx.Ops)
-			return dims
+	var appBtnSet, ideBtnSet *instanceRowBtn
+	for _, ib := range instBtns {
+		if ib.inst.Kind == "app" && appBtnSet == nil {
+			appBtnSet = ib
+		} else if ib.inst.Kind == "ide" && ideBtnSet == nil {
+			ideBtnSet = ib
 		}
 	}
 
 	routerState := "Offline (Disk)"
-	routerTone := pal.Amber
+	routerBg, routerFg := pal.WarnBg, pal.Amber
 	if accSnap.RouterOnline {
 		routerState = "Online (:41999)"
-		routerTone = pal.Green
-	}
-	appTone := pal.Green
-	if appPatched == 0 {
-		appTone = pal.Red
-	} else if appOutdated > 0 || appMissing > 0 {
-		appTone = pal.Amber
-	}
-	ideTone := pal.Green
-	if idePatched == 0 {
-		ideTone = pal.Red
-	} else if ideOutdated > 0 || ideMissing > 0 {
-		ideTone = pal.Amber
+		routerBg, routerFg = pal.SuccessBg, pal.Green
 	}
 	totalOutdated := 0
 	totalMissing := 0
@@ -158,74 +102,87 @@ func (s *AppState) layoutOverviewCard(
 		updPatchAccent = true
 	}
 
-	appVal, appSub, appBadgeTone := "Not Installed", "Ready to install v"+appLat, pal.Red
-	var appUpdBtn *widget.Clickable
-	appUpdTxt := ""
-	if appInfo.Installed {
-		appVal = "v" + fallbackDash(appInfo.Version)
-		if appLat != "?" && patcher.CompareVersions(appLat, appInfo.Version) > 0 {
-			appSub = fmt.Sprintf("Update -> v%s", appLat)
-			appBadgeTone = pal.Accent
-			appUpdBtn = &s.appKpiUpdateBtn
-			appUpdTxt = "Update"
-		} else {
-			if appPatched == 0 {
-				appSub = fmt.Sprintf("Unpatched (0/%d) • Latest v%s", appTotal, appLat)
-			} else if appOutdated > 0 {
-				appSub = fmt.Sprintf("%d Outdated (%d/%d Patched) • Latest v%s", appOutdated, appPatched, appTotal, appLat)
-			} else if appMissing > 0 {
-				appSub = fmt.Sprintf("Partial (%d/%d Patched) • Latest v%s", appPatched, appTotal, appLat)
-			} else {
-				appSub = fmt.Sprintf("Patched %d/%d • Up to Date", appPatched, appTotal)
-			}
-			appBadgeTone = appTone
-		}
+	turboPillTxt := "Up to Date"
+	turboPillBg, turboPillFg := pal.SuccessBg, pal.Green
+	if sc.UpdateAvailable {
+		turboPillTxt = fmt.Sprintf("Update -> v%s", fallbackDash(sc.LatestVersion))
+		turboPillBg, turboPillFg = pal.WarnBg, pal.Amber
 	}
-	ideVal, ideSub, ideBadgeTone := "Not Installed", "Ready to install v"+ideLat, pal.Red
-	var ideUpdBtn *widget.Clickable
-	ideUpdTxt := ""
-	if ideInfo.Installed {
-		ideVal = "v" + fallbackDash(ideInfo.Version)
-		if ideLat != "?" && patcher.CompareVersions(ideLat, ideInfo.Version) > 0 {
-			ideSub = fmt.Sprintf("Update -> v%s", ideLat)
-			ideBadgeTone = pal.Accent
-			ideUpdBtn = &s.ideKpiUpdateBtn
-			ideUpdTxt = "Update"
-		} else if idePatched == 0 {
-			ideSub = fmt.Sprintf("Unpatched (0/%d) • Latest v%s", ideTotal, ideLat)
-			ideBadgeTone = ideTone
-		} else if ideOutdated > 0 {
-			ideSub = fmt.Sprintf("%d Outdated (%d/%d Patched) • Latest v%s", ideOutdated, idePatched, ideTotal, ideLat)
-			ideBadgeTone = ideTone
-		} else if ideMissing > 0 {
-			ideSub = fmt.Sprintf("Partial (%d/%d Patched) • Latest v%s", idePatched, ideTotal, ideLat)
-			ideBadgeTone = ideTone
-		} else {
-			ideSub = fmt.Sprintf("Patched %d/%d • Up to Date", idePatched, ideTotal)
-			ideBadgeTone = ideTone
+
+	makeHealthCard := func(key, title, mainVal, subVal, pillTxt string, pillBg, pillFg color.NRGBA) m3GridCard {
+		return m3GridCard{
+			bg:     pal.Card,
+			border: pal.Border,
+			stroke: 1,
+			radius: unit.Dp(14),
+			pad:    layout.Inset{Top: unit.Dp(14), Bottom: unit.Dp(14), Left: unit.Dp(16), Right: unit.Dp(16)},
+			body: func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+							layout.Flexed(1, withSel(m3Sub(th, pal, title), pal, s.sel("kpi:"+key+":t")).Layout),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+							layout.Rigid(m3TonalPillWidget(th, pillBg, pillFg, pillTxt)),
+						)
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						v := withSel(m3BodyBold(th, pal, mainVal), pal, s.sel("kpi:"+key+":v"))
+						v.TextSize = unit.Sp(16)
+						return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, v.Layout)
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						sl := withSel(m3Sub(th, pal, subVal), pal, s.sel("kpi:"+key+":s"))
+						sl.TextSize = unit.Sp(13)
+						return layout.Inset{Top: unit.Dp(2)}.Layout(gtx, sl.Layout)
+					}),
+				)
+			},
 		}
 	}
 
-	return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
+	hdrTitle := func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(withSel(m3Title(th, pal, "Antigravity Suite Overview"), pal, s.sel("cc:hdr")).Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Top: unit.Dp(2)}.Layout(gtx, m3Sub(th, pal, "Manage Antigravity App, IDE, patches, and engine health.").Layout)
+			}),
+		)
+	}
+	hdrActions := func(gtx layout.Context) layout.Dimensions {
+		return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6),
+			s.actionButtonWidget(th, pal, &s.updAllPatchesBtn, updPatchLbl, "patch:all", updPatchAccent),
+			s.actionButtonWidget(th, pal, &s.checkAllUpdBtn, "Check Updates", "remote:check", !updPatchAccent),
+		)
+	}
+
+	return layout.Inset{Bottom: unit.Dp(18)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return m3WrapRow(gtx, unit.Dp(8), unit.Dp(8),
-					func(gtx layout.Context) layout.Dimensions {
-						return withSel(m3Title(th, pal, "System & Updates Overview"), pal, s.sel("cc:hdr")).Layout(gtx)
-					},
-					appleButton(th, pal, &s.updAllPatchesBtn, updPatchLbl, updPatchAccent).Layout,
-					appleButton(th, pal, &s.checkAllUpdBtn, "Check All Updates", !updPatchAccent).Layout,
-					appleButton(th, pal, &s.shortcutBtn, "Repair Shortcuts", false).Layout,
-					appleButton(th, pal, &s.ccGithubBtn, "Star on GitHub", false).Layout,
+				if gtx.Constraints.Max.X < gtx.Dp(640) {
+					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+						layout.Rigid(hdrTitle),
+						layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
+						layout.Rigid(hdrActions),
+					)
+				}
+				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+					layout.Flexed(1, hdrTitle),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
+					layout.Rigid(hdrActions),
 				)
 			}),
-			layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
+			layout.Rigid(layout.Spacer{Height: unit.Dp(14)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return m3ResponsiveGrid(gtx, unit.Dp(190), unit.Dp(8), unit.Dp(8),
-					renderKpi("app", "Antigravity App", appVal, appSub, appBadgeTone, appUpdBtn, appUpdTxt),
-					renderKpi("ide", "Antigravity IDE", ideVal, ideSub, ideBadgeTone, ideUpdBtn, ideUpdTxt),
-					renderKpi("turbo", "Turbo Engine", "v"+version.Current(), "Latest v"+fallbackDash(sc.LatestVersion), pal.Accent, nil, ""),
-					renderKpi("router", "Router & Active", fallbackDash(accSnap.ActiveDefault), routerState+" • Proxy "+strings.ToUpper(proxyMode), routerTone, nil, ""),
+				return m3EqualCardGrid(gtx, unit.Dp(290), unit.Dp(14), unit.Dp(14),
+					s.buildUnifiedTargetCard(th, pal, "app", "Antigravity App", appInfo, appLat, appTotal, appPatched, appOutdated, appMissing, appBtnSet, &s.appKpiUpdateBtn),
+					s.buildUnifiedTargetCard(th, pal, "ide", "Antigravity IDE", ideInfo, ideLat, ideTotal, idePatched, ideOutdated, ideMissing, ideBtnSet, &s.ideKpiUpdateBtn),
+				)
+			}),
+			layout.Rigid(layout.Spacer{Height: unit.Dp(14)}.Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return m3EqualCardGrid(gtx, unit.Dp(240), unit.Dp(14), unit.Dp(12),
+					makeHealthCard("router", "Active Account & Router", fallbackDash(accSnap.ActiveDefault), "Proxy mode: "+strings.ToUpper(proxyMode), routerState, routerBg, routerFg),
+					makeHealthCard("turbo", "Turbo Engine", "v"+version.Current(), "Latest available: v"+fallbackDash(sc.LatestVersion), turboPillTxt, turboPillBg, turboPillFg),
 				)
 			}),
 		)
@@ -257,34 +214,30 @@ func (s *AppState) layoutTodayUsageCard(gtx layout.Context, th *material.Theme, 
 		topModName = mods[0].Model
 		topModSub = fmt.Sprintf("%s tok • %d turns", formatCompactTokensGo(mods[0].TotalTokens), mods[0].Turns)
 	}
-	renderUsageTile := func(key, title, val, sub string, tone color.NRGBA) layout.Widget {
-		return func(gtx layout.Context) layout.Dimensions {
-			minH := gtx.Dp(92)
-			macro := op.Record(gtx.Ops)
-			dims := layout.UniformInset(unit.Dp(11)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				gtx.Constraints.Min.X = gtx.Constraints.Max.X
+	makeUsageTile := func(key, title, val, sub string, tone color.NRGBA) m3GridCard {
+		return m3GridCard{
+			bg:     pal.CardAlt,
+			border: pal.Border,
+			stroke: 1,
+			radius: unit.Dp(12),
+			pad:    layout.Inset{Top: unit.Dp(12), Bottom: unit.Dp(12), Left: unit.Dp(14), Right: unit.Dp(14)},
+			body: func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 					layout.Rigid(withSel(m3Sub(th, pal, title), pal, s.sel("ccu:"+key+":t")).Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						v := withSel(m3Title(th, pal, val), pal, s.sel("ccu:"+key+":v"))
-						v.TextSize = unit.Sp(16)
+						v.TextSize = unit.Sp(17.5)
 						return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(3)}.Layout(gtx, v.Layout)
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						sl := withSel(m3Sub(th, pal, sub), pal, s.sel("ccu:"+key+":s"))
 						sl.Color = tone
 						sl.Font.Weight = font.SemiBold
+						sl.TextSize = unit.Sp(13)
 						return sl.Layout(gtx)
 					}),
 				)
-			})
-			call := macro.Stop()
-			if dims.Size.Y < minH {
-				dims.Size.Y = minH
-			}
-			fillRectStroke(gtx, dims.Size, unit.Dp(12), pal.CardAlt, pal.Border, 1)
-			call.Add(gtx.Ops)
-			return dims
+			},
 		}
 	}
 
@@ -301,7 +254,7 @@ func (s *AppState) layoutTodayUsageCard(gtx layout.Context, th *material.Theme, 
 			continue
 		}
 		chips = append(chips, func(gtx layout.Context) layout.Dimensions {
-			return m3TonalPill(gtx, th, pal.CardAlt, pal.Text, fmt.Sprintf("%s: %s", strings.Split(a.Email, "@")[0], formatCompactTokensGo(aTok)))
+			return m3TonalPill(gtx, th, pal.Track, pal.Text, fmt.Sprintf("%s: %s", strings.Split(a.Email, "@")[0], formatCompactTokensGo(aTok)))
 		})
 	}
 	for i, m := range mods {
@@ -309,32 +262,32 @@ func (s *AppState) layoutTodayUsageCard(gtx layout.Context, th *material.Theme, 
 			break
 		}
 		chips = append(chips, func(gtx layout.Context) layout.Dimensions {
-			return m3TonalPill(gtx, th, pal.SuccessBg, pal.Accent, fmt.Sprintf("%s: %s", m.Model, formatCompactTokensGo(m.TotalTokens)))
+			return m3TonalPill(gtx, th, pal.SelectedBg, pal.SelectedTxt, fmt.Sprintf("%s: %s", m.Model, formatCompactTokensGo(m.TotalTokens)))
 		})
 	}
 
-	return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
+	return appleCard(gtx, pal, unit.Dp(18), func(gtx layout.Context) layout.Dimensions {
 		var cardRows []layout.FlexChild
 		cardRows = append(cardRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6),
-				m3Title(th, pal, "Today's Usage & Tokens").Layout,
+				m3Title(th, pal, "Today's Usage").Layout,
 				func(gtx layout.Context) layout.Dimensions {
-					return m3TonalPill(gtx, th, pal.CardAlt, pal.Muted, fmt.Sprintf("%d turns • %d chats", tot.Turns, tot.Sessions))
+					return m3TonalPill(gtx, th, pal.Track, pal.Muted, fmt.Sprintf("%d turns • %d chats", tot.Turns, tot.Sessions))
 				},
-				appleButton(th, pal, &s.todayUsageRefBtn, "↻ Refresh", false).Layout,
-				appleButton(th, pal, &s.openUsageTabBtn, "Open Full Usage", true).Layout,
+				s.actionButtonWidget(th, pal, &s.todayUsageRefBtn, "↻ Refresh", "", false),
+				s.actionButtonWidget(th, pal, &s.openUsageTabBtn, "Open Usage", "", true),
 			)
 		}))
-		cardRows = append(cardRows, layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout))
+		cardRows = append(cardRows, layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout))
 		cardRows = append(cardRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return m3ResponsiveGrid(gtx, unit.Dp(190), unit.Dp(8), unit.Dp(8),
-				renderUsageTile("tot", "Total Tokens", formatCompactTokensGo(totTok), fmt.Sprintf("In %s • Out %s", formatCompactTokensGo(tot.InputTokens), formatCompactTokensGo(tot.OutputTokens)), pal.Accent),
-				renderUsageTile("cost", "Cache & Est. Spend", fmt.Sprintf("$%.4f", tot.CostUsd), fmt.Sprintf("Cache %s (%.1f%% hit)", formatCompactTokensGo(tot.CacheReadTokens), hitPct), pal.Green),
-				renderUsageTile("mod", fmt.Sprintf("Top Model (%d acct)", len(td.Accounts)), topModName, topModSub, pal.Text),
+			return m3EqualCardGrid(gtx, unit.Dp(190), unit.Dp(10), unit.Dp(10),
+				makeUsageTile("tot", "Total Tokens", formatCompactTokensGo(totTok), fmt.Sprintf("In %s • Out %s", formatCompactTokensGo(tot.InputTokens), formatCompactTokensGo(tot.OutputTokens)), pal.Accent),
+				makeUsageTile("cost", "Cache & Est. Spend", fmt.Sprintf("$%.4f", tot.CostUsd), fmt.Sprintf("Cache %s (%.1f%% hit)", formatCompactTokensGo(tot.CacheReadTokens), hitPct), pal.Green),
+				makeUsageTile("mod", fmt.Sprintf("Top Model (%d acct)", len(td.Accounts)), topModName, topModSub, pal.Text),
 			)
 		}))
 		if len(chips) > 0 {
-			cardRows = append(cardRows, layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout))
+			cardRows = append(cardRows, layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout))
 			cardRows = append(cardRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6), chips...)
 			}))
@@ -401,7 +354,7 @@ func (s *AppState) layoutTargetRestartBanners(gtx layout.Context, th *material.T
 							)
 						},
 						appleButton(th, pal, cur.dismiss, "Dismiss", false).Layout,
-						appleButton(th, pal, cur.btn, cur.btnLbl, true).Layout,
+						s.actionButtonWidget(th, pal, cur.btn, cur.btnLbl, "restart:"+strings.ToLower(cur.btnLbl), true),
 					)
 				})
 				call := macro.Stop()

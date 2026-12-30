@@ -91,6 +91,7 @@ func (s *AppState) syncOrApplyPatches(scope string, force bool) (string, error) 
 	}
 
 	if (remoteAhead || hasNewBinary) && os.Getenv("ANTIGRAVITY_TEST") != "1" {
+		launchExe := updater.ResolveExecutablePath()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		_, applyErr := updater.ApplySelf(ctx)
 		cancel()
@@ -108,6 +109,35 @@ func (s *AppState) syncOrApplyPatches(scope string, force bool) (string, error) 
 				_ = exec.CommandContext(gitCtx, "git", "-C", repoDir, "-c", "core.fileMode=false", "pull", "--ff-only", "--quiet", "origin", "main").Run()
 				cancelGit()
 			}
+		}
+
+		// Re-exec the newly installed binary so embedded patches come from the updated release rather than this running binary.
+		if launchExe != "" && !strings.HasSuffix(launchExe, " (deleted)") {
+			pArgs := []string{"patch", scope}
+			if force {
+				pArgs = append(pArgs, "--force")
+			}
+			if strings.TrimSpace(appOv) != "" {
+				pArgs = append(pArgs, "--app-dir", appOv)
+			}
+			if strings.TrimSpace(ideOv) != "" {
+				pArgs = append(pArgs, "--ide-dir", ideOv)
+			}
+			pCtx, cancelP := context.WithTimeout(context.Background(), 3*time.Minute)
+			pCmd := exec.CommandContext(pCtx, launchExe, pArgs...)
+			hideCommandWindow(pCmd)
+			pOut, pErr := pCmd.CombinedOutput()
+			cancelP()
+			if pErr != nil {
+				return "", fmt.Errorf("updated binary patch failed (%s): %w", summarizeToastText(string(pOut)), pErr)
+			}
+			if wantApp {
+				s.setTargetRestartPendingIfRunning("app", "App updated with latest Turbo patches — restart Antigravity App to load changes.")
+			}
+			if wantIde {
+				s.setTargetRestartPendingIfRunning("ide", "IDE updated with latest Turbo patches — restart Antigravity IDE to load changes.")
+			}
+			return "Updated Turbo binary & applied latest " + strings.ToUpper(scope) + " patches", nil
 		}
 	}
 
@@ -184,12 +214,14 @@ func (s *AppState) syncOrApplyPatches(scope string, force bool) (string, error) 
 // UpdateTargetPatchesWithForce checks remote registry & applies/updates patches (forcing unconditional re-apply only when force=true).
 func (s *AppState) UpdateTargetPatchesWithForce(scope string, force bool) {
 	label := "Checking & updating " + strings.ToUpper(scope) + " patches"
+	jobKey := "patch:" + scope
 	if force {
 		label = "Force re-patching " + strings.ToUpper(scope) + " patches"
+		jobKey = "patch:force:" + scope
 	} else if scope == "all" {
 		label = "Checking & updating App + IDE patches"
 	}
-	s.runAsync(label, func() (string, error) {
+	s.runAsyncKey(jobKey, label, func() (string, error) {
 		return s.syncOrApplyPatches(scope, force)
 	})
 }
@@ -207,7 +239,7 @@ func (s *AppState) ApplyPatchToggleWithData(target, patchID string, enable, purg
 	} else if purgeData {
 		act = "Unpatching + deleting data for"
 	}
-	s.runAsync(fmt.Sprintf("%s %s/%s", act, target, patchID), func() (string, error) {
+	s.runAsyncKey("patch:toggle:"+target+":"+patchID, fmt.Sprintf("%s %s/%s", act, target, patchID), func() (string, error) {
 		appDir, ideDir, _, _ := s.getInstallDirs()
 		dir := ideDir
 		if target == "app" {
@@ -222,6 +254,9 @@ func (s *AppState) ApplyPatchToggleWithData(target, patchID string, enable, purg
 				_, err = patcher.PatchApp(dir, []string{patchID}, false)
 			} else {
 				_, err = patcher.PatchIDE(dir, []string{patchID}, false)
+			}
+			if err == nil {
+				s.setTargetRestartPendingIfRunning(target, fmt.Sprintf("Applied %s on %s — restart to load changes.", patchID, strings.ToUpper(target)))
 			}
 			return fmt.Sprintf("Applied %s on %s", patchID, strings.ToUpper(target)), err
 		}
@@ -238,6 +273,7 @@ func (s *AppState) ApplyPatchToggleWithData(target, patchID string, enable, purg
 		if err != nil {
 			return "", err
 		}
+		s.setTargetRestartPendingIfRunning(target, fmt.Sprintf("Unpatched %s on %s — restart to load changes.", patchID, strings.ToUpper(target)))
 		if purgeData && len(purgeIDs) > 0 {
 			sibApp, sibIDE := "", ""
 			if target == "app" {
@@ -257,7 +293,7 @@ func (s *AppState) ApplyPatchToggleWithData(target, patchID string, enable, purg
 
 // UpdateSinglePatch updates one installed/selected patch (syncing repo/binary first if remote is newer) without affecting other patches.
 func (s *AppState) UpdateSinglePatch(target, patchID string) {
-	s.runAsync(fmt.Sprintf("Updating %s patch: %s", strings.ToUpper(target), patchID), func() (string, error) {
+	s.runAsyncKey("patch:single:"+target+":"+patchID, fmt.Sprintf("Updating %s patch: %s", strings.ToUpper(target), patchID), func() (string, error) {
 		embeddedReg, _ := version.LoadPatchRegistry()
 		s.mu.Lock()
 		remoteMap := s.remotePatches
@@ -298,11 +334,13 @@ func (s *AppState) UpdateSinglePatch(target, patchID string) {
 				}
 				pCmd := exec.CommandContext(patchCtx, exe, pArgs...)
 				hideCommandWindow(pCmd)
-				_, pErr := pCmd.CombinedOutput()
+				pOut, pErr := pCmd.CombinedOutput()
 				cancelPatch()
-				if pErr == nil {
-					return fmt.Sprintf("Updated %s on %s cleanly", patchID, strings.ToUpper(target)), nil
+				if pErr != nil {
+					return "", fmt.Errorf("updated binary patch failed (%s): %w", summarizeToastText(string(pOut)), pErr)
 				}
+				s.setTargetRestartPendingIfRunning(target, fmt.Sprintf("Updated %s on %s — restart to load changes.", patchID, strings.ToUpper(target)))
+				return fmt.Sprintf("Updated %s on %s cleanly", patchID, strings.ToUpper(target)), nil
 			}
 		}
 
@@ -314,19 +352,21 @@ func (s *AppState) UpdateSinglePatch(target, patchID string) {
 			if _, _, csErr := checksums.Sync(ideDir, false); csErr != nil && !errors.Is(csErr, os.ErrNotExist) {
 				return "", csErr
 			}
+			s.setTargetRestartPendingIfRunning("ide", fmt.Sprintf("Updated %s on IDE — restart to load changes.", patchID))
 			return fmt.Sprintf("Updated %s on IDE cleanly", patchID), nil
 		}
 		_, err := patcher.PatchApp(appDir, []string{patchID}, false)
 		if err != nil {
 			return "", err
 		}
+		s.setTargetRestartPendingIfRunning("app", fmt.Sprintf("Updated %s on App — restart to load changes.", patchID))
 		return fmt.Sprintf("Updated %s on App cleanly", patchID), nil
 	})
 }
 
 // InstallTargetVersion downloads, installs, and re-patches Antigravity App or IDE asynchronously.
 func (s *AppState) InstallTargetVersion(target, verOrURL string, forceDownload bool) {
-	s.runAsync(fmt.Sprintf("Installing %s (%s)", strings.ToUpper(target), verOrURL), func() (string, error) {
+	s.runAsyncKey("install:"+target, fmt.Sprintf("Installing %s (%s)", strings.ToUpper(target), verOrURL), func() (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 		defer cancel()
 		appDir, ideDir, appOv, ideOv := s.getInstallDirs()

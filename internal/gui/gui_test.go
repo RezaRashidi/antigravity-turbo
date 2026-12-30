@@ -538,7 +538,7 @@ func TestAllSectionsAndEventsRenderWithoutPanic(t *testing.T) {
 	st.handleEvents(gtx)
 	sections := []int{
 		secControl, secAccounts, secCustomModels, secCodex, secGeminiKey,
-		secPatches, secRTL, secFlagsUsage, secBackups, secNetwork, secErrors,
+		secPatches, secRTL, secUsage, secFlags, secBackups, secNetwork, secErrors,
 	}
 	for _, sec := range sections {
 		st.section = sec

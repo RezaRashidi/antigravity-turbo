@@ -56,10 +56,14 @@ func (s *AppState) layoutBackupsAndData(gtx layout.Context, th *material.Theme, 
 							})
 							call := macro.Stop()
 							bdr := pal.Border
+							bg := pal.CardAlt
 							if selected {
 								bdr = pal.Accent
+								bg = pal.SelectedBg
+							} else if s.backupCatBtns[idx].Hovered() {
+								bdr = withAlpha(pal.Accent, 0.45)
 							}
-							fillRect(gtx, dims.Size, unit.Dp(10), pal.CardAlt, bdr)
+							fillRect(gtx, dims.Size, unit.Dp(10), bg, bdr)
 							call.Add(gtx.Ops)
 							return dims
 						})
@@ -84,8 +88,8 @@ func (s *AppState) layoutBackupsAndData(gtx layout.Context, th *material.Theme, 
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					btnGroup := func(gtx layout.Context) layout.Dimensions {
 						return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6),
-							appleButton(th, pal, &s.backupCreateBtn, "Create "+strings.ToUpper(chosen.ID)+" Backup", true).Layout,
-							appleButton(th, pal, &s.backupRefreshBtn, "↻ Refresh List", false).Layout,
+							s.actionButtonWidget(th, pal, &s.backupCreateBtn, "Create "+strings.ToUpper(chosen.ID)+" Backup", "backup:create", true),
+							s.actionButtonWidget(th, pal, &s.backupRefreshBtn, "↻ Refresh List", "backup:refresh", false),
 						)
 					}
 					if gtx.Constraints.Max.X < gtx.Dp(620) {
@@ -115,24 +119,25 @@ func (s *AppState) layoutBackupsAndData(gtx layout.Context, th *material.Theme, 
 				maxBk = 12
 			}
 			var bRows []layout.FlexChild
+			if len(s.backupRows) > maxBk {
+				bRows = append(bRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Bottom: unit.Dp(6)}.Layout(gtx, m3Sub(th, pal, fmt.Sprintf("Showing latest %d of %d backups", maxBk, len(s.backupRows))).Layout)
+				}))
+			}
 			for i := 0; i < maxBk; i++ {
 				item := s.backupRows[i]
 				isLast := i == maxBk-1
-				restoreLbl := "Restore"
-				armed := s.isConfirmArmed("restore:" + item.entry.Path)
-				if armed {
-					restoreLbl = "Confirm Restore?"
-				}
 				bRows = append(bRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					restoreLbl, armed := s.confirmBtnLabel(gtx, "restore:"+item.entry.Path, "Restore", "Confirm Restore?")
 					return m3DividerRow(gtx, pal, isLast, func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 							layout.Flexed(1, withSel(m3Body(th, pal, fmt.Sprintf("[%s] %s (%d KB • %s)", item.entry.Category, item.entry.Name, item.entry.Size/1024, item.entry.ModTime)), pal, s.sel("bk:row:"+item.entry.Path)).Layout),
 							layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								if armed {
-									return appleDangerButton(th, pal, &item.restore, restoreLbl).Layout(gtx)
+									return s.dangerButtonWidget(th, pal, &item.restore, restoreLbl, "backup:restore:"+item.entry.Path)(gtx)
 								}
-								return appleButton(th, pal, &item.restore, restoreLbl, false).Layout(gtx)
+								return s.actionButtonWidget(th, pal, &item.restore, restoreLbl, "backup:restore:"+item.entry.Path, false)(gtx)
 							}),
 						)
 					})
@@ -148,10 +153,26 @@ func (s *AppState) layoutBackupsAndData(gtx layout.Context, th *material.Theme, 
 				layout.Rigid(m3Title(th, pal, "Import Archive & Cache / Danger Zone (Click destructive actions twice to confirm)").Layout),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6),
+						m3Sub(th, pal, "Quick Export Bundles:").Layout,
+						s.actionButtonWidget(th, pal, &s.exportBtns[0], "Export History", "backup:export:history", false),
+						s.actionButtonWidget(th, pal, &s.exportBtns[1], "Export Suite", "backup:export:suite", false),
+						s.actionButtonWidget(th, pal, &s.exportBtns[2], "Export All", "backup:export:all", false),
+					)
+				}),
+				layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					impPath := strings.TrimSpace(s.importPathIn.Text())
+					impLbl, impArmed := s.confirmBtnLabel(gtx, "import:"+impPath, "Import Archive", "Confirm Import?")
+					impBtn := s.actionButtonWidget(th, pal, &s.importArchiveBtn, impLbl, "backup:import", false)
+					if impArmed {
+						impBtn = s.dangerButtonWidget(th, pal, &s.importArchiveBtn, impLbl, "backup:import")
+					}
 					impBtns := func(gtx layout.Context) layout.Dimensions {
 						return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6),
-							appleButton(th, pal, &s.importArchiveBtn, "Import Archive", false).Layout,
-							appleButton(th, pal, &s.cleanCacheBtn, "Clean Download Cache (Safe)", false).Layout,
+							appleButton(th, pal, &s.anim.browseImpBtn, "Browse", false).Layout,
+							impBtn,
+							s.actionButtonWidget(th, pal, &s.cleanCacheBtn, "Clean Download Cache (Safe)", "backup:clean-cache", false),
 						)
 					}
 					if gtx.Constraints.Max.X < gtx.Dp(640) {
@@ -169,27 +190,15 @@ func (s *AppState) layoutBackupsAndData(gtx layout.Context, th *material.Theme, 
 				}),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					cApp := "Clean App Cache"
-					if s.isConfirmArmed("clean:app") {
-						cApp = "Confirm Clean App?"
-					}
-					cIde := "Clean IDE Cache"
-					if s.isConfirmArmed("clean:ide") {
-						cIde = "Confirm Clean IDE?"
-					}
-					cHist := "Clean History"
-					if s.isConfirmArmed("clean:history") {
-						cHist = "Confirm Wipe History?"
-					}
-					uApp := "Unpatch App & Remove Shortcuts"
-					if s.isConfirmArmed("unpatch:app") {
-						uApp = "Confirm Unpatch App?"
-					}
+					cApp, _ := s.confirmBtnLabel(gtx, "clean:app", "Clean App Cache", "Confirm Clean App?")
+					cIde, _ := s.confirmBtnLabel(gtx, "clean:ide", "Clean IDE Cache", "Confirm Clean IDE?")
+					cHist, _ := s.confirmBtnLabel(gtx, "clean:history", "Clean History", "Confirm Wipe History?")
+					uApp, _ := s.confirmBtnLabel(gtx, "unpatch:app", "Unpatch App & Remove Shortcuts", "Confirm Unpatch App?")
 					return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6),
-						appleDangerButton(th, pal, &s.cleanDataBtns[0], cApp).Layout,
-						appleDangerButton(th, pal, &s.cleanDataBtns[1], cIde).Layout,
-						appleDangerButton(th, pal, &s.cleanDataBtns[2], cHist).Layout,
-						appleDangerButton(th, pal, &s.uninstallBtns[0], uApp).Layout,
+						s.dangerButtonWidget(th, pal, &s.cleanDataBtns[0], cApp, "clean:app"),
+						s.dangerButtonWidget(th, pal, &s.cleanDataBtns[1], cIde, "clean:ide"),
+						s.dangerButtonWidget(th, pal, &s.cleanDataBtns[2], cHist, "clean:history"),
+						s.dangerButtonWidget(th, pal, &s.uninstallBtns[0], uApp, "unpatch:app"),
 					)
 				}),
 			)
@@ -207,13 +216,16 @@ func (s *AppState) layoutBackupsAndData(gtx layout.Context, th *material.Theme, 
 							appleButton(th, pal, &s.iconAcc1CycleBtn, "Acc1: "+s.iconAcc1Theme, false).Layout,
 							appleButton(th, pal, &s.iconAcc2CycleBtn, "Acc2: "+s.iconAcc2Theme, false).Layout,
 							appleButton(th, pal, &s.iconIdeCycleBtn, "IDE: "+s.iconIdeTheme, false).Layout,
-							appleButton(th, pal, &s.iconApplyBtn, "Apply Icons", true).Layout,
-							appleButton(th, pal, &s.migrateChatsBtn, "Migrate Legacy Chats", false).Layout,
+							s.actionButtonWidget(th, pal, &s.iconApplyBtn, "Apply Icons", "icons:apply", true),
+							s.actionButtonWidget(th, pal, &s.migrateChatsBtn, "Migrate Legacy Chats", "chats:migrate", false),
 						)
 					}),
 				)
 			})
 		}))
 	}
+	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		return s.layoutCliOutputCard(gtx, th, pal)
+	}))
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 }

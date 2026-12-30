@@ -15,8 +15,19 @@ func (s *AppState) layoutCustomModelsTab(gtx layout.Context, th *material.Theme,
 	var children []layout.FlexChild
 	children = append(children, layout.Rigid(s.sectionHeading(th, pal, "Custom Models (URL Loader & Account Manager)")))
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		d, _ := s.layoutAddonPatchGuard(gtx, th, pal, "models", "Custom Models")
-		return d
+		patchInstalled := false
+		if st, found := s.findPatchStatus(s.activeTarget, "models"); found {
+			patchInstalled = st.Installed
+		}
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return s.layoutTargetSwitcherBanner(gtx, th, pal, !patchInstalled)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				gd, _ := s.layoutAddonPatchGuard(gtx, th, pal, "models", "Custom Models")
+				return gd
+			}),
+		)
 	}))
 
 	appStat := "Stopped"
@@ -59,7 +70,7 @@ func (s *AppState) layoutCustomModelsTab(gtx layout.Context, th *material.Theme,
 				layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					btns := []layout.Widget{
-						appleButton(th, pal, &a.cmLoadBtn, loadLbl, true).Layout,
+						s.actionButtonWidget(th, pal, &a.cmLoadBtn, loadLbl, "cm:load", true),
 					}
 					if len(a.cmDiscovered) == 0 && !a.cmManualOpen {
 						btns = append(btns, appleButton(th, pal, &a.cmManualToggle, "+ Add Model ID Manually", false).Layout)
@@ -105,7 +116,7 @@ func (s *AppState) layoutCustomModelsTab(gtx layout.Context, th *material.Theme,
 						return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6),
 							m3Title(th, pal, fmt.Sprintf("2. Manage Models (%d / %d Selected)", enCnt, len(a.cmDiscovered))).Layout,
 							material.CheckBox(th, &a.cmActivateBool, "Activate in Chat").Layout,
-							appleButton(th, pal, &a.cmSaveBtn, saveLbl, true).Layout,
+							s.actionButtonWidget(th, pal, &a.cmSaveBtn, saveLbl, "cm:save", true),
 						)
 					}),
 					layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),

@@ -163,8 +163,11 @@ func (s *AppState) handleCustomModelEvents(gtx layout.Context) {
 				}
 				a.cmStatusMsg = resMsg
 				a.cmStatusErr = false
+				s.mu.Lock()
 				s.cliOutput = resMsg
 				s.setToastLocked("success", resMsg, "", false)
+				s.publishSnapshotLocked()
+				s.mu.Unlock()
 			})
 			return asyncToastHandled, nil
 		})
@@ -228,56 +231,54 @@ func (s *AppState) handleCustomModelEvents(gtx layout.Context) {
 
 	if a.cmSaveBtn.Clicked(gtx) {
 		mods := cmEndpointModelsSlice(a.cmDiscovered)
-		if strings.TrimSpace(a.cmURLIn.Text()) == "" {
-			s.setBanner("", "Enter endpoint URL first", false)
-			return
-		}
-		if len(mods) == 0 {
-			s.setBanner("", "Load or add at least 1 model before saving", false)
-			return
-		}
 		enabledCnt := 0
 		for _, m := range mods {
 			if m.Enabled {
 				enabledCnt++
 			}
 		}
-		if enabledCnt == 0 {
+		if strings.TrimSpace(a.cmURLIn.Text()) == "" {
+			s.setBanner("", "Enter endpoint URL first", false)
+		} else if len(mods) == 0 {
+			s.setBanner("", "Load or add at least 1 model before saving", false)
+		} else if enabledCnt == 0 {
 			s.setBanner("", "Enable at least 1 model before saving", false)
-			return
-		}
-		presetID := "custom"
-		if len(a.presets) > 0 && a.presetIdx >= 0 && a.presetIdx < len(a.presets) {
-			presetID = a.presets[a.presetIdx].ID
-		}
-		in := accounts.CustomEndpointInput{
-			Label:            strings.TrimSpace(a.cmLabelIn.Text()),
-			Provider:         presetID,
-			APIFormat:        cmFormats[a.formatIdx],
-			APIURL:           strings.TrimSpace(a.cmURLIn.Text()),
-			APIKey:           strings.TrimSpace(a.cmKeyIn.Text()),
-			Activate:         a.cmActivateBool.Value,
-			DiscoveredModels: mods,
-		}
-		scope := "both"
-		if !s.accSnapshot.SharedAppIde {
-			scope = s.activeTarget
-		}
-		s.runAsync("Saving Custom Endpoint account", func() (string, error) {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			acc, err := accounts.SaveCustomEndpoint(ctx, in)
-			if err != nil {
-				return "", err
+		} else {
+			presetID := "custom"
+			if len(a.presets) > 0 && a.presetIdx >= 0 && a.presetIdx < len(a.presets) {
+				presetID = a.presets[a.presetIdx].ID
 			}
-			if in.Activate && acc.Email != "" && scope != "both" {
-				_ = accounts.SetActiveTarget(acc.Email, scope)
+			in := accounts.CustomEndpointInput{
+				Label:            strings.TrimSpace(a.cmLabelIn.Text()),
+				Provider:         presetID,
+				APIFormat:        cmFormats[a.formatIdx],
+				APIURL:           strings.TrimSpace(a.cmURLIn.Text()),
+				APIKey:           strings.TrimSpace(a.cmKeyIn.Text()),
+				Activate:         a.cmActivateBool.Value,
+				DiscoveredModels: mods,
 			}
-			s.postUI(func() {
-				a.cmResetDraft()
+			scope := "both"
+			if !s.accSnapshot.SharedAppIde {
+				scope = s.activeTarget
+			}
+			s.runAsyncKey("cm:save", "Saving Custom Endpoint account", func() (string, error) {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				acc, err := accounts.SaveCustomEndpoint(ctx, in)
+				if err != nil {
+					return "", err
+				}
+				if in.Activate && acc.Email != "" && scope != "both" {
+					if actErr := accounts.SetActiveTarget(acc.Email, scope); actErr != nil {
+						return "", fmt.Errorf("saved %s, but activation failed: %w", acc.Label, actErr)
+					}
+				}
+				s.postUI(func() {
+					a.cmResetDraft()
+				})
+				return fmt.Sprintf("Saved Custom Account %s (%d models)", acc.Label, acc.ModelCount), nil
 			})
-			return fmt.Sprintf("Saved Custom Account %s (%d models)", acc.Label, acc.ModelCount), nil
-		})
+		}
 	}
 
 	accByEmail := map[string]accounts.Account{}
@@ -354,49 +355,33 @@ func (s *AppState) handleCustomModelEvents(gtx layout.Context) {
 					})
 					return "", err
 				}
-				type reloadRes struct {
-					stale  bool
-					merged []accounts.DiscoveredModel
-					added  int
-					label  string
-				}
-				ch := make(chan reloadRes, 1)
-				s.postUI(func() {
-					if a.cmReloadSeq[targetAcc.Email] != rSeq {
-						s.setToast("info", "Discarded stale model reload", "", false)
-						ch <- reloadRes{stale: true}
-						return
-					}
-					baseMods := targetAcc.DiscoveredModels
-					lbl := targetAcc.Label
-					for _, acc := range s.accSnapshot.Accounts {
-						if acc.Email == targetAcc.Email {
-							baseMods = acc.DiscoveredModels
-							if acc.Label != "" {
-								lbl = acc.Label
-							}
-							break
+				s.mu.Lock()
+				baseMods := targetAcc.DiscoveredModels
+				lbl := targetAcc.Label
+				for _, acc := range s.accSnapshot.Accounts {
+					if acc.Email == targetAcc.Email {
+						baseMods = acc.DiscoveredModels
+						if acc.Label != "" {
+							lbl = acc.Label
 						}
+						break
 					}
-					merged := mergeInlineDiscoveredModels(baseMods, mods)
-					addedNew := len(merged) - len(baseMods)
-					if addedNew < 0 {
-						addedNew = 0
-					}
-					ch <- reloadRes{merged: merged, added: addedNew, label: lbl}
-				})
-				select {
-				case res := <-ch:
-					if res.stale {
-						return asyncToastHandled, nil
-					}
-					if err := accounts.SaveCustomEndpointModels(targetAcc.Email, res.merged); err != nil {
-						return "", err
-					}
-					return fmt.Sprintf("Reloaded %d models for %s (%d new)", len(res.merged), res.label, res.added), nil
-				case <-ctx.Done():
-					return "", ctx.Err()
 				}
+				stale := a.cmReloadSeq[targetAcc.Email] != rSeq
+				s.mu.Unlock()
+				if stale {
+					s.setToast("info", "Discarded stale model reload", "", false)
+					return asyncToastHandled, nil
+				}
+				merged := mergeInlineDiscoveredModels(baseMods, mods)
+				addedNew := len(merged) - len(baseMods)
+				if addedNew < 0 {
+					addedNew = 0
+				}
+				if err := accounts.SaveCustomEndpointModels(targetAcc.Email, merged); err != nil {
+					return "", err
+				}
+				return fmt.Sprintf("Reloaded %d models for %s (%d new)", len(merged), lbl, addedNew), nil
 			})
 		}
 		if row.delBtn.Clicked(gtx) {

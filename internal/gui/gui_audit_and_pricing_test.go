@@ -93,7 +93,7 @@ func TestGuiDefaultPricingSaveAndExpCatalogDefaults(t *testing.T) {
 		t.Fatalf("expected both enable-pricing-fallback and enable-compact-layout in GUI toggles")
 	}
 
-	// Verify Flags & Usage tab renders cleanly with Default Pricing card in both Light and Dark themes.
+	// Verify Usage & Experiment Flags tabs render cleanly with Default Pricing card in both Light and Dark themes.
 	for _, dark := range []bool{false, true} {
 		th, pal := NewAppleTheme(dark)
 		var ops op.Ops
@@ -103,9 +103,11 @@ func TestGuiDefaultPricingSaveAndExpCatalogDefaults(t *testing.T) {
 				Max: image.Pt(960, 720),
 			},
 		}
-		dims := st.layoutFlagsAndUsage(gtx, th, pal)
-		if dims.Size.X <= 0 || dims.Size.Y <= 0 {
-			t.Fatalf("layoutFlagsAndUsage(dark=%v) produced empty dims %+v", dark, dims.Size)
+		if dims := st.layoutUsageTab(gtx, th, pal); dims.Size.X <= 0 || dims.Size.Y <= 0 {
+			t.Fatalf("layoutUsageTab(dark=%v) produced empty dims %+v", dark, dims.Size)
+		}
+		if dims := st.layoutFlagsTab(gtx, th, pal); dims.Size.X <= 0 || dims.Size.Y <= 0 {
+			t.Fatalf("layoutFlagsTab(dark=%v) produced empty dims %+v", dark, dims.Size)
 		}
 	}
 }

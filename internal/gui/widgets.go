@@ -94,7 +94,7 @@ func m3TonalPillWidget(th *material.Theme, bg, fg color.NRGBA, textStr string) l
 // m3SelectableCard renders a clickable instance/option card with clear active/selected outline and tonal fill.
 func m3SelectableCard(gtx layout.Context, pal ApplePalette, clk *widget.Clickable, selected bool, w layout.Widget) layout.Dimensions {
 	return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return material.Clickable(gtx, clk, func(gtx layout.Context) layout.Dimensions {
+		return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			macro := op.Record(gtx.Ops)
 			dims := layout.Inset{Top: unit.Dp(12), Bottom: unit.Dp(12), Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, w)
 			call := macro.Stop()
@@ -105,8 +105,12 @@ func m3SelectableCard(gtx layout.Context, pal ApplePalette, clk *widget.Clickabl
 				bg = pal.SelectedBg
 				border = pal.Accent
 				stroke = 1.6
+			} else if clk.Pressed() {
+				bg = mixColor(pal.CardAlt, pal.SelectedBg, 0.45)
+				border = withAlpha(pal.Accent, 0.5)
 			} else if clk.Hovered() {
 				bg = pal.CardAlt
+				border = withAlpha(pal.Accent, 0.35)
 			}
 			fillRectStroke(gtx, dims.Size, unit.Dp(12), bg, border, stroke)
 			call.Add(gtx.Ops)
@@ -129,7 +133,7 @@ func m3SegmentedTabs(gtx layout.Context, th *material.Theme, pal ApplePalette, t
 		for i := range tabs {
 			tab := tabs[i]
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return material.Clickable(gtx, tab.Click, func(gtx layout.Context) layout.Dimensions {
+				return tab.Click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					m := op.Record(gtx.Ops)
 					d := layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(18), Right: unit.Dp(18)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						txt := tab.Label
@@ -149,6 +153,8 @@ func m3SegmentedTabs(gtx layout.Context, th *material.Theme, pal ApplePalette, t
 					c := m.Stop()
 					if tab.Active {
 						fillRectStroke(gtx, d.Size, unit.Dp(999), pal.SelectedBg, pal.Accent, 1)
+					} else if tab.Click.Pressed() {
+						fillRectStroke(gtx, d.Size, unit.Dp(999), mixColor(pal.CardAlt, pal.SelectedBg, 0.5), color.NRGBA{}, 0)
 					} else if tab.Click.Hovered() {
 						fillRectStroke(gtx, d.Size, unit.Dp(999), pal.CardAlt, color.NRGBA{}, 0)
 					}
@@ -174,7 +180,11 @@ func appleButton(th *material.Theme, pal ApplePalette, clk *widget.Clickable, la
 		b.Background = pal.PrimaryBtn
 		b.Color = pal.PrimaryTxt
 	} else {
-		b.Background = pal.TonalBtn
+		if pal.Dark {
+			b.Background = pal.TonalBtn
+		} else {
+			b.Background = color.NRGBA{R: 0xE2, G: 0xE8, B: 0xF4, A: 0xFF}
+		}
 		b.Color = pal.TonalTxt
 	}
 	return b

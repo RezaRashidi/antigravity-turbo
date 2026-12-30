@@ -176,12 +176,13 @@ func writeProxyConfigFile(mode, rawURL string) error {
 		m = "auto"
 	}
 	cur["mode"] = m
-	cur["enabled"] = m != "direct" && m != "tun"
+	trimmed := strings.TrimSpace(rawURL)
 	if m == "direct" || m == "auto" || m == "tun" {
 		cur["url"] = ""
-	} else if trimmed := strings.TrimSpace(rawURL); trimmed != "" {
+	} else {
 		cur["url"] = trimmed
 	}
+	cur["enabled"] = m != "direct" && m != "tun" && (m == "auto" || trimmed != "")
 	if err := writeConfigJSONFile(p, cur); err != nil {
 		return err
 	}

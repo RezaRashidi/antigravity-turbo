@@ -27,13 +27,14 @@ const (
 	secCodex
 	secGeminiKey
 	secRTL
-	secFlagsUsage
+	secUsage
+	secFlags
 	secBackups
 	secNetwork
 	secErrors
 )
 
-var navLabels = [11]string{
+var navLabels = [12]string{
 	"Control Center",
 	"Patches & Updates",
 	"Accounts & Quotas",
@@ -41,10 +42,23 @@ var navLabels = [11]string{
 	"OpenAI Codex",
 	"Gemini Key",
 	"RTL & Reading",
-	"Flags & Usage",
+	"Usage & Telemetry",
+	"Experiment Flags",
 	"Backups & Data",
 	"Network & Proxy",
 	"Errors & Traffic",
+}
+
+type navSectionGroup struct {
+	title string
+	tabs  []int
+}
+
+// navGroups mirrors the In-App Turbo modal sidebar sections 1:1.
+var navGroups = []navSectionGroup{
+	{title: "SETTINGS", tabs: []int{secControl, secPatches, secAccounts, secUsage, secFlags, secRTL}},
+	{title: "PROVIDERS", tabs: []int{secCustomModels, secCodex, secGeminiKey}},
+	{title: "SYSTEM", tabs: []int{secBackups, secNetwork, secErrors}},
 }
 
 func logStartupEvent(msg string) {
@@ -91,7 +105,7 @@ func RunNativeWindow(appDirOverride, ideDirOverride string) error {
 		// in the exact Light/Dark palette without a black/dark startup flash.
 		_, _ = NewAppleTheme(st.dark)
 		applyPlatformWindowTheme(st.dark)
-		st.setBanner("Loading installed instances & accounts...", "", true)
+		st.setStartupLoading(true, "Loading installed instances & accounts...")
 
 		w := new(app.Window)
 		st.mu.Lock()
@@ -115,8 +129,8 @@ func RunNativeWindow(appDirOverride, ideDirOverride string) error {
 				}()
 				updater.EnsureSelfInstalled(appDirOverride, ideDirOverride)
 				st.RefreshSync()
+				st.setStartupLoading(false, "")
 				st.FetchRemoteChecksAsync()
-				st.setBanner("", "", false)
 				logStartupEvent("Background init & RefreshSync complete")
 			}()
 		})

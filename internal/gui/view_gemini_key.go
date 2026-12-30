@@ -15,8 +15,19 @@ func (s *AppState) layoutGeminiKeyTab(gtx layout.Context, th *material.Theme, pa
 	var children []layout.FlexChild
 	children = append(children, layout.Rigid(s.sectionHeading(th, pal, "Gemini API Key (Developer API / Native BYOK)")))
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		d, _ := s.layoutAddonPatchGuard(gtx, th, pal, "gemini_key", "Gemini API Key (BYOK)")
-		return d
+		patchInstalled := false
+		if st, found := s.findPatchStatus(s.activeTarget, "gemini_key"); found {
+			patchInstalled = st.Installed
+		}
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return s.layoutTargetSwitcherBanner(gtx, th, pal, !patchInstalled)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				d, _ := s.layoutAddonPatchGuard(gtx, th, pal, "gemini_key", "Gemini API Key (BYOK)")
+				return d
+			}),
+		)
 	}))
 
 	nativeText := "Native LS BYOK: Click Check"
@@ -56,10 +67,15 @@ func (s *AppState) layoutGeminiKeyTab(gtx layout.Context, th *material.Theme, pa
 				}),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					clrLbl, clrArmed := s.confirmBtnLabel(gtx, "gem:native-clear", "Clear Native Key", "Confirm Clear?")
+					clrBtn := s.actionButtonWidget(th, pal, &a.gemNativeClear, clrLbl, "gem:clear", false)
+					if clrArmed {
+						clrBtn = s.dangerButtonWidget(th, pal, &a.gemNativeClear, clrLbl, "gem:clear")
+					}
 					return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6),
-						appleButton(th, pal, &a.gemSaveBtn, "Save & Activate Gemini Key", true).Layout,
-						appleButton(th, pal, &a.gemNativeCheck, nativeText, false).Layout,
-						appleButton(th, pal, &a.gemNativeClear, "Clear Native Key", false).Layout,
+						s.actionButtonWidget(th, pal, &a.gemSaveBtn, "Save & Activate Gemini Key", "gem:save", true),
+						s.actionButtonWidget(th, pal, &a.gemNativeCheck, nativeText, "gem:check", false),
+						clrBtn,
 					)
 				}),
 			)
@@ -108,10 +124,6 @@ func (s *AppState) layoutGeminiKeyTab(gtx layout.Context, th *material.Theme, pa
 				if isAct {
 					useLbl = "✓ Active"
 				}
-				rmLbl := "Remove"
-				if s.isConfirmArmed("addon-rm:" + row.email) {
-					rmLbl = "Confirm Remove?"
-				}
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6),
@@ -122,9 +134,14 @@ func (s *AppState) layoutGeminiKeyTab(gtx layout.Context, th *material.Theme, pa
 					}),
 					layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						rmLbl, _ := s.confirmBtnLabel(gtx, "addon-rm:"+row.email, "Remove", "Confirm Remove?")
+						useW := s.actionButtonWidget(th, pal, &row.useBtn, useLbl, "addon:use:"+row.email, true)
+						if isAct {
+							useW = s.disabledButtonWidget(th, pal, &row.useBtn, useLbl)
+						}
 						return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6),
-							appleButton(th, pal, &row.useBtn, useLbl, !isAct).Layout,
-							appleDangerButton(th, pal, &row.rmBtn, rmLbl).Layout,
+							useW,
+							s.dangerButtonWidget(th, pal, &row.rmBtn, rmLbl, "addon:rm:"+row.email),
 						)
 					}),
 				)

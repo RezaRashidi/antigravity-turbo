@@ -15,7 +15,6 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/installer"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/proc"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
@@ -84,7 +83,9 @@ func (s *AppState) applyRefreshSnapshot(snap *refreshSnapshot) {
 	syncPatch("app", snap.appPatches)
 	syncPatch("ide", snap.idePatches)
 
-	s.syncExpTogglesLocked(snap.expMap)
+	if !s.expDirty {
+		s.syncExpTogglesLocked(snap.expMap)
+	}
 	s.pricing.syncFromDisk(false)
 
 	prevInst := make(map[string]*instanceRowBtn, len(s.instBtns))
@@ -154,7 +155,9 @@ func (s *AppState) applyRefreshSnapshot(snap *refreshSnapshot) {
 		}
 	}
 	s.candBtns = nextCand
-	s.errCopyBtns = make([]widget.Clickable, len(snap.errs))
+	if len(s.errCopyBtns) != len(snap.errs) {
+		s.errCopyBtns = make([]widget.Clickable, len(snap.errs))
+	}
 	s.pruneSelectablesLocked()
 	s.publishSnapshotLocked()
 	s.mu.Unlock()
@@ -200,14 +203,8 @@ func (s *AppState) applyRemoteUpdateLocked(rem *pendingRemoteUpdate) {
 	s.remotePatchErr = rem.remoteErr
 	s.appReleases = rem.appRels
 	s.ideReleases = rem.ideRels
-	s.appRelBtns = make([]*releaseBtn, 0, len(rem.appRels))
-	for _, r := range rem.appRels {
-		s.appRelBtns = append(s.appRelBtns, &releaseBtn{rel: r})
-	}
-	s.ideRelBtns = make([]*releaseBtn, 0, len(rem.ideRels))
-	for _, r := range rem.ideRels {
-		s.ideRelBtns = append(s.ideRelBtns, &releaseBtn{rel: r})
-	}
+	s.appRelBtns = mergeReleaseButtons(s.appRelBtns, rem.appRels)
+	s.ideRelBtns = mergeReleaseButtons(s.ideRelBtns, rem.ideRels)
 }
 
 func (s *AppState) flushPendingUI() {
@@ -320,6 +317,11 @@ func fetchUsageDashboardHTTP(rangeStr, fromStr, toStr string) (UsageDashboardDat
 
 // RefreshUsageAsync fetches today and selected-range token telemetry from the router asynchronously.
 func (s *AppState) RefreshUsageAsync(rangeStr string) {
+	s.refreshUsageAsyncInternal(rangeStr, false)
+}
+
+func (s *AppState) refreshUsageAsyncInternal(rangeStr string, notify bool) {
+	seq := s.usageReqSeq.Add(1)
 	s.mu.Lock()
 	fromStr := s.lastUsageFrom
 	toStr := s.lastUsageTo
@@ -339,7 +341,13 @@ func (s *AppState) RefreshUsageAsync(rangeStr string) {
 	go func() {
 		td, okTd := fetchFn("today", "", "")
 		rg, okRg := fetchFn(rangeStr, fromStr, toStr)
+		if s.usageReqSeq.Load() != seq {
+			return
+		}
 		if !okTd && !okRg {
+			if notify && !s.isActionBusy() {
+				s.setToast("warning", "Usage router offline — start Antigravity App/IDE to fetch live usage", "", false)
+			}
 			return
 		}
 		upd := &pendingUsageUpdate{okTd: okTd, td: td, okRg: okRg, rg: rg}
@@ -351,6 +359,9 @@ func (s *AppState) RefreshUsageAsync(rangeStr string) {
 			s.pendingUsage = upd
 		}
 		s.mu.Unlock()
+		if notify && !s.isActionBusy() {
+			s.setToast("success", "Refreshed live token usage", "", false)
+		}
 		s.invalidate()
 	}()
 }
@@ -363,8 +374,13 @@ func (s *AppState) FetchRemoteChecksAsync() {
 		return
 	}
 	s.remoteCheckRunning = true
+	busyJob := s.jobRunning
 	s.mu.Unlock()
-	s.setToast("info", "Checking updates & releases in background...", "", false)
+	if !busyJob {
+		s.setToast("info", "Checking updates & releases in background...", "", false)
+	} else {
+		s.invalidate()
+	}
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -431,62 +447,12 @@ func (s *AppState) FetchRemoteChecksAsync() {
 		if latV == "" {
 			latV = version.Current()
 		}
-		if sc.UpdateAvailable {
-			s.setToast("warning", fmt.Sprintf("GUI Outdated: v%s -> v%s — Click 'Update & Restart GUI'", version.Current(), latV), "", false)
-		} else {
-			s.setToast("success", fmt.Sprintf("Checked Turbo v%s • Outdated patches: %d • Releases: App %d / IDE %d", latV, outdatedCnt, len(appRels), len(ideRels)), "", false)
-		}
-	}()
-}
-
-func (s *AppState) setGuiUpdateProgress(active bool, pct int, stage string) {
-	if pct < 0 {
-		pct = 0
-	}
-	if pct > 100 {
-		pct = 100
-	}
-	s.mu.Lock()
-	s.guiUpdating = active
-	s.guiUpdatePct = pct
-	s.guiUpdateStage = stage
-	if active && stage != "" {
-		s.jobBanner = fmt.Sprintf("[%d%%] %s", pct, stage)
-	}
-	s.mu.Unlock()
-	s.invalidate()
-}
-
-// UpdateAndRestartGUI updates the antigravity-turbo binary + repo and relaunches the new GUI window cleanly.
-func (s *AppState) UpdateAndRestartGUI() {
-	s.setGuiUpdateProgress(true, 2, "Preparing GUI update...")
-	s.runAsync("Updating & restarting Antigravity Turbo GUI", func() (string, error) {
-		defer s.setGuiUpdateProgress(false, 0, "")
-		// Resolve the real binary path BEFORE overwriting on disk so Linux does not append " (deleted)".
-		launchExe := updater.ResolveExecutablePath()
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-		defer cancel()
-		res, err := updater.ApplySelfWithProgress(ctx, func(pct int, stage string) {
-			s.setGuiUpdateProgress(true, pct, stage)
-		})
-		if err != nil {
-			return "", err
-		}
-		if launchExe == "" || strings.HasSuffix(launchExe, " (deleted)") {
-			launchExe = updater.ResolveExecutablePath()
-		}
-		if launchExe != "" && os.Getenv("ANTIGRAVITY_TEST") != "1" {
-			s.setGuiUpdateProgress(true, 100, "Relaunching updated Antigravity Turbo GUI...")
-			_ = os.Setenv("ANTIGRAVITY_RELAUNCHED", "1")
-			if sErr := proc.Relaunch(0, launchExe, []string{"gui"}); sErr == nil {
-				go func() {
-					time.Sleep(300 * time.Millisecond)
-					os.Exit(0)
-				}()
+		if !s.isActionBusy() {
+			if sc.UpdateAvailable {
+				s.setToast("warning", fmt.Sprintf("GUI Outdated: v%s -> v%s — Click 'Update & Restart GUI'", version.Current(), latV), "", false)
 			} else {
-				return "", fmt.Errorf("updated v%s -> v%s, but relaunch failed (%s): %w", res.CurrentVersion, res.LatestVersion, launchExe, sErr)
+				s.setToast("success", fmt.Sprintf("Checked Turbo v%s • Outdated patches: %d • Releases: App %d / IDE %d", latV, outdatedCnt, len(appRels), len(ideRels)), "", false)
 			}
 		}
-		return fmt.Sprintf("Updated GUI binary v%s -> v%s", res.CurrentVersion, res.LatestVersion), nil
-	})
+	}()
 }
