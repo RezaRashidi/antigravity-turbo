@@ -159,7 +159,7 @@ function isEnterpriseBridgeActive(fsModule = fs) {
             const fp = path.join(gemDir, name);
             if (!fsModule.existsSync(fp)) continue;
             const raw = String(fsModule.readFileSync(fp, 'utf8') || '');
-            if (raw.includes('antigravity-enterprise-bridge') || raw.includes('ya29.agy-enterprise-bridge')) return true;
+            if (raw.includes('antigravity-enterprise-bridge') || raw.includes('agy-enterprise-bridge-token')) return true;
         }
     } catch (_) {}
     return false;

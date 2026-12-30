@@ -15,7 +15,7 @@ const (
 	// EnterpriseBridgeWriterID identifies synthetic local bridge credentials written for Smart Auto-Bypass.
 	EnterpriseBridgeWriterID = "antigravity-enterprise-bridge"
 	// EnterpriseBridgeAccessToken is the bearer token matched exclusively by the local scoped userinfo/tokeninfo bridge.
-	EnterpriseBridgeAccessToken = "ya29.agy-enterprise-bridge"
+	EnterpriseBridgeAccessToken = "agy-enterprise-bridge-token"
 	// EnterpriseBridgeIdentityEmail is the fixed non-routable identity used so plugin-secrets namespaces stay stable.
 	EnterpriseBridgeIdentityEmail = "bridge@enterprise.antigravity.local"
 )

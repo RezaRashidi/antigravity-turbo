@@ -38,6 +38,6 @@ test('Turbo button has floating fallback mount and Account Selector exposes dire
 
 test('Patch versions bumped for selector and auto_updater', () => {
     const pv = JSON.parse(read('bin/lib/patch/patch_versions.json'));
-    assert.equal(pv.patches.selector.version, '4.1.42');
+    assert.equal(pv.patches.selector.version, '4.1.43');
     assert.equal(pv.patches.auto_updater.version, '2.0.37');
 });

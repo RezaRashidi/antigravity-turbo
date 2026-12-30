@@ -74,7 +74,7 @@ function syncRouterProcessEnv(rPort = ROUTER_PORT) {
             const fp = path.join(gemDir, fn);
             if (fs.existsSync(fp)) {
                 const raw = String(fs.readFileSync(fp, 'utf8') || '');
-                if (raw.includes('antigravity-enterprise-bridge') || raw.includes('ya29.agy-enterprise-bridge')) { bridgeOn = true; break; }
+                if (raw.includes('antigravity-enterprise-bridge') || raw.includes('agy-enterprise-bridge-token')) { bridgeOn = true; break; }
             }
         }
         if (bridgeOn) {

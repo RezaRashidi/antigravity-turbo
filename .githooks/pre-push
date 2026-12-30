@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${AGY_SKIP_PREPUSH:-0}" = "1" ]; then
+  echo "[pre-push] skipped (AGY_SKIP_PREPUSH=1)"
+  exit 0
+fi
+exec bash "$(git rev-parse --show-toplevel)/scripts/ci-check.sh" --full

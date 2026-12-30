@@ -76,12 +76,12 @@ These standards apply across all Go, JavaScript, Python, and Shell code in this 
 2. **Test Isolation & Speed:**
    - Guard all tests with `ANTIGRAVITY_TEST=1` and mock browsers, OAuth, subprocesses, and external network calls; avoid unnecessary sleeps or heavy redundant scans so suites stay fast.
 3. **Mandatory Verification Checklist Before Completing Work:**
-   - Format, vet, and check the Go `<= 500` line limit:
+   - Run the single-source-of-truth CI gate script (mirrors GitHub Actions `test-linux` 1:1 — POSIX/mawk-safe `wc -l <= 500`, `gofmt`, Linux + Windows `amd64`/`arm64` `go vet`, PII/`ya29.` leak grep, Go `-race` + coverage floors, `runtime-ts` build, Node tests, Python tests, and LS contract gate):
      ```bash
      gofmt -s -w cmd internal
-     go vet -mod=mod ./...
-     awk 'FNR==1{c=0} {c++} ENDFILE{if(c>500) {print FILENAME ": " c " lines"; err=1}} END{exit err}' $(find cmd internal -name '*.go' ! -name '*_test.go')
+     bash scripts/ci-check.sh --full
      ```
-   - Run all test suites: `go test -race -count=1 -mod=mod ./...`, `ANTIGRAVITY_TEST=1 node --test tests/test_*.js`, and `python3 -m unittest discover -s tests -p 'test_*.py'`.
+   - Never use GNU-only `awk '... ENDFILE{...}'` for line-count checks (`mawk` silently skips `ENDFILE`); always use `wc -l $(find cmd internal -name '*.go' ! -name '*_test.go') | awk '$1 > 500 && $2 != "total" {print; err=1} END{exit err}'` or `scripts/ci-check.sh`.
+   - Keep `.githooks/` enabled (`git config core.hooksPath .githooks`) so `pre-commit` (`--fast`) and `pre-push` (`--full`) catch line-cap, vet, coverage, or leak regressions before CI runs.
    - Verify Windows cross-compilation (`GOOS=windows GOARCH=amd64` and `arm64`) and rebuild `~/.local/bin/antigravity-turbo` after modifying Go code.
    - Bump affected versions in `bin/lib/patch/patch_versions.json` and run `bash ~/.antigravity-suite-manager/bin/manage-antigravity.sh patch-all`.
