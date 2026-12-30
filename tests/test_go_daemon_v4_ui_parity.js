@@ -1,14 +1,52 @@
 'use strict';
 
-const test = require('node:test');
+const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { execFileSync, spawn } = require('node:child_process');
+const { execFile, execFileSync, spawn } = require('node:child_process');
+const { promisify } = require('node:util');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 
+const execFileAsync = promisify(execFile);
 const REPO_ROOT = path.resolve(__dirname, '..');
+
+let sharedBinsPromise = null;
+let sharedBinsDir = '';
+
+async function getSharedBinaries() {
+    if (!sharedBinsPromise) {
+        sharedBinsPromise = (async () => {
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-go-bins-'));
+            sharedBinsDir = dir;
+            const daemonDir = path.join(dir, 'standalone');
+            fs.mkdirSync(daemonDir, { recursive: true });
+            const ext = process.platform === 'win32' ? '.exe' : '';
+            const turboBin = path.join(dir, `antigravity-turbo${ext}`);
+            const daemonBin = path.join(daemonDir, `antigravity-daemon${ext}`);
+            await Promise.all([
+                execFileAsync('go', ['build', '-mod=mod', '-tags', 'nomsgpack', '-o', turboBin, './cmd/antigravity-turbo'], {
+                    cwd: REPO_ROOT,
+                    maxBuffer: 16 * 1024 * 1024,
+                }),
+                execFileAsync('go', ['build', '-mod=mod', '-tags', 'nomsgpack', '-o', daemonBin, './cmd/antigravity-daemon'], {
+                    cwd: REPO_ROOT,
+                    env: { ...process.env, CGO_ENABLED: '0' },
+                    maxBuffer: 16 * 1024 * 1024,
+                }),
+            ]);
+            return { turboBin, daemonBin };
+        })();
+    }
+    return sharedBinsPromise;
+}
+
+after(() => {
+    if (sharedBinsDir) {
+        try { fs.rmSync(sharedBinsDir, { recursive: true, force: true }); } catch (_) {}
+    }
+});
 
 function makeTempEnv() {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-go-daemon-v4-'));
@@ -69,11 +107,7 @@ function requestJson(baseUrl, method, pathname, token, body = null, headers = {}
 
 test('Go Daemon exposes full 1:1 v4 UI contracts, session file, and model bundle', async (t) => {
     const envCtx = makeTempEnv();
-    const binPath = path.join(envCtx.tmp, process.platform === 'win32' ? 'antigravity-turbo.exe' : 'antigravity-turbo');
-    execFileSync('go', ['build', '-mod=mod', '-o', binPath, './cmd/antigravity-turbo'], {
-        cwd: REPO_ROOT,
-        stdio: 'pipe',
-    });
+    const { turboBin: binPath } = await getSharedBinaries();
 
     const tok = 'a'.repeat(64);
     const child = spawn(binPath, ['daemon', '--port', '0', '--session-token', tok], {
@@ -243,17 +277,7 @@ test('agy_turbo_client builds Go daemon session bootstrap without Node router fa
 
 test('Standalone headless antigravity-daemon delegates rare admin RPCs to sibling antigravity-turbo cleanly', async (t) => {
     const envCtx = makeTempEnv();
-    const turboBin = path.join(envCtx.tmp, process.platform === 'win32' ? 'antigravity-turbo.exe' : 'antigravity-turbo');
-    const daemonBin = path.join(envCtx.tmp, process.platform === 'win32' ? 'antigravity-daemon.exe' : 'antigravity-daemon');
-    execFileSync('go', ['build', '-mod=mod', '-tags', 'nomsgpack', '-o', turboBin, './cmd/antigravity-turbo'], {
-        cwd: REPO_ROOT,
-        stdio: 'pipe',
-    });
-    execFileSync('go', ['build', '-mod=mod', '-tags', 'nomsgpack', '-o', daemonBin, './cmd/antigravity-daemon'], {
-        cwd: REPO_ROOT,
-        env: { ...process.env, CGO_ENABLED: '0' },
-        stdio: 'pipe',
-    });
+    const { turboBin, daemonBin } = await getSharedBinaries();
 
     const tok = 'b'.repeat(64);
     const child = spawn(daemonBin, ['--port', '0', '--session-token', tok], {

@@ -23,6 +23,7 @@ const (
 
 var (
 	entRefreshMu      sync.Mutex
+	entRefreshWG      sync.WaitGroup
 	entLastRefresh    = map[string]time.Time{}
 	entGzipWriterPool = sync.Pool{
 		New: func() any {
@@ -352,7 +353,9 @@ func triggerEnterpriseQuotaRefreshAsync(rec *accounts.RawAccountRecord, immediat
 	entRefreshMu.Unlock()
 
 	cp := *rec
+	entRefreshWG.Add(1)
 	go func() {
+		defer entRefreshWG.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = accounts.RefreshEnterpriseQuota(ctx, &cp)

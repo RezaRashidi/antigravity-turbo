@@ -376,13 +376,16 @@ const maxPasswordBytes = 256
 // scryptVerifySem bounds concurrent 16 MiB scrypt work to prevent OOM DoS under parallel login floods.
 var scryptVerifySem = make(chan struct{}, 4)
 
+// scryptCostN is the scrypt CPU/memory cost parameter (16384 in production; lowered only in *_test.go).
+var scryptCostN = 16384
+
 func hashServerPasswordWithScrypt(pw, salt string) string {
 	if len(pw) > maxPasswordBytes {
 		return ""
 	}
 	scryptVerifySem <- struct{}{}
 	defer func() { <-scryptVerifySem }()
-	dk, err := scrypt.Key([]byte(pw), []byte(salt), 16384, 8, 1, 64)
+	dk, err := scrypt.Key([]byte(pw), []byte(salt), scryptCostN, 8, 1, 64)
 	if err != nil {
 		return ""
 	}

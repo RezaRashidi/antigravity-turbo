@@ -125,7 +125,7 @@ jobs:
           echo "auto_bumped=$AUTO_BUMPED" >> "$GITHUB_OUTPUT"
           echo "Resolved version=$VER tag=$TAG should_release=$SHOULD_REL auto_bumped=$AUTO_BUMPED"
 
-  test-linux:
+  test-go-linux:
     needs: prepare
     runs-on: ubuntu-latest
     steps:
@@ -138,20 +138,56 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.26'
-          cache: true
+          cache: false
+      - name: Restore per-job Go cache (test-go-linux)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install Gio Linux build dependencies
+        run: sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends pkg-config libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libxcursor-dev libxfixes-dev libegl1-mesa-dev libgles2-mesa-dev libvulkan-dev
+      - name: Run Go line-cap, fmt, vet, -race coverage & LS contract gates
+        run: bash scripts/ci-check.sh --ci --step go-linux
+
+  test-ui-and-gates:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Sync auto-bumped VERSION for UI tests
+        if: needs.prepare.outputs.auto_bumped == 'true'
+        env:
+          RELEASE_VER: ${{ needs.prepare.outputs.version }}
+        run: printf '%s\n' "$RELEASE_VER" > VERSION
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26'
+          cache: false
+      - name: Restore per-job Go cache (test-ui-and-gates)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: runtime-ts/package-lock.json
+      - name: Restore runtime-ts node_modules cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: runtime-ts/node_modules
+          key: node-modules-v2-${{ runner.os }}-${{ hashFiles('runtime-ts/package-lock.json') }}
       - name: Install Gio Linux build dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libxcursor-dev libxfixes-dev libegl1-mesa-dev libgles2-mesa-dev libvulkan-dev
-      - name: Run Go vet, line-cap & race coverage gates
-        run: bash scripts/ci-check.sh --ci --step go
-      - name: Build TypeScript UI bundles & Run Node test suite
-        run: bash scripts/ci-check.sh --ci --step node
-      - name: Run Python tests, LS contract gate & PII leak check
-        run: bash scripts/ci-check.sh --ci --step python
+        run: sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends pkg-config libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libxcursor-dev libxfixes-dev libegl1-mesa-dev libgles2-mesa-dev libvulkan-dev
+      - name: Run Windows vet, TypeScript build, Node, Python & PII gates
+        run: bash scripts/ci-check.sh --ci --step ui-gates
 
   build-linux-amd64:
     needs: prepare
@@ -166,9 +202,18 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.26'
-          cache: true
+          cache: false
+      - name: Restore per-job Go cache (build-linux-amd64)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Install Gio Linux build dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libxcursor-dev libxfixes-dev libegl1-mesa-dev libgles2-mesa-dev libvulkan-dev
+        run: sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends pkg-config libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libxcursor-dev libxfixes-dev libegl1-mesa-dev libgles2-mesa-dev libvulkan-dev
       - name: Build Antigravity Turbo binary (Linux amd64)
         run: |
           mkdir -p release-assets
@@ -191,7 +236,16 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.26'
-          cache: true
+          cache: false
+      - name: Restore per-job Go cache (build-windows-amd64)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Build Antigravity Turbo binary (Windows amd64)
         run: |
           mkdir -p release-assets
@@ -237,7 +291,16 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.26'
-          cache: true
+          cache: false
+      - name: Restore per-job Go cache (build-windows-arm64)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Build Antigravity Turbo binary (Windows arm64)
         run: |
           mkdir -p release-assets
@@ -283,12 +346,20 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.26'
-          cache: true
+          cache: false
+      - name: Restore per-job Go cache (build-linux-arm64)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Install Gio Linux arm64 dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libxcursor-dev libxfixes-dev libegl1-mesa-dev libgles2-mesa-dev libvulkan-dev
-      - name: Vet & Build Linux arm64 binary
+        run: sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends pkg-config libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libxcursor-dev libxfixes-dev libegl1-mesa-dev libgles2-mesa-dev libvulkan-dev
+      - name: Build Linux arm64 binary
         run: |
-          go vet -mod=mod ./...
           mkdir -p release-assets
           bash scripts/build-turbo.sh linux arm64 release-assets/antigravity-turbo-linux-arm64
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -310,7 +381,16 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.26'
-          cache: true
+          cache: false
+      - name: Restore per-job Go cache (test-windows)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/AppData/Local/go-build
+          key: go-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Run Go vet & unit tests on Windows
         shell: pwsh
         run: |
@@ -326,21 +406,38 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.26'
-          cache: true
+          cache: false
+      - name: Restore per-job Go cache (fuzz-smoke)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Run parallel Go fuzz smoke gates
         env:
           ANTIGRAVITY_TEST: '1'
           GOFLAGS: '-mod=mod'
         run: |
           set -euo pipefail
-          go test -run='^$' -fuzz=FuzzIsWithinDir -fuzztime=2s ./internal/safefs
-          go test -run='^$' -fuzz=FuzzValidateSafeSymlinkTarget -fuzztime=2s ./internal/safefs
-          go test -run='^$' -fuzz=FuzzRedactProxyURLAndSSRF -fuzztime=2s ./internal/netprobe
-          go test -run='^$' -fuzz=FuzzSSEStreamAndTranslate -fuzztime=2s ./internal/gateway
-          go test -run='^$' -fuzz=FuzzShareFirewallAndUUIDs -fuzztime=2s ./internal/sharegw
+          (
+            go test -run='^$' -fuzz=FuzzIsWithinDir -fuzztime=2s ./internal/safefs
+            go test -run='^$' -fuzz=FuzzValidateSafeSymlinkTarget -fuzztime=2s ./internal/safefs
+          ) & p1=$!
+          go test -run='^$' -fuzz=FuzzRedactProxyURLAndSSRF -fuzztime=2s ./internal/netprobe & p2=$!
+          go test -run='^$' -fuzz=FuzzSSEStreamAndTranslate -fuzztime=2s ./internal/gateway & p3=$!
+          go test -run='^$' -fuzz=FuzzShareFirewallAndUUIDs -fuzztime=2s ./internal/sharegw & p4=$!
+          rc=0
+          wait "$p1" || rc=1
+          wait "$p2" || rc=1
+          wait "$p3" || rc=1
+          wait "$p4" || rc=1
+          exit "$rc"
 
   publish-release:
-    needs: [prepare, test-linux, build-linux-amd64, build-windows-amd64, build-windows-arm64, build-linux-arm64, test-windows, fuzz-smoke]
+    needs: [prepare, test-go-linux, test-ui-and-gates, build-linux-amd64, build-windows-amd64, build-windows-arm64, build-linux-arm64, test-windows, fuzz-smoke]
     if: needs.prepare.outputs.should_release == 'true'
     permissions:
       contents: write

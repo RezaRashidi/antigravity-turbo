@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Single-source-of-truth verification gate shared by local hooks and .github/workflows/release-turbo.yml (test-linux).
+# Single-source-of-truth verification gate shared by local hooks and .github/workflows/release-turbo.yml.
 # Usage:
-#   bash scripts/ci-check.sh --fast              # pre-commit (~3s): 500-line cap, gofmt, Linux+Windows go vet, PII/token grep
-#   bash scripts/ci-check.sh --full              # exact 1:1 mirror of GitHub Actions test-linux (default)
-#   bash scripts/ci-check.sh --ci --step go      # CI step 1: line-cap, gofmt, vet (Linux+Win), -race & coverage floors
-#   bash scripts/ci-check.sh --ci --step node    # CI step 2: npm ci (if --ci), runtime-ts build, node --test
-#   bash scripts/ci-check.sh --ci --step python  # CI step 3: python filter-bypass, LS contract, PII/token leak grep
+#   bash scripts/ci-check.sh --fast                  # pre-commit (~3s): 500-line cap, gofmt, Linux+Windows go vet, PII/token grep
+#   bash scripts/ci-check.sh --full                  # exact 1:1 mirror of GitHub Actions CI gates (default)
+#   bash scripts/ci-check.sh --ci --step go-linux    # CI parallel job 1: line-cap, gofmt, Linux vet, -race + coverage floors, LS contract
+#   bash scripts/ci-check.sh --ci --step ui-gates    # CI parallel job 2: Windows vet, runtime-ts build, node --test, Python, PII/token grep
+#   bash scripts/ci-check.sh --ci --step go|node|python
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -23,12 +23,12 @@ while [ "$#" -gt 0 ]; do
       shift
       STEP="${1:-}"
       case "$STEP" in
-        go|node|python|all) ;;
-        *) echo "Unknown --step value: '$STEP' (use go, node, python, or all)" >&2; exit 2 ;;
+        go|go-linux|node|python|ui-gates|all) ;;
+        *) echo "Unknown --step value: '$STEP' (use go, go-linux, node, python, ui-gates, or all)" >&2; exit 2 ;;
       esac
       ;;
     *)
-      echo "Unknown flag: $1 (use --fast, --full, --ci, --step go|node|python)" >&2
+      echo "Unknown flag: $1 (use --fast, --full, --ci, --step go-linux|ui-gates|go|node|python)" >&2
       exit 2
       ;;
   esac
@@ -52,8 +52,7 @@ check_line_cap() {
   fi
 }
 
-check_fmt_and_vet() {
-  echo "[ci-check] Checking gofmt + go vet (Linux + Windows amd64/arm64)..."
+check_gofmt() {
   local unfmt
   unfmt="$(gofmt -s -l cmd internal)"
   if [ -n "$unfmt" ]; then
@@ -61,7 +60,16 @@ check_fmt_and_vet() {
     echo "$unfmt" >&2
     exit 1
   fi
+}
+
+check_vet_linux() {
+  echo "[ci-check] Checking gofmt + Linux go vet..."
+  check_gofmt
   go vet ./...
+}
+
+check_vet_windows() {
+  echo "[ci-check] Checking Windows go vet (amd64 + arm64)..."
   GOOS=windows GOARCH=amd64 go vet ./...
   GOOS=windows GOARCH=arm64 go vet ./...
 }
@@ -78,14 +86,12 @@ check_pii_and_tokens() {
   fi
 }
 
-run_step_go() {
-  check_line_cap
-  check_fmt_and_vet
+run_go_race_and_coverage() {
   echo "[ci-check] Running Go -race tests & exact CI coverage floors..."
   local tmp_cov tmp_out total_cov
   tmp_cov="$(mktemp)"
   tmp_out="$(mktemp)"
-  trap 'rm -f "$tmp_cov" "$tmp_out"' RETURN
+  trap 'rm -f "'"$tmp_cov"'" "'"$tmp_out"'"' EXIT
   go test -race -count=1 -coverprofile="$tmp_cov" ./... | tee "$tmp_out"
   total_cov="$(go tool cover -func="$tmp_cov" | awk '/^total:/ {gsub("%","",$3); print $3}')"
   echo "Total Go statement coverage: ${total_cov}%"
@@ -97,11 +103,32 @@ run_step_go() {
     /internal\/patcher[[:space:]]/ { gsub("%","",$5); if ($5+0 < 65.0) { print "FAIL: patcher cov low: "$5; exit 1 } }
     /internal\/safefs[[:space:]]/  { gsub("%","",$5); if ($5+0 < 60.0) { print "FAIL: safefs cov low: "$5; exit 1 } }
   ' "$tmp_out"
+  rm -f "$tmp_cov" "$tmp_out"
+  trap - EXIT
+}
+
+run_ls_contract() {
+  echo "[ci-check] Running LS contract & proto schema gate..."
+  go test -v ./internal/gateway -run "TestLSContract|TestInjectExperimentsOverridesProtoSchema"
+}
+
+run_step_go() {
+  check_line_cap
+  check_vet_linux
+  check_vet_windows
+  run_go_race_and_coverage
+}
+
+run_step_go_linux() {
+  check_line_cap
+  check_vet_linux
+  run_go_race_and_coverage
+  run_ls_contract
 }
 
 run_step_node() {
   echo "[ci-check] Building runtime-ts & running Node test suite..."
-  if [ "$IS_CI" -eq 1 ] || [ ! -d runtime-ts/node_modules ]; then
+  if [ ! -d runtime-ts/node_modules ]; then
     npm --prefix runtime-ts ci --ignore-scripts
   fi
   npm --prefix runtime-ts run build
@@ -111,26 +138,36 @@ run_step_node() {
 run_step_python() {
   echo "[ci-check] Running Python filter-bypass, LS contract & PII leak gates..."
   python3 plugins/antigravity-filter-bypass/test_filter_bypass.py
-  go test -v ./internal/gateway -run "TestLSContract|TestInjectExperimentsOverridesProtoSchema"
+  run_ls_contract
   check_pii_and_tokens
+}
+
+run_step_ui_gates() {
+  check_pii_and_tokens
+  check_vet_windows
+  run_step_node
+  echo "[ci-check] Running Python filter-bypass tests..."
+  python3 plugins/antigravity-filter-bypass/test_filter_bypass.py
 }
 
 if [ "$MODE" = "fast" ]; then
   check_line_cap
-  check_fmt_and_vet
+  check_vet_linux
+  check_vet_windows
   check_pii_and_tokens
   echo "[ci-check] PASS (--fast)"
   exit 0
 fi
 
 case "$STEP" in
-  go)     run_step_go ;;
-  node)   run_step_node ;;
-  python) run_step_python ;;
+  go)       run_step_go ;;
+  go-linux) run_step_go_linux ;;
+  node)     run_step_node ;;
+  python)   run_step_python ;;
+  ui-gates) run_step_ui_gates ;;
   all)
-    run_step_go
-    run_step_node
-    run_step_python
+    run_step_go_linux
+    run_step_ui_gates
     ;;
 esac
 

@@ -37,6 +37,7 @@ func setupEnterpriseGatewayEnv(t *testing.T) string {
 	accounts.InvalidateCache()
 	accounts.ResetProxyTransportPools()
 	t.Cleanup(func() {
+		entRefreshWG.Wait()
 		invalidateExperimentsConfigCache()
 		accounts.InvalidateCache()
 		accounts.ResetProxyTransportPools()

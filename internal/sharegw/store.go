@@ -231,7 +231,7 @@ func hashSharePassword(pw string) string {
 	}
 	scryptVerifySem <- struct{}{}
 	defer func() { <-scryptVerifySem }()
-	dk, err := scrypt.Key([]byte(pw), salt, 16384, 8, 1, 32)
+	dk, err := scrypt.Key([]byte(pw), salt, scryptCostN, 8, 1, 32)
 	if err != nil {
 		return ""
 	}
@@ -258,7 +258,7 @@ func verifySharePasswordHash(pw, stored string) bool {
 		}
 		scryptVerifySem <- struct{}{}
 		defer func() { <-scryptVerifySem }()
-		dk, err := scrypt.Key([]byte(pw), salt, 16384, 8, 1, len(want))
+		dk, err := scrypt.Key([]byte(pw), salt, scryptCostN, 8, 1, len(want))
 		if err != nil {
 			return false
 		}
