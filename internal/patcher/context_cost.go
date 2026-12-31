@@ -84,6 +84,7 @@ func patchIdeContextCost(outDir, ver string) error {
 			src, _ = ReplaceCostDollarIcon(src)
 			src, _ = PatchSidebarChatLimit(src)
 			src, _ = PatchContextTarget(src)
+			src, _ = PatchServerWebviewBrowser(src)
 			src, _ = PatchDefaultNoProject(src)
 			src, _ = PatchNoGoogleSignIn(src)
 			src, _ = PatchUserStatusDraftSafe(src)

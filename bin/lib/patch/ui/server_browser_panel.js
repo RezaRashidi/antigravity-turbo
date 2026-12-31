@@ -447,6 +447,7 @@
             if (!r.ok) return;
             const d = await r.json();
             connected = Boolean(d.connected);
+            window.__AGY_WCV_BRIDGE_READY__ = connected;
             electronConfigured = Boolean(d.electronBrowser);
             tabs = Array.isArray(d.tabs) ? d.tabs : [];
             if (!activeTab && tabs.length > 0) activeTab = String(tabs[0].tabKey || '');

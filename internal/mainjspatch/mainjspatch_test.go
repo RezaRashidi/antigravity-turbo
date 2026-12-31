@@ -63,6 +63,21 @@ q!=="signedOut"&&q!=="validatingLogin"&&q!=="loginError"&&Lyb(a,{trigger:"valida
 	}
 }
 
+func TestPatchServerWebviewBrowser(t *testing.T) {
+	raw := `toolConfig:Bc(N.CascadeToolConfigSchema,{antigravityBrowser:g===!1?Bc(N.AntigravityBrowserToolConfigSchema,{enableBrowserSubagentWebview:!1}):void 0})`
+	out, cnt := PatchServerWebviewBrowser(raw)
+	if cnt != 1 {
+		t.Fatalf("expected 1 match, got %d (%s)", cnt, out)
+	}
+	want := `antigravityBrowser:(g===!1&&!globalThis.__AGY_WCV_BRIDGE_READY__)?Bc(N.AntigravityBrowserToolConfigSchema,{enableBrowserSubagentWebview:!1}):void 0`
+	if !strings.Contains(out, want) {
+		t.Fatalf("unexpected patched output: %s", out)
+	}
+	if out2, cnt2 := PatchServerWebviewBrowser(out); cnt2 != 0 || out2 != out {
+		t.Fatalf("expected idempotent PatchServerWebviewBrowser, got cnt=%d", cnt2)
+	}
+}
+
 func TestPatchDefaultNoProjectLegacyAndV240(t *testing.T) {
 	legacy := `const kdr=(a,b,c,d,e,f)=>{if(b)return b;if(d&&f)return fn(a);if(c){let y=e.find(z=>z.conversationIds.includes(a));return y}};`
 	outLeg, cntLeg := PatchDefaultNoProject(legacy)

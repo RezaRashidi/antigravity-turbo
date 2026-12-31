@@ -29,6 +29,11 @@ func PatchContextTarget(source string) (string, int) {
 	return mainjspatch.PatchContextTarget(source)
 }
 
+// PatchServerWebviewBrowser preserves built-in Electron WebView browser in Server Mode when WCV bridge is ready.
+func PatchServerWebviewBrowser(source string) (string, int) {
+	return mainjspatch.PatchServerWebviewBrowser(source)
+}
+
 // PatchDefaultNoProject defaults new standalone chats to "outside-of-project".
 func PatchDefaultNoProject(source string) (string, int) {
 	return mainjspatch.PatchDefaultNoProject(source)

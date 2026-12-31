@@ -166,6 +166,25 @@ func PatchContextTarget(source string) (string, int) {
 	return out, count
 }
 
+// PatchServerWebviewBrowser keeps built-in Electron WebView browser enabled for Server Mode web clients
+// whenever a live Electron WCV bridge is connected on the server (globalThis.__AGY_WCV_BRIDGE_READY__).
+func PatchServerWebviewBrowser(source string) (string, int) {
+	if strings.Contains(source, "__AGY_WCV_BRIDGE_READY__") {
+		return source, 0
+	}
+	re := regexp.MustCompile(`antigravityBrowser:(` + ident + `)===!1\?(` + ident + `)\((` + ident + `\.AntigravityBrowserToolConfigSchema),\{enableBrowserSubagentWebview:!1\}\):void 0`)
+	count := 0
+	out := re.ReplaceAllStringFunc(source, func(m string) string {
+		sub := re.FindStringSubmatch(m)
+		if len(sub) != 4 {
+			return m
+		}
+		count++
+		return fmt.Sprintf(`antigravityBrowser:(%s===!1&&!globalThis.__AGY_WCV_BRIDGE_READY__)?%s(%s,{enableBrowserSubagentWebview:!1}):void 0`, sub[1], sub[2], sub[3])
+	})
+	return out, count
+}
+
 // PatchDefaultNoProject defaults new standalone chats to "outside-of-project".
 func PatchDefaultNoProject(source string) (string, int) {
 	out := source
