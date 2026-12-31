@@ -147,9 +147,16 @@ func TestSmartOnboardingBridgeRecoversFromAicodeSignOutTombstone(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(gem, "cache", "antigravity-keyring-unavailable"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Stale legacy copy under ~/.config/antigravity/ must NOT block Smart Auto-Bypass because language_server ignores it.
+	// Stale legacy copies under ~/.config/antigravity/ and ~/.gemini/antigravity-ide/ must NOT block Smart Auto-Bypass
+	// because Antigravity App's standalone language_server only reads ~/.gemini/jetski-standalone-oauth-token[-unified].
 	legacyCfgTok := `{"token":{"access_token":"ya29.stale_config_copy","refresh_token":"1//stale_rt","token_type":"Bearer","expiry":"2099-01-01T00:00:00Z"},"email":"user1@example.com"}`
 	if err := os.WriteFile(filepath.Join(home, ".config", "antigravity", "jetski-standalone-oauth-token"), []byte(legacyCfgTok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(gem, "antigravity-ide"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gem, "antigravity-ide", "jetski-standalone-oauth-token"), []byte(legacyCfgTok), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// Healthy account exists in Turbo store.

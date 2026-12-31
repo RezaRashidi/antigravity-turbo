@@ -172,25 +172,14 @@ func isLanguageServerKeyringDisabled() bool {
 }
 
 func hasRealNativeGoogleToken() bool {
-	names := []string{
-		"antigravity-oauth-token-unified",
-		"jetski-standalone-oauth-token-unified",
-		"antigravity-oauth-token",
-		"jetski-standalone-oauth-token",
-	}
-	for _, name := range names {
-		for _, fp := range collectGeminiNamedFiles(name, true) {
+	for _, h := range nativeHomes() {
+		for _, fp := range bridgeTokenFilePaths(h) {
 			if isEnterpriseBridgeFile(fp) {
 				continue
 			}
 			if _, ok := parseJetskiTokenFile(fp); ok {
 				return true
 			}
-		}
-	}
-	for _, db := range discoverNativeVscdbFiles() {
-		if _, ok := parseStateVscdbAccount(db); ok {
-			return true
 		}
 	}
 	if !isLanguageServerKeyringDisabled() {
