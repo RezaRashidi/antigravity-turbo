@@ -40,7 +40,7 @@ func newServerCmd(appDirOv *string) *cobra.Command {
 func newServerSetupCmd() *cobra.Command {
 	var user, pass, domain, bindIP string
 	var port, ttl, routerPort int
-	var passStdin, trustProxy, strictDomain, lockDevice, enable, outJSON bool
+	var passStdin, trustProxy, strictDomain, lockDevice, electronBrowser, enable, outJSON bool
 
 	cmd := &cobra.Command{
 		Use:     "setup",
@@ -88,6 +88,9 @@ func newServerSetupCmd() *cobra.Command {
 			if cmd.Flags().Changed("lock-device") {
 				in.LockFirstDevice = &lockDevice
 			}
+			if cmd.Flags().Changed("electron-browser") {
+				in.ElectronBrowser = &electronBrowser
+			}
 			view, ports, synced, err := serverctl.ApplyServerConfig(in, routerPort)
 			if err != nil {
 				return err
@@ -111,6 +114,7 @@ func newServerSetupCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&trustProxy, "trust-proxy", true, "Trust loopback X-Forwarded-* headers from Nginx")
 	cmd.Flags().BoolVar(&strictDomain, "strict-domain", false, "Reject requests with Host not matching --domain")
 	cmd.Flags().BoolVar(&lockDevice, "lock-device", false, "Lock access to a single active device IP + User-Agent")
+	cmd.Flags().BoolVar(&electronBrowser, "electron-browser", false, "Run real Antigravity Electron App under Xvfb so built-in browser & browser subagent work live in Server Mode")
 	cmd.Flags().BoolVar(&enable, "enable", true, "Enable Server Mode immediately")
 	cmd.Flags().IntVar(&routerPort, "router-port", 41999, "Local daemon control port")
 	cmd.Flags().BoolVar(&outJSON, "json", false, "Output JSON")
@@ -243,7 +247,7 @@ func cmdOrEnvPort(p int) bool { return p >= 1024 && p <= 65535 }
 func newServerRunCmd(appDirOv *string) *cobra.Command {
 	var port int
 	var token string
-	var withApp bool
+	var withApp, electronBrowser bool
 	cmd := &cobra.Command{
 		Use:   "run",
 		Short: "Run always-on Server Mode daemon (and optional headless Antigravity App supervisor) in foreground",
@@ -253,7 +257,11 @@ func newServerRunCmd(appDirOv *string) *cobra.Command {
 			defer cancel()
 
 			if withApp {
-				go serverctl.SuperviseHeadlessAppWithPort(ctx, *appDirOv, port)
+				go serverctl.SuperviseHeadlessAppWithOptions(ctx, serverctl.SupervisorOptions{
+					AppDir:          *appDirOv,
+					RouterPort:      port,
+					ElectronBrowser: electronBrowser,
+				})
 			}
 
 			if os.Getenv("ANTIGRAVITY_INPROCESS_DAEMON") != "1" {
@@ -313,6 +321,7 @@ func newServerRunCmd(appDirOv *string) *cobra.Command {
 	cmd.Flags().IntVar(&port, "port", 41999, "Loopback router daemon port")
 	cmd.Flags().StringVar(&token, "session-token", "", "Optional 256-bit capability token")
 	cmd.Flags().BoolVar(&withApp, "with-app", true, "Keep Antigravity App + Language Server running in background")
+	cmd.Flags().BoolVar(&electronBrowser, "electron-browser", false, "Run real Antigravity Electron App under Xvfb for live built-in browser streaming")
 	return cmd
 }
 

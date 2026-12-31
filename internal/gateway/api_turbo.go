@@ -107,6 +107,7 @@ func (d *DaemonServer) handleTurboState(w http.ResponseWriter, r *http.Request) 
 		"updater":         updaterSel,
 		"updaters":        map[string]any{"app": appUpd, "ide": ideUpd},
 		"proxyConfig":     readSanitizedProxyMap(),
+		"proxyStatus":     d.buildProxyStatusPayload(rep),
 		"proxyCandidates": rep.Candidates,
 		"failoverPolicy":  accounts.ReadRouterPolicy().FailoverPolicy,
 		"rtlConfig":       readRTLConfigJSON(),

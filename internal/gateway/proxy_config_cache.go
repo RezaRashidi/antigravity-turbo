@@ -15,14 +15,15 @@ import (
 )
 
 type proxyConfigCache struct {
-	mu      sync.Mutex
-	path    string
-	mtime   int64
-	size    int64
-	exists  bool
-	mode    string
-	enabled bool
-	url     string
+	mu        sync.Mutex
+	path      string
+	mtime     int64
+	size      int64
+	exists    bool
+	mode      string
+	enabled   bool
+	url       string
+	resilient bool
 }
 
 var cachedProxyCfg proxyConfigCache
@@ -36,6 +37,16 @@ func invalidateProxyConfigCache() {
 }
 
 func readCachedProxyConfig() (mode string, enabled bool, rawURL string) {
+	m, en, u, _ := readCachedProxyConfigFull()
+	return m, en, u
+}
+
+func isResilientNetworkEnabled() bool {
+	_, _, _, r := readCachedProxyConfigFull()
+	return r
+}
+
+func readCachedProxyConfigFull() (mode string, enabled bool, rawURL string, resilient bool) {
 	fp := paths.ProxyConfigPath()
 	fi, statErr := os.Stat(fp)
 	if statErr != nil {
@@ -55,19 +66,20 @@ func readCachedProxyConfig() (mode string, enabled bool, rawURL string) {
 
 	cachedProxyCfg.mu.Lock()
 	if cachedProxyCfg.path == fp && cachedProxyCfg.exists == exists && cachedProxyCfg.mtime == mtime && cachedProxyCfg.size == size {
-		m, en, u := cachedProxyCfg.mode, cachedProxyCfg.enabled, cachedProxyCfg.url
+		m, en, u, res := cachedProxyCfg.mode, cachedProxyCfg.enabled, cachedProxyCfg.url, cachedProxyCfg.resilient
 		cachedProxyCfg.mu.Unlock()
-		return m, en, u
+		return m, en, u, res
 	}
 	cachedProxyCfg.mu.Unlock()
 
-	m, en, u := "auto", true, ""
+	m, en, u, res := "auto", true, "", false
 	if exists {
 		if raw, err := os.ReadFile(fp); err == nil {
 			var cfg struct {
-				Enabled *bool  `json:"enabled"`
-				Mode    string `json:"mode"`
-				URL     string `json:"url"`
+				Enabled          *bool  `json:"enabled"`
+				Mode             string `json:"mode"`
+				URL              string `json:"url"`
+				ResilientNetwork bool   `json:"resilientNetwork"`
 			}
 			if json.Unmarshal(raw, &cfg) == nil {
 				if cfg.Mode != "" {
@@ -79,6 +91,7 @@ func readCachedProxyConfig() (mode string, enabled bool, rawURL string) {
 					en = m != "direct" && m != "tun"
 				}
 				u = strings.TrimSpace(cfg.URL)
+				res = cfg.ResilientNetwork
 			}
 		}
 	}
@@ -91,33 +104,37 @@ func readCachedProxyConfig() (mode string, enabled bool, rawURL string) {
 	cachedProxyCfg.mode = m
 	cachedProxyCfg.enabled = en
 	cachedProxyCfg.url = u
+	cachedProxyCfg.resilient = res
 	cachedProxyCfg.mu.Unlock()
-	return m, en, u
+	return m, en, u, res
 }
 
 func readActiveProxyClientOptions(allowUnauth bool) egress.ClientOptions {
-	mode, enabled, rawURL := readCachedProxyConfig()
+	mode, enabled, rawURL, resilient := readCachedProxyConfigFull()
 	if !enabled || mode == "direct" || mode == "tun" {
 		return egress.ClientOptions{
-			ProxyURL:      "direct",
-			AutoProxy:     false,
-			AllowLoopback: true,
-			InsecureTLS:   allowUnauth,
+			ProxyURL:         "direct",
+			AutoProxy:        false,
+			AllowLoopback:    true,
+			InsecureTLS:      allowUnauth,
+			ResilientNetwork: resilient,
 		}
 	}
 	if rawURL != "" {
 		return egress.ClientOptions{
-			ProxyURL:      rawURL,
-			AutoProxy:     false,
-			AllowLoopback: true,
-			InsecureTLS:   allowUnauth,
+			ProxyURL:         rawURL,
+			AutoProxy:        false,
+			AllowLoopback:    true,
+			InsecureTLS:      allowUnauth,
+			ResilientNetwork: resilient,
 		}
 	}
 	return egress.ClientOptions{
-		ProxyURL:      "",
-		AutoProxy:     true,
-		AllowLoopback: true,
-		InsecureTLS:   allowUnauth,
+		ProxyURL:         "",
+		AutoProxy:        true,
+		AllowLoopback:    true,
+		InsecureTLS:      allowUnauth,
+		ResilientNetwork: resilient,
 	}
 }
 

@@ -168,6 +168,19 @@ func (d *DaemonServer) handleShareControl(w http.ResponseWriter, r *http.Request
 		}
 		d.shareSrv.RegisterLS(ls)
 		writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "lsConnected": d.shareSrv.IsLSConnected()})
+	case strings.HasPrefix(p, "/api/share/register-wcv") && r.Method == http.MethodPost:
+		r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+		info, err := sharegw.ParseRegisterWCV(r.Body)
+		if err != nil {
+			if isMaxBytesError(err) {
+				writeJSONDaemon(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "request body too large"})
+				return
+			}
+			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid WCV bridge registration"})
+			return
+		}
+		d.shareSrv.RegisterWCV(info)
+		writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "wcvConnected": true})
 	default:
 		writeJSONDaemon(w, http.StatusNotFound, map[string]any{"ok": false, "error": "unknown share endpoint"})
 	}

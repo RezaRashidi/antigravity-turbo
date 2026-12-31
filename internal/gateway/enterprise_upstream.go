@@ -83,34 +83,54 @@ func (d *DaemonServer) handleEnterpriseHubClientProxy(
 			gzipped = true
 		}
 	}
-	var bodyReader io.Reader
-	if len(sendBody) > 0 || (method != http.MethodGet && method != http.MethodHead) {
-		bodyReader = bytes.NewReader(sendBody)
+	buildUpReq := func() (*http.Request, error) {
+		var bodyReader io.Reader
+		if len(sendBody) > 0 || (method != http.MethodGet && method != http.MethodHead) {
+			bodyReader = bytes.NewReader(sendBody)
+		}
+		req, rErr := http.NewRequestWithContext(r.Context(), method, targetURL, bodyReader)
+		if rErr != nil {
+			return nil, rErr
+		}
+		copySafeNativeLSHeaders(req.Header, r.Header)
+		req.Header.Set("User-Agent", normalizeAntigravityUA(r.Header.Get("User-Agent")))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if bodyReader != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if gzipped {
+			req.Header.Set("Content-Encoding", "gzip")
+		} else if origContentEnc != "" {
+			req.Header.Set("Content-Encoding", origContentEnc)
+		} else {
+			req.Header.Del("Content-Encoding")
+		}
+		if isSSE {
+			req.Header.Set("Accept", "text/event-stream")
+			// Prevent upstream proxies from gzip-buffering SSE chunks.
+			req.Header.Set("Accept-Encoding", "identity")
+		} else {
+			req.Header.Set("Accept", "application/json")
+		}
+		cidVal := strings.TrimSpace(meta.CascadeID)
+		if cidVal == "" {
+			cidVal = strings.TrimSpace(r.Header.Get("X-Cascade-Id"))
+		}
+		if cidVal == "" {
+			cidVal = strings.TrimSpace(r.Header.Get("X-Antigravity-Cascade-Id"))
+		}
+		if cidVal != "" {
+			req.Header.Set("X-Cascade-Id", cidVal)
+		}
+		if tid := strings.TrimSpace(r.Header.Get("X-Aicode-Trajectory-Id")); tid != "" {
+			req.Header.Set("X-Aicode-Trajectory-Id", tid)
+		}
+		return req, nil
 	}
-	upReq, err := http.NewRequestWithContext(r.Context(), method, targetURL, bodyReader)
+	upReq, err := buildUpReq()
 	if err != nil {
 		writeJSONDaemon(w, http.StatusBadGateway, map[string]any{"error": "enterprise_request_build_failed"})
 		return
-	}
-	copySafeNativeLSHeaders(upReq.Header, r.Header)
-	upReq.Header.Set("User-Agent", normalizeAntigravityUA(r.Header.Get("User-Agent")))
-	upReq.Header.Set("Authorization", "Bearer "+tok)
-	if bodyReader != nil {
-		upReq.Header.Set("Content-Type", "application/json")
-	}
-	if gzipped {
-		upReq.Header.Set("Content-Encoding", "gzip")
-	} else if origContentEnc != "" {
-		upReq.Header.Set("Content-Encoding", origContentEnc)
-	} else {
-		upReq.Header.Del("Content-Encoding")
-	}
-	if isSSE {
-		upReq.Header.Set("Accept", "text/event-stream")
-		// Prevent upstream proxies from gzip-buffering SSE chunks.
-		upReq.Header.Set("Accept-Encoding", "identity")
-	} else {
-		upReq.Header.Set("Accept", "application/json")
 	}
 	cid := strings.TrimSpace(meta.CascadeID)
 	if cid == "" {
@@ -118,12 +138,6 @@ func (d *DaemonServer) handleEnterpriseHubClientProxy(
 	}
 	if cid == "" {
 		cid = strings.TrimSpace(r.Header.Get("X-Antigravity-Cascade-Id"))
-	}
-	if cid != "" {
-		upReq.Header.Set("X-Cascade-Id", cid)
-	}
-	if tid := strings.TrimSpace(r.Header.Get("X-Aicode-Trajectory-Id")); tid != "" {
-		upReq.Header.Set("X-Aicode-Trajectory-Id", tid)
 	}
 
 	isGen := isCloudCodeGenRPC(reqPath)
@@ -155,7 +169,28 @@ func (d *DaemonServer) handleEnterpriseHubClientProxy(
 		}()
 	}
 
-	resp, err := client.Do(upReq)
+	resilientNet := isResilientNetworkEnabled()
+	maxTries := maxNetworkRetries(resilientNet)
+	var resp *http.Response
+	for tryIdx := 0; tryIdx <= maxTries; tryIdx++ {
+		if tryIdx > 0 {
+			upReq, err = buildUpReq()
+			if err != nil {
+				break
+			}
+		}
+		resp, err = client.Do(upReq)
+		if err == nil {
+			break
+		}
+		if isClientCanceled(r.Context(), err, wd) || tryIdx >= maxTries || !isRetryableNetworkErr(r.Context(), err) {
+			break
+		}
+		accounts.ResetProxyTransportPools()
+		if !waitNetworkRetry(r.Context(), networkRetryDelay(tryIdx, resilientNet)) {
+			break
+		}
+	}
 	if err != nil {
 		abortReason = err.Error()
 		if !isClientCanceled(r.Context(), err, wd) {

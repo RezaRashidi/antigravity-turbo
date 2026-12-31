@@ -18,20 +18,51 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 )
 
+// SupervisorOptions configures headless Server Mode process supervision.
+type SupervisorOptions struct {
+	AppDir          string
+	RouterPort      int
+	ElectronBrowser bool
+}
+
 // SuperviseHeadlessApp keeps the Antigravity Language Server running on default router port 41999.
 func SuperviseHeadlessApp(ctx context.Context, appDir string) {
-	SuperviseHeadlessAppWithPort(ctx, appDir, 41999)
+	SuperviseHeadlessAppWithOptions(ctx, SupervisorOptions{AppDir: appDir, RouterPort: 41999})
 }
 
 // SuperviseHeadlessAppWithPort prefers running standalone language_server directly (no Electron/Xvfb CPU overhead),
-// falling back to headless Antigravity App when the standalone LS binary is absent.
+// falling back to headless Antigravity App when the standalone LS binary is absent or electronBrowser is enabled.
 func SuperviseHeadlessAppWithPort(ctx context.Context, appDir string, routerPort int) {
+	SuperviseHeadlessAppWithOptions(ctx, SupervisorOptions{AppDir: appDir, RouterPort: routerPort})
+}
+
+func readSavedElectronBrowserFlag() bool {
+	raw, err := os.ReadFile(filepath.Join(paths.ConfigDir(), "shares.json"))
+	if err != nil {
+		return false
+	}
+	var doc struct {
+		Server struct {
+			ElectronBrowser bool `json:"electronBrowser"`
+		} `json:"server"`
+	}
+	if json.Unmarshal(raw, &doc) == nil {
+		return doc.Server.ElectronBrowser
+	}
+	return false
+}
+
+// SuperviseHeadlessAppWithOptions supervises either standalone language_server (lean default) or the
+// full Electron Antigravity App under Xvfb when ElectronBrowser is enabled for live WCV streaming.
+func SuperviseHeadlessAppWithOptions(ctx context.Context, opts SupervisorOptions) {
 	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
 		return
 	}
+	routerPort := opts.RouterPort
 	if routerPort <= 0 {
 		routerPort = 41999
 	}
+	appDir := opts.AppDir
 	EnsureNeedrestartIgnored()
 	backoff := 3 * time.Second
 	for {
@@ -62,10 +93,14 @@ func SuperviseHeadlessAppWithPort(ctx context.Context, appDir string, routerPort
 		waitForRouterReady(ctx, routerPort, 8*time.Second)
 		accounts.EnsureHeadlessNativeTokenMirror()
 		_, _ = accounts.EnsureSmartOnboardingBridge()
+		useElectron := (opts.ElectronBrowser || readSavedElectronBrowserFlag()) && appInfo.Installed && strings.TrimSpace(appInfo.Executable) != ""
 		var bin string
 		var args []string
 		label := "Antigravity App"
-		if lsExe != "" {
+		if useElectron {
+			bin, args = buildHeadlessAppCommand(appInfo.Executable)
+			label = "Antigravity Electron App (Xvfb/WCV browser mode)"
+		} else if lsExe != "" {
 			bin, args = buildStandaloneLSCommand(lsExe, appInfo.Version, routerPort, randomCSRFToken())
 			label = "standalone language_server"
 		} else {
@@ -77,6 +112,12 @@ func SuperviseHeadlessAppWithPort(ctx context.Context, appDir string, routerPort
 			cmd.Env = appendEnterpriseBridgeEnv(os.Environ(), routerPort)
 		} else {
 			cmd.Env = appendHeadlessFileStorageEnv(os.Environ())
+		}
+		if useElectron {
+			cmd.Env = append(cmd.Env,
+				"ANTIGRAVITY_SERVER_BROWSER_BRIDGE=1",
+				fmt.Sprintf("ANTIGRAVITY_ROUTER_PORT=%d", routerPort),
+			)
 		}
 		cmd.Stdout = os.Stderr
 		cmd.Stderr = os.Stderr
@@ -173,7 +214,7 @@ func buildHeadlessAppCommand(appExe string) (string, []string) {
 		hasDisplay := strings.TrimSpace(os.Getenv("DISPLAY")) != "" || strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) != ""
 		if !hasDisplay {
 			if xvfb, err := exec.LookPath("xvfb-run"); err == nil {
-				args := []string{"-a", "-s", "-screen 0 1280x800x24", "--", appExe, "--no-sandbox", "--disable-gpu", "--password-store=basic"}
+				args := []string{"-a", "-s", "-screen 0 1440x900x24", "--", appExe, "--no-sandbox", "--disable-gpu", "--password-store=basic"}
 				return xvfb, args
 			}
 			appArgs = append(appArgs, "--ozone-platform=headless", "--no-sandbox", "--disable-gpu")

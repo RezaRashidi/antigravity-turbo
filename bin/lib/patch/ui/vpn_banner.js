@@ -149,6 +149,55 @@
         return { via, reason };
     }
 
+    function formatDiagCopy(st, via, reason) {
+        const ds = String(st?.diagState || '');
+        const sug = st?.suggestedProxy ? ` · Open port found: ${st.suggestedProxy}` : '';
+        switch (ds) {
+            case 'local_network_down':
+                return {
+                    title: 'No Wi-Fi / Local Network',
+                    sub: 'Device offline (not a VPN/proxy error) · Local chats still accessible',
+                    pill: 'No Wi-Fi / LAN connection',
+                };
+            case 'internet_down':
+                return {
+                    title: 'Internet Outage (ISP / WAN Down)',
+                    sub: 'Direct internet unreachable (not a VPN/proxy error) · Local chats still accessible',
+                    pill: 'Internet outage (ISP/WAN down)',
+                };
+            case 'proxy_local_down':
+                return {
+                    title: `Proxy App Closed (${via})`,
+                    sub: `Internet is online, local proxy port refused connection${sug}`,
+                    pill: `Proxy app closed (${via})`,
+                };
+            case 'vpn_tunnel_down':
+                return {
+                    title: st?.diagSubReason === 'vpn_exit_blocked_403'
+                        ? 'VPN Exit IP Blocked by Google (HTTP 403)'
+                        : `VPN / Proxy Tunnel Down (${reason})`,
+                    sub: st?.diagSubReason === 'vpn_exit_blocked_403'
+                        ? `${via} · Internet is online — switch VPN server/location`
+                        : `${via} · Internet is online, VPN server unreachable${sug}`,
+                    pill: st?.diagSubReason === 'vpn_exit_blocked_403'
+                        ? 'VPN exit IP blocked (403)'
+                        : `VPN tunnel down (${via})`,
+                };
+            case 'google_geo_or_filter_blocked':
+                return {
+                    title: `VPN Off — Google Blocked (${reason})`,
+                    sub: `Internet is online · Enable VPN/TUN or local proxy${sug}`,
+                    pill: 'VPN off (Google blocked on direct ISP)',
+                };
+            default:
+                return {
+                    title: `Proxy disconnected (${reason})`,
+                    sub: `${via} · Local chats still accessible`,
+                    pill: `Proxy offline (${st?.lastError || 'HTTP 403'})`,
+                };
+        }
+    }
+
     function updateProxyPillIndicator(st) {
         const dot = document.getElementById('agy-proxy-pill-dot');
         const proxyBtn = document.getElementById('agy-acc-proxy');
@@ -169,11 +218,10 @@
                     ? `Enterprise Hub unreachable (${st?.lastError || 'error'})`
                     : `Enterprise Hub connected (${st?.targetHost || 'domain'})`;
             } else {
-                const hasProxy = st?.activeProxy && st.activeProxy !== 'direct';
-                const tunName = st?.tun?.primaryInterface;
-                const via = hasProxy ? st.activeProxy : (tunName ? `TUN (${tunName})` : (st?.activeProxy || 'auto'));
+                const { via, reason } = formatProxySummary(st);
+                const dc = formatDiagCopy(st, via, reason);
                 stateLabel = st?.vpnStatus === 'vpn_disconnected'
-                    ? `Proxy offline (${st?.lastError || 'HTTP 403'})`
+                    ? dc.pill
                     : (st?.vpnStatus === 'ok' ? `Proxy connected (${via})` : `Proxy (${via})`);
             }
             proxyBtn.setAttribute('title', stateLabel);
@@ -219,7 +267,7 @@
             return;
         }
         const isEntDomain = entScope === 'domain';
-        const sig = `${st.vpnStatus || ''}|${entScope}|${st.targetHost || ''}|${st.activeProxy || ''}|${st.viaTun ? 1 : 0}|${st.tun?.active ? 1 : 0}|${st.tun?.primaryInterface || ''}|${st.lastStatusCode || ''}|${st.lastError || ''}|${st.scanning ? 1 : 0}|${scanningNow ? 1 : 0}|${dismissedAtDisconnect ? 1 : 0}`;
+        const sig = `${st.vpnStatus || ''}|${st.diagState || ''}|${st.diagSubReason || ''}|${st.suggestedProxy || ''}|${entScope}|${st.targetHost || ''}|${st.activeProxy || ''}|${st.viaTun ? 1 : 0}|${st.tun?.active ? 1 : 0}|${st.tun?.primaryInterface || ''}|${st.lastStatusCode || ''}|${st.lastError || ''}|${st.scanning ? 1 : 0}|${scanningNow ? 1 : 0}|${dismissedAtDisconnect ? 1 : 0}`;
         const existingBar = document.getElementById('agy-vpn-banner');
         if (existingBar && sig === lastBannerSig) {
             applyProxyThemeClass(existingBar);
@@ -236,12 +284,13 @@
         applyProxyThemeClass(bar);
 
         const { via, reason } = formatProxySummary(st);
+        const diagCopy = formatDiagCopy(st, via, reason);
         const titleText = isEntDomain
             ? `Enterprise Hub unreachable (${reason})`
-            : `Proxy disconnected (${reason})`;
+            : diagCopy.title;
         const subText = isEntDomain
             ? `${st.targetHost || via} · Local chats still accessible`
-            : `${via} · Local chats still accessible`;
+            : diagCopy.sub;
 
         const scanBtn = domEl('button', {
             type: 'button',
@@ -343,7 +392,7 @@
             const badgeText = ok
                 ? `Connected (${viaLabel}, HTTP ${st.lastStatusCode || 200})`
                 : bad
-                    ? `Disconnected (${viaLabel}: ${st.lastError || 'HTTP 403'})`
+                    ? (st.diagSummary ? `${st.diagSummary} (${viaLabel})` : `Disconnected (${viaLabel}: ${st.lastError || 'HTTP 403'})`)
                     : `Unknown status (${viaLabel})`;
             statusBadge.className = `agy-proxy-status-box ${ok ? 'is-ok' : bad ? 'is-err' : ''}`;
             statusBadge.textContent = badgeText;

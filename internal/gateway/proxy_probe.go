@@ -37,6 +37,7 @@ type proxyProbeSnapshot struct {
 	LastError         string
 	Scanning          bool
 	CheckedCandidates []proxyCheckResult
+	Diag              netprobe.DiagResult
 }
 
 func (d *DaemonServer) resetAllProxyState() {
@@ -52,6 +53,7 @@ func (d *DaemonServer) resetAllProxyState() {
 	accounts.ResetProxyTransportPools()
 	egress.ResetTransportPool("")
 	netprobe.ResetCache()
+	netprobe.ResetDiagCache()
 }
 
 func tunSignature(rep netprobe.Report) string {
@@ -80,9 +82,15 @@ func (d *DaemonServer) recordProxyRuntimeFailure(statusCode int, errMsg string) 
 			msg = "upstream unreachable"
 		}
 	}
+	quarantinedAuto := ""
+	lanUp := true
 	if statusCode == 0 || statusCode == http.StatusBadGateway || statusCode == http.StatusGatewayTimeout {
 		if autoProxy := netprobe.CurrentAutoProxyURL(); autoProxy != "" {
-			netprobe.ReportProxyFailure(autoProxy)
+			lanUp, _ = netprobe.QuickCheckLocalNetworkAndProxy(autoProxy)
+			if lanUp {
+				netprobe.ReportProxyFailure(autoProxy)
+				quarantinedAuto = autoProxy
+			}
 			d.resetAllProxyState()
 		}
 	}
@@ -99,9 +107,15 @@ func (d *DaemonServer) recordProxyRuntimeFailure(statusCode int, errMsg string) 
 	snap.LastStatusCode = statusCode
 	snap.LastError = msg
 	snap.Scanning = false
+	if !lanUp {
+		snap.Diag = netprobe.DiagResult{State: netprobe.DiagLocalNetworkDown, SubReason: "no_physical_network", Summary: "No Wi-Fi / LAN connection detected", CheckedAt: time.Now().UnixMilli()}
+	}
 	d.lastNetWall = time.Now()
 	d.lastTunSig = tunSignature(rep)
 	d.proxyMu.Unlock()
+	if lanUp {
+		d.diagnoseProxyFailureAsync(rep, statusCode, msg, quarantinedAuto)
+	}
 
 	if !wasDisconnected {
 		dlog.Warnf("proxy_status transitioned to vpn_disconnected code=%d tun=%v err=%s", statusCode, rep.TunActive, msg)
@@ -129,6 +143,7 @@ func (d *DaemonServer) recordProxyRuntimeSuccess(statusCode int) {
 		}
 		snap.LastError = ""
 		snap.Scanning = false
+		snap.Diag = netprobe.DiagResult{State: netprobe.DiagOK, Summary: "Connected", LANUp: true, WANUp: true, ProxyPortOpen: true, CheckedAt: time.Now().UnixMilli()}
 	}
 	d.lastNetWall = time.Now()
 	d.lastTunSig = tunSignature(rep)
@@ -232,8 +247,14 @@ func (d *DaemonServer) probeActiveConnectionAsync() {
 			probeRes = d.probeProxyTarget(ctx, readActiveProxyClientOptions(false), "auto-probe", "Active Route")
 		}
 		vpnStat := "vpn_disconnected"
+		var diag netprobe.DiagResult
 		if probeRes.OK {
 			vpnStat = "ok"
+			diag = netprobe.DiagResult{State: netprobe.DiagOK, Summary: "Connected", LANUp: true, WANUp: true, ProxyPortOpen: true, CheckedAt: time.Now().UnixMilli()}
+		} else if !dryTest {
+			dCtx, dCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			diag = netprobe.DiagnoseConnectivity(dCtx, d.buildDiagInput(rep, probeRes.StatusCode, probeRes.Error, false))
+			dCancel()
 		}
 		d.proxyMu.Lock()
 		wasDisc := d.lastProxyState != nil && d.lastProxyState.VPNStatus == "vpn_disconnected"
@@ -245,6 +266,7 @@ func (d *DaemonServer) probeActiveConnectionAsync() {
 			LastError:         probeRes.Error,
 			Scanning:          false,
 			CheckedCandidates: []proxyCheckResult{probeRes},
+			Diag:              diag,
 		}
 		d.proxyMu.Unlock()
 		if probeRes.OK && wasDisc {
@@ -415,10 +437,12 @@ func (d *DaemonServer) buildProxyStatusPayload(rep netprobe.Report) map[string]a
 	if checked == nil {
 		checked = []proxyCheckResult{}
 	}
-	if vpnStatus == "unknown" && (viaTun || (activeProxy != "" && activeProxy != "auto" && activeProxy != "direct")) {
+	if snap == nil && os.Getenv("ANTIGRAVITY_TEST") != "1" {
+		d.probeActiveConnectionAsync()
+	} else if vpnStatus == "unknown" && (viaTun || (activeProxy != "" && activeProxy != "auto" && activeProxy != "direct")) {
 		vpnStatus = "ok"
 	}
-	return map[string]any{
+	out := map[string]any{
 		"ok":                true,
 		"vpnStatus":         vpnStatus,
 		"enterpriseScope":   "google",
@@ -437,52 +461,6 @@ func (d *DaemonServer) buildProxyStatusPayload(rep netprobe.Report) map[string]a
 		"tunNames":          rep.TunNames,
 		"candidates":        rep.Candidates,
 	}
-}
-
-func (d *DaemonServer) probeProxyTarget(ctx context.Context, proxyOpts egress.ClientOptions, source, label string) proxyCheckResult {
-	redacted := redact.ProxyURL(proxyOpts.ProxyURL)
-	if redacted == "" {
-		if proxyOpts.AutoProxy {
-			redacted = "auto"
-		} else {
-			redacted = "direct"
-		}
-	}
-	res := proxyCheckResult{
-		URL:           redacted,
-		RedactedProxy: redacted,
-		Source:        source,
-		Label:         label,
-	}
-	var client HTTPDoer
-	var cErr error
-	if d.upstreamClient != nil {
-		client = d.upstreamClient
-	} else {
-		client, cErr = egress.NewHTTPClientWithOptions(proxyOpts)
-	}
-	if cErr != nil {
-		res.Error = redact.Text(cErr.Error())
-		return res
-	}
-	pCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	t0 := time.Now()
-	req, _ := http.NewRequestWithContext(pCtx, http.MethodHead, d.getUpstreamOrigin()+"/v1internal", nil)
-	resp, err := client.Do(req)
-	res.LatencyMs = time.Since(t0).Milliseconds()
-	if err != nil {
-		res.Error = redact.Text(err.Error())
-		return res
-	}
-	_ = resp.Body.Close()
-	res.StatusCode = resp.StatusCode
-	res.Blocked403 = resp.StatusCode == http.StatusForbidden
-	res.OK = !res.Blocked403 && resp.StatusCode < 500
-	if res.Blocked403 {
-		res.Error = "HTTP 403"
-	} else if !res.OK {
-		res.Error = "HTTP " + strconv.Itoa(resp.StatusCode)
-	}
-	return res
+	d.applyDiagToProxyPayload(out, snap, vpnStatus)
+	return out
 }

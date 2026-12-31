@@ -18,7 +18,7 @@ import (
 )
 
 func readSanitizedProxyMap() map[string]any {
-	cfg := map[string]any{"mode": "auto", "enabled": false, "url": "", "protocol": "socks5", "host": "127.0.0.1", "port": 1080, "hasPassword": false}
+	cfg := map[string]any{"mode": "auto", "enabled": false, "url": "", "protocol": "socks5", "host": "127.0.0.1", "port": 1080, "hasPassword": false, "resilientNetwork": false}
 	if raw, err := paths.ReadProxyConfigBytes(); err == nil {
 		_ = json.Unmarshal(raw, &cfg)
 	}
@@ -120,6 +120,14 @@ func (d *DaemonServer) handleProxyScan(w http.ResponseWriter, r *http.Request) {
 			vpnStat = "ok"
 		}
 	}
+	var diag netprobe.DiagResult
+	if vpnStat == "ok" {
+		diag = netprobe.DiagResult{State: netprobe.DiagOK, Summary: "Connected", LANUp: true, WANUp: true, ProxyPortOpen: true, CheckedAt: time.Now().UnixMilli()}
+	} else if !dryTest {
+		dCtx, dCancel := context.WithTimeout(r.Context(), 2*time.Second)
+		diag = netprobe.DiagnoseConnectivity(dCtx, d.buildDiagInput(rep, lastCode, lastErr, false))
+		dCancel()
+	}
 	d.proxyMu.Lock()
 	d.lastProxyState = &proxyProbeSnapshot{
 		VPNStatus:         vpnStat,
@@ -128,6 +136,7 @@ func (d *DaemonServer) handleProxyScan(w http.ResponseWriter, r *http.Request) {
 		LastStatusCode:    lastCode,
 		LastError:         lastErr,
 		CheckedCandidates: results,
+		Diag:              diag,
 	}
 	d.lastTunSig = tunSignature(rep)
 	d.lastNetWall = time.Now()
@@ -420,15 +429,20 @@ func (d *DaemonServer) handleProxyConfig(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
+	resNet, _ := existing["resilientNetwork"].(bool)
+	if rv, hasRN := m["resilientNetwork"].(bool); hasRN {
+		resNet = rv
+	}
 	cfg := map[string]any{
-		"mode":     mode,
-		"enabled":  mode != "direct" && mode != "tun",
-		"protocol": inProto,
-		"host":     inHost,
-		"port":     m["port"],
-		"username": inUser,
-		"password": nextPass,
-		"url":      nextURL,
+		"mode":             mode,
+		"enabled":          mode != "direct" && mode != "tun",
+		"protocol":         inProto,
+		"host":             inHost,
+		"port":             m["port"],
+		"username":         inUser,
+		"password":         nextPass,
+		"url":              nextURL,
+		"resilientNetwork": resNet,
 	}
 	raw, _ := json.MarshalIndent(cfg, "", "  ")
 	if err := safefs.WriteFileAtomic(fp, append(raw, '\n'), 0o600); err != nil {

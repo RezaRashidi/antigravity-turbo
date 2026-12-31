@@ -130,6 +130,7 @@ func buildSuiteAssetTags(entry *ShareEntry, isServerSess bool) string {
 				`<meta name="theme-color" content="#121317" />`,
 				`<link rel="apple-touch-icon" href="/_suite/icon-192.png?v=`+iv+`" />`,
 				`<link rel="manifest" href="/_suite/manifest.webmanifest" crossorigin="use-credentials" />`,
+				`<script defer src="/_suite/browser_panel.js?v=`+av+`"></script>`,
 			)
 		}
 		// Keep mobile/rtl tags once without duplicate viewport/stylesheet tags.

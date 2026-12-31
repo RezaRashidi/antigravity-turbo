@@ -68,10 +68,246 @@
         if (Number(ctx.recoveryAttempts || 0) >= maxAttempts) {
             return { action: 'max_attempts', reason: 'max_attempts_reached', idleMs };
         }
+        if (ctx.networkOffline) {
+            return { action: 'wait_network', reason: ctx.networkDiagState || 'network_offline', idleMs };
+        }
         if (ctx.hasDraft) {
             return { action: 'blocked_draft', reason: 'user_draft_present', idleMs };
         }
         return { action: 'trigger', reason: postRouterStuck ? routerAbortReason : 'working_stall', idleMs };
+    }
+
+    function installAppWebSocketResilience() {
+        if (typeof window === 'undefined' || window.__AGY_WS_RESILIENCE_INSTALLED__) return;
+        const NativeWS = window.WebSocket;
+        if (typeof NativeWS !== 'function') return;
+        window.__AGY_WS_RESILIENCE_INSTALLED__ = true;
+
+        const isTargetWS = (urlStr) => /\/connect-websocket(?:[/?#]|$)|\/voice\/ws(?:[/?#]|$)/i.test(String(urlStr || ''));
+        const getGraceMs = () => (globalThis.__SUITE_RESILIENT_NETWORK ? 45000 : 18000);
+
+        // Protect occ's 4s no-cors priming fetch on /connect-websocket from aborting WS redials on high-jitter links.
+        if (typeof window.fetch === 'function' && !window.__AGY_WS_PRIMING_PATCHED__) {
+            window.__AGY_WS_PRIMING_PATCHED__ = true;
+            const origFetch = window.fetch.bind(window);
+            window.fetch = function resilientFetch(input, init) {
+                const reqUrl = typeof input === 'string' ? input : (input && input.url ? String(input.url) : '');
+                if (/\/connect-websocket(?:[/?#]|$)/i.test(reqUrl) && init && init.mode === 'no-cors') {
+                    const retryInit = { ...init };
+                    try {
+                        if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+                            retryInit.signal = AbortSignal.timeout(globalThis.__SUITE_RESILIENT_NETWORK ? 15000 : 10000);
+                        } else {
+                            delete retryInit.signal;
+                        }
+                    } catch (_) {
+                        delete retryInit.signal;
+                    }
+                    return origFetch(input, retryInit).catch(() => origFetch(input, { credentials: 'include', mode: 'no-cors' }));
+                }
+                return origFetch(input, init);
+            };
+        }
+
+        let pillEl = null;
+        const setReconnectPill = (text) => {
+            try {
+                if (!document.body) return;
+                if (!text) {
+                    if (pillEl) { pillEl.remove(); pillEl = null; }
+                    return;
+                }
+                if (!pillEl) {
+                    pillEl = el('div', 'position:fixed;bottom:max(12px,env(safe-area-inset-bottom,12px));left:12px;z-index:2147483644;padding:6px 11px;border-radius:999px;background:rgba(15,23,42,0.92);color:#fbbf24;border:1px solid rgba(251,191,36,0.45);font:600 11.5px/1.3 system-ui,-apple-system,sans-serif;pointer-events:none;box-shadow:0 6px 20px rgba(0,0,0,0.35);direction:ltr;');
+                    document.body.appendChild(pillEl);
+                }
+                pillEl.textContent = text;
+            } catch (_) {}
+        };
+
+        class ResilientAppWebSocket {
+            constructor(url, protocols) {
+                if (!isTargetWS(url)) {
+                    return protocols !== undefined ? new NativeWS(url, protocols) : new NativeWS(url);
+                }
+                this._url = String(url);
+                this._protocols = protocols;
+                this._binaryType = 'blob';
+                this._readyState = NativeWS.CONNECTING;
+                this._listeners = { open: new Set(), message: new Set(), error: new Set(), close: new Set() };
+                this._sendQueue = [];
+                this._queueBytes = 0;
+                this._openedOnce = false;
+                this._userClosed = false;
+                this._reconnecting = false;
+                this._reconnectStart = 0;
+                this._reconnectAttempt = 0;
+                this._reconnectTimer = null;
+                this._inner = null;
+                this.onopen = null;
+                this.onmessage = null;
+                this.onerror = null;
+                this.onclose = null;
+                this._onOnline = () => {
+                    if (this._reconnecting && !this._userClosed) {
+                        clearTimeout(this._reconnectTimer);
+                        this._dial(true);
+                    }
+                };
+                if (typeof window.addEventListener === 'function') {
+                    window.addEventListener('online', this._onOnline);
+                }
+                this._dial(false);
+            }
+            get url() { return this._inner ? this._inner.url : this._url; }
+            get readyState() { return this._readyState; }
+            get bufferedAmount() { return (this._inner ? this._inner.bufferedAmount : 0) + this._queueBytes; }
+            get extensions() { return this._inner ? this._inner.extensions : ''; }
+            get protocol() { return this._inner ? this._inner.protocol : ''; }
+            get binaryType() { return this._binaryType; }
+            set binaryType(v) { this._binaryType = v; if (this._inner) this._inner.binaryType = v; }
+
+            addEventListener(type, fn) { if (this._listeners[type] && typeof fn === 'function') this._listeners[type].add(fn); }
+            removeEventListener(type, fn) { if (this._listeners[type]) this._listeners[type].delete(fn); }
+            dispatchEvent(ev) { this._emit(ev.type, ev); return true; }
+
+            _emit(type, ev) {
+                const prop = this['on' + type];
+                if (typeof prop === 'function') { try { prop.call(this, ev); } catch (_) {} }
+                for (const fn of [...(this._listeners[type] || [])]) {
+                    try { fn.call(this, ev); } catch (_) {}
+                }
+            }
+
+            _cleanupOnline() {
+                if (typeof window.removeEventListener === 'function') {
+                    window.removeEventListener('online', this._onOnline);
+                }
+            }
+
+            _dial(isReconnect) {
+                if (this._userClosed) return;
+                let ws;
+                try {
+                    ws = this._protocols !== undefined ? new NativeWS(this._url, this._protocols) : new NativeWS(this._url);
+                } catch (err) {
+                    if (isReconnect) { this._scheduleReconnect(1006, 'redial failed'); return; }
+                    throw err;
+                }
+                ws.binaryType = this._binaryType;
+                this._inner = ws;
+                ws.onopen = (ev) => {
+                    if (this._inner !== ws) { try { ws.close(); } catch (_) {} return; }
+                    this._reconnecting = false;
+                    this._reconnectAttempt = 0;
+                    setReconnectPill('');
+                    this._readyState = NativeWS.OPEN;
+                    const flush = this._sendQueue.splice(0, this._sendQueue.length);
+                    this._queueBytes = 0;
+                    for (const item of flush) {
+                        try { ws.send(item); } catch (_) {}
+                    }
+                    if (!this._openedOnce) {
+                        this._openedOnce = true;
+                        this._emit('open', ev);
+                    }
+                };
+                ws.onmessage = (ev) => {
+                    if (this._inner !== ws) return;
+                    this._emit('message', ev);
+                };
+                ws.onerror = (ev) => {
+                    if (this._inner !== ws) return;
+                    if (!this._openedOnce && !this._reconnecting) {
+                        this._emit('error', ev);
+                    }
+                };
+                ws.onclose = (ev) => {
+                    if (this._inner !== ws) return;
+                    const code = ev && typeof ev.code === 'number' ? ev.code : 1006;
+                    const intentional = this._userClosed || code === 1000 || code === 1001 || code === 1008 || code === 4401 || code === 4403;
+                    if (!intentional && this._openedOnce && /\/connect-websocket/i.test(this._url)) {
+                        this._scheduleReconnect(code, ev?.reason || '');
+                        return;
+                    }
+                    this._readyState = NativeWS.CLOSED;
+                    setReconnectPill('');
+                    this._cleanupOnline();
+                    this._emit('close', ev);
+                };
+            }
+
+            _scheduleReconnect(code, reason) {
+                const now = Date.now();
+                if (!this._reconnecting) {
+                    this._reconnecting = true;
+                    this._reconnectStart = now;
+                    this._reconnectAttempt = 0;
+                }
+                const elapsed = now - this._reconnectStart;
+                if (elapsed >= getGraceMs()) {
+                    this._reconnecting = false;
+                    this._readyState = NativeWS.CLOSED;
+                    setReconnectPill('');
+                    this._cleanupOnline();
+                    this._emit('close', typeof CloseEvent === 'function'
+                        ? new CloseEvent('close', { code, reason: reason || 'reconnect grace expired', wasClean: false })
+                        : { type: 'close', code, reason: reason || 'reconnect grace expired', wasClean: false });
+                    return;
+                }
+                const base = Math.min(5000, 600 * Math.pow(1.7, this._reconnectAttempt));
+                const delay = Math.round(base + Math.random() * 350);
+                this._reconnectAttempt += 1;
+                setReconnectPill(`Reconnecting socket (${Math.max(1, Math.round(elapsed / 1000))}s)...`);
+                clearTimeout(this._reconnectTimer);
+                this._reconnectTimer = setTimeout(() => this._dial(true), delay);
+            }
+
+            send(data) {
+                if (this._inner && this._inner.readyState === NativeWS.OPEN) {
+                    this._inner.send(data);
+                    return;
+                }
+                if (this._reconnecting && !this._userClosed) {
+                    // Answer occ's 5s liveness ping locally while actively reconnecting so activeStreams stay alive.
+                    if (typeof data === 'string' && data.includes('"ping"')) {
+                        try {
+                            const parsed = JSON.parse(data);
+                            if (parsed && parsed.type === 'ping' && parsed.streamId) {
+                                const pong = JSON.stringify({ streamId: parsed.streamId, type: 'pong' });
+                                setTimeout(() => this._emit('message', { type: 'message', data: pong }), 25);
+                                return;
+                            }
+                        } catch (_) {}
+                    }
+                    const sz = typeof data === 'string' ? data.length : (data?.byteLength || 0);
+                    if (this._sendQueue.length < 128 && this._queueBytes + sz <= 2 * 1024 * 1024) {
+                        this._sendQueue.push(data);
+                        this._queueBytes += sz;
+                    }
+                    return;
+                }
+                if (this._inner) this._inner.send(data);
+            }
+
+            close(code, reason) {
+                this._userClosed = true;
+                this._reconnecting = false;
+                clearTimeout(this._reconnectTimer);
+                setReconnectPill('');
+                this._cleanupOnline();
+                this._readyState = NativeWS.CLOSING;
+                if (this._inner) {
+                    try { this._inner.close(code, reason); } catch (_) {}
+                }
+                this._readyState = NativeWS.CLOSED;
+            }
+        }
+        ResilientAppWebSocket.CONNECTING = NativeWS.CONNECTING;
+        ResilientAppWebSocket.OPEN = NativeWS.OPEN;
+        ResilientAppWebSocket.CLOSING = NativeWS.CLOSING;
+        ResilientAppWebSocket.CLOSED = NativeWS.CLOSED;
+        window.WebSocket = ResilientAppWebSocket;
     }
 
     function mountStallAutoRecover(isEnabledFn, getTimeoutSecFn) {
@@ -93,6 +329,9 @@
         let recoveryAttempts = 0;
         let suppressedForTurn = false;
         let busyRecovering = false;
+        let waitingForNetwork = false;
+        let lastProxyHealth = null;
+        let lastProxyPollAt = 0;
         let bannerEl = null;
         let countdownTid = null;
         let countdownSec = 0;
@@ -298,9 +537,28 @@
             routerAbortReason: u?.lastAbortReason || '',
             recoveryAttempts,
             maxAttempts: 2,
+            networkOffline: Boolean(lastProxyHealth && lastProxyHealth.vpnStatus === 'vpn_disconnected'),
+            networkDiagState: String(lastProxyHealth?.diagState || ''),
             suppressed: suppressedForTurn,
             now: nowMs,
         });
+
+        async function fetchProxyHealthSnapshot(forcePoll) {
+            const now = Date.now();
+            if (!forcePoll && lastProxyHealth && (now - lastProxyPollAt) < 5000) return lastProxyHealth;
+            try {
+                const r = await agyExpFetch(`${getRouterBase()}/api/multi-account/proxy-status`);
+                if (r.ok) {
+                    lastProxyHealth = await r.json();
+                    lastProxyPollAt = Date.now();
+                    if (lastProxyHealth && lastProxyHealth.config) {
+                        globalThis.__SUITE_RESILIENT_NETWORK = Boolean(lastProxyHealth.config.resilientNetwork);
+                    }
+                    return lastProxyHealth;
+                }
+            } catch (_) {}
+            return lastProxyHealth;
+        }
 
         async function fetchActiveUsageSnapshot(cid) {
             if (!cid) return null;
@@ -357,8 +615,20 @@
             }
 
             let u = latestUsage && (!latestUsage.cascadeId || !cid || latestUsage.cascadeId === cid) ? latestUsage : null;
-            if (evaluateStallRecoveryState(buildEvalCtx(snap, u, Date.now())).action !== 'trigger') return;
+            if (waitingForNetwork) {
+                const pNet = await fetchProxyHealthSnapshot(true);
+                if (isScopeDisposed()) return;
+                if (pNet && pNet.vpnStatus === 'ok') {
+                    waitingForNetwork = false;
+                    showActionToast('Network/VPN restored — resuming stalled chat...');
+                    void executeStopAndContinue(null);
+                }
+                return;
+            }
+            const preVerdict = evaluateStallRecoveryState(buildEvalCtx(snap, u, Date.now()));
+            if (preVerdict.action !== 'trigger' && preVerdict.action !== 'wait_network') return;
 
+            await fetchProxyHealthSnapshot(true);
             if (cid) {
                 const fresh = await fetchActiveUsageSnapshot(cid);
                 if (fresh) u = fresh;
@@ -366,12 +636,27 @@
             }
             const verified = buildEvalCtx(readDomWorkingSnapshot(), u, Date.now());
             const verdict = evaluateStallRecoveryState(verified);
+            if (verdict.action === 'wait_network') {
+                if (!waitingForNetwork) {
+                    waitingForNetwork = true;
+                    const sum = lastProxyHealth?.diagSummary || 'Waiting for network / VPN recovery';
+                    showActionToast(`Auto-resume paused (${sum})`, 5000);
+                }
+                return;
+            }
             if (verdict.action === 'trigger') {
                 showCountdownToast(verdict.reason, verdict.idleMs);
             }
         }
 
         registerUiAttachCallback(ensureActiveMonitor);
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            _suiteFeaturesScope.on(window, 'online', () => {
+                if (waitingForNetwork) {
+                    void tickCheck();
+                }
+            });
+        }
         if (typeof document !== 'undefined') {
             _suiteFeaturesScope.on(document, 'visibilitychange', () => {
                 if (document.hidden) stopIdleMonitor();
@@ -394,6 +679,7 @@
     root.__antigravityStallGuard = exportsObj;
     root.__antigravityMountStallGuard = function mountStallGuardModule(payload) {
         if (payload && typeof setExpSnapshot === 'function') setExpSnapshot(payload);
+        installAppWebSocketResilience();
         if (root.__AGY_STALL_GUARD_LOADED__) return;
         root.__AGY_STALL_GUARD_LOADED__ = true;
         mountStallAutoRecover(

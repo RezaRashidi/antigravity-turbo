@@ -145,6 +145,7 @@ type Server struct {
 	srvSessions       map[string]ServerSessionInfo
 	history           []ShareHistoryEvent
 	lsAuth            LSAuthInfo
+	wcvBridge         WCVBridgeInfo
 	limiter           *RateLimiter
 	userLimiter       *RateLimiter
 	upgrader          websocket.Upgrader

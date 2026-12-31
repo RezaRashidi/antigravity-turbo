@@ -207,6 +207,16 @@ func (s *Server) ServeSuiteAsset(w http.ResponseWriter, r *http.Request, entry S
 	_, _, p, _, _ := parseSharePath(r.URL.Path)
 	cc := suiteAssetCacheControl(r)
 	switch p {
+	case "/_suite/browser_panel.js":
+		if !isServer {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return true
+		}
+		return serveCachedSuiteBytes(w, r, p, "static", "text/javascript; charset=utf-8", cc, func() ([]byte, bool) {
+			raw, err := suiteassets.PatchFS.ReadFile("bin/lib/patch/ui/server_browser_panel.js")
+			return raw, err == nil
+		})
+
 	case "/_suite/mobile.css":
 		return serveCachedSuiteBytes(w, r, p, "static", "text/css; charset=utf-8", cc, func() ([]byte, bool) {
 			css, err := suiteassets.PatchFS.ReadFile("bin/lib/patch/ui/mobile_server.css")

@@ -3,11 +3,12 @@ package gateway
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
@@ -17,17 +18,6 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/sharegw"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/usage"
 )
-
-func (d *DaemonServer) googleRefreshHTTPClient() *http.Client {
-	return d.googleRefreshHTTPClientFor("")
-}
-
-func (d *DaemonServer) googleRefreshHTTPClientFor(accountKey string) *http.Client {
-	if hc, ok := d.upstreamHTTPClientForAccount("https://oauth2.googleapis.com", accountKey, false, false).(*http.Client); ok && hc != nil {
-		return hc
-	}
-	return nil
-}
 
 func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, cand *accounts.RawAccountRecord, prevEmail string, reqBody bodySegments, rawOrigBody []byte, namespaceIDs bool, reqPath string, isModelList, isSSE bool, store *accounts.CachedStore, meta GenerateRequest, wd *StreamWatchdog) (bool, error) {
 	targetURL := d.getUpstreamOriginForPath(reqPath) + reqPath
@@ -74,11 +64,12 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 		authHeader = ""
 	}
 	candIsOwnedGoogle := cand != nil && (cand.Provider == "" || cand.Provider == "google_oauth") && strings.EqualFold(cand.Email, acctEmail)
-	resetRetried, origAuthRetried, usingOrigAuth, refreshedOn401 := false, false, authHeader == origAuthHeader && origAuthHeader != "" && (!candIsOwnedGoogle || preferOrigAuth), false
+	resilientNet := isResilientNetworkEnabled()
+	netRetries, origAuthRetried, usingOrigAuth, refreshedOn401 := 0, false, authHeader == origAuthHeader && origAuthHeader != "" && (!candIsOwnedGoogle || preferOrigAuth), false
 	var lastRefreshErr error
 	transient5xxTries := 0
 	d.syncNetworkTopology(netprobe.Discover())
-	for attempt := 0; attempt < 4; attempt++ {
+	for attempt := 0; attempt < 6; attempt++ {
 		if r.Context().Err() != nil {
 			abortReason = r.Context().Err().Error()
 			if isClientCanceled(r.Context(), r.Context().Err(), wd) {
@@ -94,6 +85,9 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 				to := 35 * time.Second
 				if !isGenRPC {
 					to = 15 * time.Second
+				}
+				if resilientNet {
+					to += 15 * time.Second
 				}
 				reqCtx, cancelReq = context.WithTimeout(r.Context(), to)
 				defer cancelReq()
@@ -151,18 +145,21 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 					abortReason = err.Error()
 					return false, true, err
 				}
-				isStaleNet := isTransientHTTP2Err(err) || (r.Context().Err() == nil && errors.Is(err, context.DeadlineExceeded))
-				if !resetRetried && isStaleNet {
-					resetRetried = true
+				if netRetries < maxNetworkRetries(resilientNet) && isRetryableNetworkErr(r.Context(), err) {
 					d.resetAllProxyState()
 					disableHTTP2 = true
-					return true, false, nil
+					if waitNetworkRetry(r.Context(), networkRetryDelay(netRetries, resilientNet)) {
+						netRetries++
+						return true, false, nil
+					}
 				}
 				logGatewayDialOrProxyError(r.Context(), r.URL.Path, acctEmail, meta.Model, meta.CascadeID, err)
 				if r.Context().Err() == nil {
 					d.recordProxyRuntimeFailure(0, err.Error())
 				}
-				d.pool.MarkCooldown(strings.ToLower(acctEmail), 15*time.Second)
+				if !d.isOfflineDiagState() {
+					d.pool.MarkCooldown(strings.ToLower(acctEmail), 15*time.Second)
+				}
 				abortReason = err.Error()
 				return false, false, err
 			}
@@ -312,36 +309,16 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 				return false, true, nil
 			}
 
-			if isLoadCodeAssistRPC(reqPath) && !isSSE {
-				lcaRaw, rErr := io.ReadAll(io.LimitReader(dec, 1<<20))
-				if rErr != nil {
-					return false, false, rErr
+			if (isLoadCodeAssistRPC(reqPath) || isExperimentConfigRPC(reqPath)) && !isSSE {
+				handled, retryCtl, ctlErr := d.writeGoogleControlNonSSEResponse(w, reqPath, cand, resp, dec, disableHTTP2)
+				if retryCtl {
+					disableHTTP2 = true
+					return true, false, nil
 				}
-				if recBody, ok := recoverNativeLoadCodeAssistJSONWithMeta(lcaRaw, cand, resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Content-Encoding")); ok {
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(resp.StatusCode)
-					_, _ = w.Write(recBody)
+				if handled {
 					return false, true, nil
 				}
-				for k, vals := range resp.Header {
-					if !strings.EqualFold(k, "Content-Encoding") && !strings.EqualFold(k, "Content-Length") && !strings.EqualFold(k, "Transfer-Encoding") {
-						w.Header()[k] = vals
-					}
-				}
-				w.WriteHeader(resp.StatusCode)
-				_, _ = w.Write(lcaRaw)
-				return false, true, nil
-			}
-
-			if isExperimentConfigRPC(reqPath) && !isSSE {
-				expRaw, rErr := io.ReadAll(io.LimitReader(dec, 4<<20))
-				if rErr != nil {
-					return false, false, rErr
-				}
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(resp.StatusCode)
-				_, _ = w.Write(injectExperimentsOverrides(expRaw, reqPath))
-				return false, true, nil
+				return false, false, ctlErr
 			}
 
 			fl, _ := w.(http.Flusher)
@@ -351,6 +328,8 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			var tail streamTail
 			var sseScan sseErrorScanner
 			var writeErr, readErr error
+			var writeMu sync.Mutex
+			var lastWriteUnixMs atomic.Int64
 			wroteHeaders := false
 			flushHeaders := func() {
 				if wroteHeaders {
@@ -369,10 +348,16 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 				w.WriteHeader(resp.StatusCode)
 				wroteHeaders = true
 			}
+			stopKA := func() {}
+			if isSSE {
+				stopKA = startSSEKeepalive(reqCtx, w, fl, &writeMu, &wroteHeaders, &lastWriteUnixMs, 18*time.Second)
+			}
+			defer stopKA()
 
 			for {
 				n, rErr := dec.Read(buf)
 				if n > 0 {
+					writeMu.Lock()
 					flushHeaders()
 					totalBytes += int64(n)
 					chunk := buf[:n]
@@ -408,11 +393,14 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 					sseScan.Feed(chunk, isSSE)
 					if _, wErr := w.Write(chunk); wErr != nil {
 						writeErr = wErr
+						writeMu.Unlock()
 						break
 					}
 					if fl != nil {
 						fl.Flush()
 					}
+					lastWriteUnixMs.Store(time.Now().UnixMilli())
+					writeMu.Unlock()
 				}
 				if rErr != nil {
 					if rErr != io.EOF {
@@ -421,6 +409,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 					break
 				}
 			}
+			stopKA()
 
 			if !wroteHeaders {
 				if wd != nil && wd.Reason() != "" {

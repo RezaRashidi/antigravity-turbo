@@ -1,0 +1,272 @@
+package sharegw
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+func TestParseRegisterWCVAndAllowedBrowserNavURL(t *testing.T) {
+	if _, err := ParseRegisterWCV(strings.NewReader(`{"port":80,"token":"0123456789abcdef0123456789abcdef"}`)); err == nil {
+		t.Fatal("expected port < 1024 rejected")
+	}
+	if _, err := ParseRegisterWCV(strings.NewReader(`{"port":45000,"token":"too-short"}`)); err == nil {
+		t.Fatal("expected short token rejected")
+	}
+	info, err := ParseRegisterWCV(strings.NewReader(`{"port":45111,"token":"0123456789abcdef0123456789abcdef","pid":12345}`))
+	if err != nil || info.Port != 45111 || info.PID != 12345 {
+		t.Fatalf("unexpected ParseRegisterWCV result: %+v err=%v", info, err)
+	}
+
+	for _, bad := range []string{"", "file:///etc/passwd", "chrome://settings", "javascript:alert(1)", "data:text/html,hi", "ftp://example.org/a", "http://"} {
+		if isAllowedBrowserNavURL(bad) {
+			t.Fatalf("expected %q blocked by isAllowedBrowserNavURL", bad)
+		}
+	}
+	for _, good := range []string{"https://example.org/path", "http://127.0.0.1:8080/app", "about:blank"} {
+		if !isAllowedBrowserNavURL(good) {
+			t.Fatalf("expected %q allowed by isAllowedBrowserNavURL", good)
+		}
+	}
+}
+
+func TestServerBrowserEndpointsGuestIsolationAndWSSStream(t *testing.T) {
+	isolateShareTestEnv(t)
+
+	const bridgeToken = "abcdef0123456789abcdef0123456789"
+	fakeJPEG := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0xff, 0xd9}
+
+	var mu sync.Mutex
+	navURLs := make([]string, 0)
+	inputEvents := make([]string, 0)
+	curURL := "https://example.org/initial"
+
+	mockWCV := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Agy-Wcv-Token") != bridgeToken {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/wcv/tabs":
+			mu.Lock()
+			u := curURL
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"tabs": []map[string]any{
+					{"tabKey": "tab-1", "url": u, "title": "Example Page", "loading": false, "canGoBack": false, "canGoForward": false, "width": 800, "height": 600},
+				},
+			})
+		case "/wcv/frame":
+			mu.Lock()
+			u := curURL
+			mu.Unlock()
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Header().Set("X-Wcv-Width", "800")
+			w.Header().Set("X-Wcv-Height", "600")
+			w.Header().Set("X-Wcv-Url", url.QueryEscape(u))
+			w.Header().Set("X-Wcv-Title", url.QueryEscape("Example Page"))
+			w.Header().Set("X-Wcv-Loading", "0")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(fakeJPEG)
+		case "/wcv/navigate":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			navURLs = append(navURLs, body["url"])
+			curURL = body["url"]
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"ok":true}`)
+		case "/wcv/input":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if ev, ok := body["event"].(map[string]any); ok {
+				mu.Lock()
+				inputEvents = append(inputEvents, strVal(ev["kind"]))
+				mu.Unlock()
+			}
+			_, _ = io.WriteString(w, `{"ok":true}`)
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"ok":true}`)
+		}
+	}))
+	defer mockWCV.Close()
+
+	mockU, _ := url.Parse(mockWCV.URL)
+	mockPort, _ := strconv.Atoi(mockU.Port())
+
+	srv := NewServer(DefaultConfig())
+	srv.cfg.AllowShare = true
+	en := true
+	eb := true
+	pw := "BrowserAdminPass!99"
+	if _, _, err := srv.UpdateServerConfig(ServerUpdateInput{
+		Enabled:         &en,
+		ElectronBrowser: &eb,
+		Password:        &pw,
+	}); err != nil {
+		t.Fatalf("UpdateServerConfig: %v", err)
+	}
+	srv.RegisterWCV(WCVBridgeInfo{Port: mockPort, Token: bridgeToken, PID: os.Getpid()})
+
+	// 1. Fail-closed Guest isolation: Guests on chat or full share ports MUST NEVER access browser bridge routes.
+	srv.PutShare(ShareEntry{Token: "guest-tok-chat", CascadeID: "11111111-2222-3333-4444-555555555555", Scope: "chat"})
+	srv.PutShare(ShareEntry{Token: "guest-tok-full", Scope: "full"})
+	for _, mode := range []string{"chat", "full"} {
+		tok := "guest-tok-" + mode
+		guestGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv.serveGatewayHTTP(w, r, mode)
+		}))
+		for _, ep := range []string{"/_suite/browser-status", "/_suite/browser-stream-ws", "/_suite/browser_panel.js"} {
+			req, _ := http.NewRequest(http.MethodGet, guestGW.URL+ep, nil)
+			req.AddCookie(&http.Cookie{Name: "agy_share_token", Value: tok})
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				guestGW.Close()
+				t.Fatalf("guest %s %s request failed: %v", mode, ep, err)
+			}
+			_ = res.Body.Close()
+			if res.StatusCode == http.StatusOK || res.StatusCode == http.StatusSwitchingProtocols {
+				guestGW.Close()
+				t.Fatalf("SECURITY: guest %s share accessed Server-Mode-only %s (status %d)", mode, ep, res.StatusCode)
+			}
+		}
+		guestGW.Close()
+	}
+
+	// 2. Server Mode authenticated admin accesses /_suite/browser-status, /_suite/browser_panel.js, and /_suite/browser-stream-ws.
+	srvGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv.serveGatewayHTTP(w, r, "server")
+	}))
+	defer srvGW.Close()
+
+	jar, _ := cookiejar.New(nil)
+	cli := &http.Client{Jar: jar}
+	form := url.Values{"username": {"admin"}, "password": {pw}}.Encode()
+	loginReq, _ := http.NewRequest(http.MethodPost, srvGW.URL+"/_auth/login", strings.NewReader(form))
+	loginReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	loginReq.Header.Set("User-Agent", "SrvBrowserTest/1.0")
+	loginRes, err := cli.Do(loginReq)
+	if err != nil {
+		t.Fatalf("server login failed: %v", err)
+	}
+	_ = loginRes.Body.Close()
+
+	stRes, err := cli.Get(srvGW.URL + "/_suite/browser-status")
+	if err != nil {
+		t.Fatalf("GET /_suite/browser-status: %v", err)
+	}
+	stBody, _ := io.ReadAll(stRes.Body)
+	_ = stRes.Body.Close()
+	if stRes.StatusCode != http.StatusOK || !strings.Contains(string(stBody), `"connected":true`) || !strings.Contains(string(stBody), `"electronBrowser":true`) {
+		t.Fatalf("unexpected browser-status: code=%d body=%s", stRes.StatusCode, string(stBody))
+	}
+
+	jsRes, err := cli.Get(srvGW.URL + "/_suite/browser_panel.js")
+	if err != nil {
+		t.Fatalf("GET /_suite/browser_panel.js: %v", err)
+	}
+	jsBody, _ := io.ReadAll(jsRes.Body)
+	_ = jsRes.Body.Close()
+	if jsRes.StatusCode != http.StatusOK || !strings.Contains(string(jsBody), "browser-stream-ws") {
+		t.Fatalf("unexpected browser_panel.js response: code=%d len=%d", jsRes.StatusCode, len(jsBody))
+	}
+
+	// 3. End-to-end authenticated WSS stream: tabs + binary JPEG frame + command guard + mouse input.
+	gwU, _ := url.Parse(srvGW.URL)
+	var cookieHeader string
+	for _, ck := range jar.Cookies(gwU) {
+		cookieHeader = ck.Name + "=" + ck.Value
+	}
+	wsURL := "ws://" + gwU.Host + "/_suite/browser-stream-ws"
+	hdr := http.Header{
+		"Origin":     {srvGW.URL},
+		"Cookie":     {cookieHeader},
+		"User-Agent": {"SrvBrowserTest/1.0"},
+	}
+	wsConn, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	if err != nil {
+		t.Fatalf("WS dial failed: %v", err)
+	}
+	defer wsConn.Close()
+
+	_ = wsConn.SetReadDeadline(time.Now().Add(4 * time.Second))
+	gotTabs := false
+	gotFrame := false
+	for i := 0; i < 8 && (!gotTabs || !gotFrame); i++ {
+		mt, payload, rErr := wsConn.ReadMessage()
+		if rErr != nil {
+			t.Fatalf("WS read #%d failed: %v", i, rErr)
+		}
+		if mt == websocket.TextMessage {
+			if strings.Contains(string(payload), `"type":"tabs"`) && strings.Contains(string(payload), `"tab-1"`) {
+				gotTabs = true
+			}
+		} else if mt == websocket.BinaryMessage && len(payload) > 8 {
+			wPx := binary.BigEndian.Uint32(payload[0:4])
+			hPx := binary.BigEndian.Uint32(payload[4:8])
+			if wPx == 800 && hPx == 600 && payload[8] == 0xff && payload[9] == 0xd8 {
+				gotFrame = true
+			}
+		}
+	}
+	if !gotTabs || !gotFrame {
+		t.Fatalf("expected both tabs JSON and binary JPEG frame, gotTabs=%v gotFrame=%v", gotTabs, gotFrame)
+	}
+
+	// Send blocked scheme (must reject) + valid URL + mouse input.
+	_ = wsConn.WriteJSON(map[string]any{"type": "navigate", "url": "file:///etc/passwd"})
+	_ = wsConn.WriteJSON(map[string]any{"type": "navigate", "url": "https://example.org/docs"})
+	_ = wsConn.WriteJSON(map[string]any{"type": "input", "event": map[string]any{"kind": "mouseDown", "x": 50, "y": 60, "button": "left"}})
+
+	gotErrMsg := false
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		_ = wsConn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+		mt, payload, rErr := wsConn.ReadMessage()
+		if rErr != nil {
+			break
+		}
+		if mt == websocket.TextMessage && strings.Contains(string(payload), `"type":"error"`) {
+			gotErrMsg = true
+			break
+		}
+	}
+	if !gotErrMsg {
+		t.Fatal("expected error JSON message when navigating to disallowed file:// scheme")
+	}
+
+	time.Sleep(150 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	for _, u := range navURLs {
+		if strings.HasPrefix(u, "file://") {
+			t.Fatalf("SECURITY: file:// URL leaked to WCV bridge: %v", navURLs)
+		}
+	}
+	if len(navURLs) == 0 || navURLs[len(navURLs)-1] != "https://example.org/docs" {
+		t.Fatalf("expected https://example.org/docs forwarded to WCV bridge, got %v", navURLs)
+	}
+	if len(inputEvents) == 0 || inputEvents[0] != "mouseDown" {
+		t.Fatalf("expected mouseDown input forwarded to WCV bridge, got %v", inputEvents)
+	}
+}
+
+func strVal(v any) string {
+	s, _ := v.(string)
+	return s
+}

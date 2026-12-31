@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"strings"
@@ -78,25 +79,43 @@ func (d *DaemonServer) handleAiCodeGRPC(w http.ResponseWriter, r *http.Request) 
 		targetURL += "?" + r.URL.RawQuery
 	}
 
+	var bufferedBody []byte
 	var bodyReader io.Reader
 	if r.Body != nil {
-		bodyReader = r.Body
+		if r.ContentLength >= 0 && r.ContentLength <= 256*1024 {
+			if raw, rErr := io.ReadAll(io.LimitReader(r.Body, 256*1024+1)); rErr == nil && len(raw) <= 256*1024 {
+				bufferedBody = raw
+				bodyReader = bytes.NewReader(bufferedBody)
+			} else {
+				bodyReader = r.Body
+			}
+		} else {
+			bodyReader = r.Body
+		}
 	}
-	upReq, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, bodyReader)
+	buildGRPCReq := func(br io.Reader) (*http.Request, error) {
+		req, rErr := http.NewRequestWithContext(r.Context(), r.Method, targetURL, br)
+		if rErr != nil {
+			return nil, rErr
+		}
+		for k, vals := range r.Header {
+			if isGRPCHopHeader(k) {
+				continue
+			}
+			for _, v := range vals {
+				req.Header.Add(k, v)
+			}
+		}
+		return req, nil
+	}
+	upReq, err := buildGRPCReq(bodyReader)
 	if err != nil {
 		writeGRPCUnavailable(w, err.Error())
 		return
 	}
-	for k, vals := range r.Header {
-		if isGRPCHopHeader(k) {
-			continue
-		}
-		for _, v := range vals {
-			upReq.Header.Add(k, v)
-		}
-	}
 
 	grpcAcctKey := ""
+	var applyAuthHeaders func(req *http.Request)
 	if cand := resolveActiveGoogleAccount(store, clientTarget); cand != nil {
 		grpcAcctKey = cand.Email
 		tok := cand.AccessToken.Raw()
@@ -105,23 +124,44 @@ func (d *DaemonServer) handleAiCodeGRPC(w http.ResponseWriter, r *http.Request) 
 				tok = fresh
 			}
 		}
-		if tok != "" {
-			upReq.Header.Set("Authorization", "Bearer "+tok)
+		nsIDs := shouldNamespaceMultiAccountIDs(cand, store)
+		needConsumer := accounts.NeedsConsumerAccountTrack(cand)
+		applyAuthHeaders = func(req *http.Request) {
+			if tok != "" {
+				req.Header.Set("Authorization", "Bearer "+tok)
+			}
+			if req.Header.Get("X-Aicode-Account-Track") == "" && needConsumer {
+				req.Header.Set("X-Aicode-Account-Track", "consumer")
+			}
+			if nsIDs {
+				namespaceSwappedAccountHeaders(req.Header, grpcAcctKey)
+			}
+			req.Header.Set("User-Agent", normalizeAntigravityUA(r.Header.Get("User-Agent")))
 		}
-		if upReq.Header.Get("X-Aicode-Account-Track") == "" && accounts.NeedsConsumerAccountTrack(cand) {
-			upReq.Header.Set("X-Aicode-Account-Track", "consumer")
-		}
-		if shouldNamespaceMultiAccountIDs(cand, store) {
-			namespaceSwappedAccountHeaders(upReq.Header, cand.Email)
-		}
+		applyAuthHeaders(upReq)
 	} else if accounts.IsEnterpriseBridgeToken(extractBearerToken(upReq.Header.Get("Authorization"))) {
 		writeGRPCUnimplemented(w, "aicode gRPC skipped for local onboarding bridge")
 		return
+	} else {
+		upReq.Header.Set("User-Agent", normalizeAntigravityUA(r.Header.Get("User-Agent")))
 	}
-	upReq.Header.Set("User-Agent", normalizeAntigravityUA(r.Header.Get("User-Agent")))
 
 	client := d.upstreamHTTPClientForAccount(targetURL, grpcAcctKey, false, false)
 	resp, err := client.Do(upReq)
+	if err != nil && bufferedBody != nil && isRetryableNetworkErr(r.Context(), err) {
+		d.resetAllProxyState()
+		resilientNet := isResilientNetworkEnabled()
+		if waitNetworkRetry(r.Context(), networkRetryDelay(0, resilientNet)) {
+			if retryReq, bErr := buildGRPCReq(bytes.NewReader(bufferedBody)); bErr == nil {
+				if applyAuthHeaders != nil {
+					applyAuthHeaders(retryReq)
+				} else {
+					retryReq.Header.Set("User-Agent", normalizeAntigravityUA(r.Header.Get("User-Agent")))
+				}
+				resp, err = d.upstreamHTTPClientForAccount(targetURL, grpcAcctKey, false, false).Do(retryReq)
+			}
+		}
+	}
 	if err != nil {
 		_, _ = errlog.Log(errlog.Record{
 			Source:   "go_daemon",

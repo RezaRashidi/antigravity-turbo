@@ -21,6 +21,7 @@ type ServerUpdateInput struct {
 	TrustProxy       *bool   `json:"trustProxy,omitempty"`
 	StrictDomainOnly *bool   `json:"strictDomainOnly,omitempty"`
 	LockFirstDevice  *bool   `json:"lockFirstDevice,omitempty"`
+	ElectronBrowser  *bool   `json:"electronBrowser,omitempty"`
 	AllowShare       *bool   `json:"allowShare,omitempty"`
 	AllowFiles       *bool   `json:"allowFiles,omitempty"`
 }
@@ -121,6 +122,8 @@ func (s *Server) GetServerConfigView() ServerConfigView {
 		TrustProxy:       cfg.TrustProxy,
 		StrictDomainOnly: cfg.StrictDomainOnly,
 		LockFirstDevice:  cfg.LockFirstDevice,
+		ElectronBrowser:  cfg.ElectronBrowser,
+		WCVConnected:     s.wcvBridge.Port > 0 && s.wcvBridge.Token != "",
 		ActiveSessions:   len(conns),
 		IsConnected:      liveWS > 0 || activeConnected > 0,
 		LiveWSCount:      liveWS,
@@ -186,6 +189,9 @@ func (s *Server) UpdateServerConfigWithAuth(in ServerUpdateInput, requireCurrent
 	}
 	if in.AllowFiles != nil {
 		cfg.AllowFiles = *in.AllowFiles
+	}
+	if in.ElectronBrowser != nil {
+		cfg.ElectronBrowser = *in.ElectronBrowser
 	}
 	if in.Username != nil {
 		u := strings.TrimSpace(*in.Username)

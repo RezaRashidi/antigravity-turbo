@@ -58,7 +58,7 @@ func (d *DaemonServer) upstreamHTTPClientForAccount(_ string, accountKey string,
 	opts := readActiveProxyClientOptions(allowUnauth)
 	opts.AccountKey = strings.ToLower(strings.TrimSpace(accountKey))
 	opts.DisableHTTP2 = disableHTTP2
-	key := fmt.Sprintf("%s|%s|%v|%v|%v", opts.AccountKey, opts.ProxyURL, opts.AutoProxy, allowUnauth, disableHTTP2)
+	key := fmt.Sprintf("%s|%s|%v|%v|%v|%v", opts.AccountKey, opts.ProxyURL, opts.AutoProxy, allowUnauth, disableHTTP2, opts.ResilientNetwork)
 	d.httpMu.Lock()
 	defer d.httpMu.Unlock()
 	if d.cachedClients != nil {

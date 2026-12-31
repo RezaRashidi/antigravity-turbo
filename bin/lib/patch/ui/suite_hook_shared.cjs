@@ -208,6 +208,9 @@ function attachRendererInjector(opts) {
             injectAllSubframes();
         });
     } else {
+        win.webContents.on('dom-ready', () => {
+            void injectIntoTarget(win.webContents, false);
+        });
         win.webContents.on('did-finish-load', () => {
             void injectIntoTarget(win.webContents, false);
         });

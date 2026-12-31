@@ -6,8 +6,397 @@
 
 const fs = require('fs');
 const path = require('path');
+const http = require('http');
+const crypto = require('crypto');
 
 let _lastPushedLsKey = '';
+let _wcvBridgeState = null;
+
+function isAllowedWcvUrl(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return false;
+    if (s.toLowerCase() === 'about:blank') return true;
+    try {
+        const u = new URL(s);
+        return (u.protocol === 'http:' || u.protocol === 'https:') && Boolean(u.host);
+    } catch (_) {
+        return false;
+    }
+}
+
+function getWcvRegistry() {
+    try {
+        const mod = require('./wcvBrowserRegistry.js');
+        return mod && mod.wcvBrowserRegistry ? mod.wcvBrowserRegistry : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function getMainElectronWindow() {
+    try {
+        const { BrowserWindow } = require('electron');
+        const wins = typeof BrowserWindow?.getAllWindows === 'function' ? BrowserWindow.getAllWindows() : [];
+        return wins.find((w) => w && !w.isDestroyed() && !w.__agyFallbackWcvWin) || null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function readJsonBody(req, maxBytes = 128 * 1024) {
+    return new Promise((resolve, reject) => {
+        const chunks = [];
+        let total = 0;
+        req.on('data', (c) => {
+            total += c.length;
+            if (total > maxBytes) {
+                reject(new Error('payload too large'));
+                req.destroy();
+                return;
+            }
+            chunks.push(c);
+        });
+        req.on('end', () => {
+            try {
+                const txt = Buffer.concat(chunks).toString('utf8').trim();
+                resolve(txt ? JSON.parse(txt) : {});
+            } catch (e) {
+                reject(e);
+            }
+        });
+        req.on('error', reject);
+    });
+}
+
+function safeTokenMatch(provided, expected) {
+    const a = Buffer.from(String(provided || ''), 'utf8');
+    const b = Buffer.from(String(expected || ''), 'utf8');
+    return a.length > 0 && a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function ensureWcvLoopbackBridge() {
+    if (_wcvBridgeState || process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT) return;
+    let electronMod = null;
+    try { electronMod = require('electron'); } catch (_) {}
+    if (!electronMod || typeof electronMod.BrowserWindow !== 'function') return;
+
+    const token = crypto.randomBytes(32).toString('hex');
+    const fallbackTabs = new Map();
+
+    const listAllTabs = () => {
+        const out = [];
+        const seen = new Set();
+        const reg = getWcvRegistry();
+        if (reg && reg.entries && typeof reg.entries.values === 'function') {
+            for (const entry of reg.entries.values()) {
+                const wc = entry?.view?.webContents;
+                if (!wc || wc.isDestroyed()) continue;
+                const k = String(entry.tabKey || '');
+                if (!k || seen.has(k)) continue;
+                seen.add(k);
+                const b = typeof entry.view?.getBounds === 'function' ? entry.view.getBounds() : (entry.boundsDip || { width: 1280, height: 800 });
+                out.push({
+                    tabKey: k,
+                    url: String((typeof wc.getURL === 'function' ? wc.getURL() : '') || entry.lastUrl || ''),
+                    title: String((typeof wc.getTitle === 'function' ? wc.getTitle() : '') || entry.lastTitle || ''),
+                    loading: Boolean(typeof wc.isLoading === 'function' && wc.isLoading()),
+                    canGoBack: Boolean(wc.navigationHistory?.canGoBack?.() ?? wc.canGoBack?.()),
+                    canGoForward: Boolean(wc.navigationHistory?.canGoForward?.() ?? wc.canGoForward?.()),
+                    agentOwned: Boolean(entry.everAgentOwned || (typeof reg.isTabEverAgentOwned === 'function' && reg.isTabEverAgentOwned(k))),
+                    width: b?.width || 1280,
+                    height: b?.height || 800,
+                    source: 'wcv',
+                });
+            }
+        }
+        for (const [k, win] of fallbackTabs.entries()) {
+            if (!win || win.isDestroyed() || !win.webContents || win.webContents.isDestroyed()) {
+                fallbackTabs.delete(k);
+                continue;
+            }
+            if (seen.has(k)) continue;
+            const wc = win.webContents;
+            const sz = typeof win.getContentSize === 'function' ? win.getContentSize() : [1280, 800];
+            out.push({
+                tabKey: k,
+                url: String(wc.getURL() || ''),
+                title: String(wc.getTitle() || ''),
+                loading: Boolean(wc.isLoading()),
+                canGoBack: Boolean(wc.navigationHistory?.canGoBack?.() ?? wc.canGoBack?.()),
+                canGoForward: Boolean(wc.navigationHistory?.canGoForward?.() ?? wc.canGoForward?.()),
+                agentOwned: false,
+                width: sz[0] || 1280,
+                height: sz[1] || 800,
+                source: 'electron',
+            });
+        }
+        return out;
+    };
+
+    const resolveTabTarget = (tabKey) => {
+        const k = String(tabKey || '').trim();
+        if (!k) return null;
+        const reg = getWcvRegistry();
+        if (reg && typeof reg.getEntry === 'function') {
+            const entry = reg.getEntry(k);
+            const wc = entry?.view?.webContents;
+            if (entry && wc && !wc.isDestroyed()) {
+                return { kind: 'wcv', reg, entry, wc, tabKey: k };
+            }
+        }
+        const fbWin = fallbackTabs.get(k);
+        if (fbWin && !fbWin.isDestroyed() && fbWin.webContents && !fbWin.webContents.isDestroyed()) {
+            return { kind: 'fallback', win: fbWin, wc: fbWin.webContents, tabKey: k };
+        }
+        return null;
+    };
+
+    const openTab = async (rawUrl, width, height) => {
+        const w = Math.max(320, Math.min(2560, Number(width) || 1280));
+        const h = Math.max(320, Math.min(1600, Number(height) || 800));
+        const tabKey = `server-browser:${crypto.randomBytes(6).toString('hex')}`;
+        const reg = getWcvRegistry();
+        const mainWin = getMainElectronWindow();
+        if (reg && mainWin && typeof reg.acquire === 'function') {
+            try {
+                await reg.acquire(mainWin, mainWin.webContents, {
+                    tabKey,
+                    partition: 'persist:antigravity-browser',
+                    initialUrl: rawUrl,
+                });
+                const entry = reg.getEntry?.(tabKey);
+                if (entry?.view?.webContents && !entry.view.webContents.isDestroyed()) {
+                    try { reg.setRemoteStreamActive?.(tabKey, true); } catch (_) {}
+                    try { reg.prepareHiddenCapture?.(tabKey); } catch (_) {}
+                    try { entry.view.setBounds({ x: 0, y: 0, width: w, height: h }); } catch (_) {}
+                    if (rawUrl && rawUrl !== 'about:blank' && !entry.view.webContents.getURL()) {
+                        void entry.view.webContents.loadURL(rawUrl).catch(() => {});
+                    }
+                    return tabKey;
+                }
+            } catch (_) {}
+        }
+        const win = new electronMod.BrowserWindow({
+            show: false,
+            width: w,
+            height: h,
+            useContentSize: true,
+            webPreferences: {
+                partition: 'persist:antigravity-browser',
+                contextIsolation: true,
+                nodeIntegration: false,
+                sandbox: true,
+                backgroundThrottling: false,
+            },
+        });
+        win.__agyFallbackWcvWin = true;
+        fallbackTabs.set(tabKey, win);
+        win.on('closed', () => { fallbackTabs.delete(tabKey); });
+        void win.loadURL(rawUrl).catch(() => {});
+        return tabKey;
+    };
+
+    const server = http.createServer(async (req, res) => {
+        try {
+            if (!safeTokenMatch(req.headers['x-agy-wcv-token'], token)) {
+                res.writeHead(401, { 'Content-Type': 'application/json' });
+                res.end('{"error":"unauthorized"}');
+                return;
+            }
+            const u = new URL(req.url || '/', 'http://127.0.0.1');
+            if (req.method === 'GET' && u.pathname === '/wcv/tabs') {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true, tabs: listAllTabs() }));
+                return;
+            }
+            if (req.method === 'GET' && u.pathname === '/wcv/frame') {
+                const target = resolveTabTarget(u.searchParams.get('tabKey'));
+                if (!target) {
+                    res.writeHead(404, { 'Content-Type': 'application/json' });
+                    res.end('{"error":"tab_not_found"}');
+                    return;
+                }
+                if (target.kind === 'wcv') {
+                    try { target.reg.setRemoteStreamActive?.(target.tabKey, true); } catch (_) {}
+                    if (!target.entry.visible) {
+                        try { target.reg.prepareHiddenCapture?.(target.tabKey); } catch (_) {}
+                    }
+                }
+                const q = Math.max(30, Math.min(92, Number(u.searchParams.get('q')) || 68));
+                const img = await target.wc.capturePage();
+                if (!img || (typeof img.isEmpty === 'function' && img.isEmpty())) {
+                    res.writeHead(204);
+                    res.end();
+                    return;
+                }
+                const sz = typeof img.getSize === 'function' ? img.getSize() : { width: 1280, height: 800 };
+                const jpg = img.toJPEG(q);
+                res.writeHead(200, {
+                    'Content-Type': 'image/jpeg',
+                    'Content-Length': String(jpg.length),
+                    'X-Wcv-Width': String(sz.width || 1280),
+                    'X-Wcv-Height': String(sz.height || 800),
+                    'X-Wcv-Url': encodeURIComponent(String(target.wc.getURL() || '')),
+                    'X-Wcv-Title': encodeURIComponent(String(target.wc.getTitle() || '')),
+                    'X-Wcv-Loading': target.wc.isLoading() ? '1' : '0',
+                    'X-Wcv-Back': (target.wc.navigationHistory?.canGoBack?.() ?? target.wc.canGoBack?.()) ? '1' : '0',
+                    'X-Wcv-Forward': (target.wc.navigationHistory?.canGoForward?.() ?? target.wc.canGoForward?.()) ? '1' : '0',
+                });
+                res.end(jpg);
+                return;
+            }
+            if (req.method === 'POST' && u.pathname === '/wcv/open') {
+                const body = await readJsonBody(req);
+                const rawUrl = String(body.url || 'https://www.google.com').trim();
+                if (!isAllowedWcvUrl(rawUrl)) {
+                    res.writeHead(400, { 'Content-Type': 'application/json' });
+                    res.end('{"error":"disallowed_url_scheme"}');
+                    return;
+                }
+                const tabKey = await openTab(rawUrl, body.width, body.height);
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true, tabKey }));
+                return;
+            }
+            if (req.method === 'POST' && u.pathname === '/wcv/close') {
+                const body = await readJsonBody(req);
+                const target = resolveTabTarget(body.tabKey);
+                if (target) {
+                    if (target.kind === 'wcv') {
+                        try { target.reg.setRemoteStreamActive?.(target.tabKey, false); } catch (_) {}
+                        try { target.reg.dispose?.(target.tabKey); } catch (_) {}
+                    } else if (target.win && !target.win.isDestroyed()) {
+                        target.win.destroy();
+                        fallbackTabs.delete(target.tabKey);
+                    }
+                }
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end('{"ok":true}');
+                return;
+            }
+            if (req.method === 'POST' && u.pathname === '/wcv/navigate') {
+                const body = await readJsonBody(req);
+                const rawUrl = String(body.url || '').trim();
+                const target = resolveTabTarget(body.tabKey);
+                if (!target || !isAllowedWcvUrl(rawUrl)) {
+                    res.writeHead(400, { 'Content-Type': 'application/json' });
+                    res.end('{"error":"invalid_target_or_url"}');
+                    return;
+                }
+                void target.wc.loadURL(rawUrl).catch(() => {});
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end('{"ok":true}');
+                return;
+            }
+            if (req.method === 'POST' && u.pathname === '/wcv/control') {
+                const body = await readJsonBody(req);
+                const target = resolveTabTarget(body.tabKey);
+                if (!target) {
+                    res.writeHead(404, { 'Content-Type': 'application/json' });
+                    res.end('{"error":"tab_not_found"}');
+                    return;
+                }
+                const act = String(body.action || '');
+                if (act === 'back') {
+                    if (target.wc.navigationHistory?.canGoBack?.()) target.wc.navigationHistory.goBack();
+                    else if (target.wc.canGoBack?.()) target.wc.goBack();
+                } else if (act === 'forward') {
+                    if (target.wc.navigationHistory?.canGoForward?.()) target.wc.navigationHistory.goForward();
+                    else if (target.wc.canGoForward?.()) target.wc.goForward();
+                } else if (act === 'reload') {
+                    target.wc.reload();
+                } else if (act === 'stop') {
+                    target.wc.stop();
+                } else if (act === 'resize') {
+                    const nw = Math.max(320, Math.min(2560, Number(body.width) || 1280));
+                    const nh = Math.max(320, Math.min(1600, Number(body.height) || 800));
+                    if (target.kind === 'wcv' && typeof target.entry.view?.setBounds === 'function') {
+                        target.entry.view.setBounds({ x: 0, y: 0, width: nw, height: nh });
+                    } else if (target.kind === 'fallback' && !target.win.isDestroyed()) {
+                        target.win.setContentSize(nw, nh);
+                    }
+                }
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end('{"ok":true}');
+                return;
+            }
+            if (req.method === 'POST' && u.pathname === '/wcv/input') {
+                const body = await readJsonBody(req);
+                const target = resolveTabTarget(body.tabKey);
+                const ev = body.event && typeof body.event === 'object' ? body.event : null;
+                if (!target || !ev) {
+                    res.writeHead(400, { 'Content-Type': 'application/json' });
+                    res.end('{"error":"invalid_input"}');
+                    return;
+                }
+                const kind = String(ev.kind || '');
+                const mods = Array.isArray(ev.modifiers) ? ev.modifiers.filter((m) => typeof m === 'string').slice(0, 6) : [];
+                if (kind === 'insertText' && typeof ev.text === 'string' && ev.text.length > 0 && ev.text.length <= 4096) {
+                    target.wc.focus();
+                    await target.wc.insertText(ev.text);
+                } else if (kind === 'mouseDown' || kind === 'mouseUp' || kind === 'mouseMove') {
+                    if (kind === 'mouseDown') target.wc.focus();
+                    target.wc.sendInputEvent({
+                        type: kind,
+                        x: Math.round(Number(ev.x) || 0),
+                        y: Math.round(Number(ev.y) || 0),
+                        button: ['left', 'middle', 'right'].includes(ev.button) ? ev.button : 'left',
+                        clickCount: Math.max(1, Math.min(3, Number(ev.clickCount) || 1)),
+                        modifiers: mods,
+                    });
+                } else if (kind === 'mouseWheel') {
+                    target.wc.sendInputEvent({
+                        type: 'mouseWheel',
+                        x: Math.round(Number(ev.x) || 0),
+                        y: Math.round(Number(ev.y) || 0),
+                        deltaX: Math.round(Number(ev.deltaX) || 0),
+                        deltaY: Math.round(Number(ev.deltaY) || 0),
+                        canScroll: true,
+                        modifiers: mods,
+                    });
+                } else if (kind === 'keyDown' || kind === 'keyUp' || kind === 'char') {
+                    const keyCode = String(ev.keyCode || '').slice(0, 32);
+                    if (keyCode) {
+                        target.wc.focus();
+                        target.wc.sendInputEvent({ type: kind, keyCode, modifiers: mods });
+                    }
+                }
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end('{"ok":true}');
+                return;
+            }
+            res.writeHead(404, { 'Content-Type': 'application/json' });
+            res.end('{"error":"not_found"}');
+        } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: String(err?.message || 'internal_error') }));
+        }
+    });
+
+    _wcvBridgeState = { server, token, port: 0 };
+    server.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        if (addr && typeof addr === 'object' && addr.port) {
+            _wcvBridgeState.port = addr.port;
+            pushWcvBridgeToRouter();
+        }
+    });
+    if (typeof server.unref === 'function') server.unref();
+}
+
+function pushWcvBridgeToRouter() {
+    if (!_wcvBridgeState || !_wcvBridgeState.port || !_wcvBridgeState.token) return;
+    if (process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT) return;
+    const routerPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
+    try {
+        const cli = require('./agy_turbo_client.js');
+        void cli.daemonFetch('/api/share/register-wcv', {
+            port: _wcvBridgeState.port,
+            token: _wcvBridgeState.token,
+            pid: process.pid,
+        }, routerPort).catch(() => {});
+    } catch (_) {}
+}
 function readActiveAuthBootLs() {
     try {
         const authBoot = require('./authBootstrap.js');
@@ -39,9 +428,11 @@ function pushLsAuthToRouter() {
 }
 
 function schedulePushLsAuthToRouter() {
+    ensureWcvLoopbackBridge();
     pushLsAuthToRouter();
+    pushWcvBridgeToRouter();
     for (const ms of [1200, 3500, 7500]) {
-        const t = setTimeout(() => { pushLsAuthToRouter(); }, ms);
+        const t = setTimeout(() => { pushLsAuthToRouter(); pushWcvBridgeToRouter(); }, ms);
         if (t && typeof t.unref === 'function') t.unref();
     }
 }

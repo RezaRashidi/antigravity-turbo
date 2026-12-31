@@ -571,12 +571,24 @@ function renderBackupsTab(turboState, nodes) {
 function renderNetworkTab(turboState, nodes) {
     const net = turboState?.net || { tunActive: false, tunNames: [], candidates: [] };
     const cfg = turboState?.proxyConfig || { mode: 'auto', url: '' };
+    const pst = turboState?.proxyStatus || null;
     const isWin = String(turboState?.turbo?.os || '').toLowerCase() === 'windows';
     const displayMode = cfg.mode === 'tun' ? 'DIRECT (TUN)' : String(cfg.mode || 'auto').toUpperCase();
+    const diagState = String(pst?.diagState || '');
+    const isDown = pst?.vpnStatus === 'vpn_disconnected';
+    const healthText = isDown
+        ? (pst?.diagSummary || `Disconnected (${pst?.lastError || 'unreachable'})`)
+        : (pst?.vpnStatus === 'ok' ? 'Connected' : (net.tunActive ? `TUN Detected (${(net.tunNames || []).join(', ')})` : 'Not probed yet'));
+    const healthColor = isDown
+        ? (diagState === 'local_network_down' || diagState === 'internet_down' ? 'var(--tb-amber, #f59e0b)' : 'var(--tb-red, #ef4444)')
+        : (pst?.vpnStatus === 'ok' ? 'var(--tb-green)' : '');
     const card = domEl('div', { className: 'tb-card' }, [
         domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;' }, [
             domEl('span', { text: `Proxy Mode: ${displayMode}`, style: 'font-weight:700;font-size:13.5px;' }),
-            domEl('span', { className: 'tb-badge', text: net.tunActive ? `TUN Active (${(net.tunNames || []).join(', ')})` : 'No TUN', style: net.tunActive ? 'color:var(--tb-green);' : '' }),
+            domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;' }, [
+                domEl('span', { className: 'tb-badge', text: healthText, style: healthColor ? `color:${healthColor};` : '' }),
+                domEl('span', { className: 'tb-badge', text: net.tunActive ? `TUN (${(net.tunNames || []).join(', ')})` : 'No TUN', style: (net.tunActive && !isDown) ? 'color:var(--tb-green);' : '' }),
+            ]),
         ]),
     ]);
     const modesRow = domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' });
@@ -665,6 +677,32 @@ function renderNetworkTab(turboState, nodes) {
             setNetBusy(false);
         }
     });
+    const resilientOn = Boolean(cfg.resilientNetwork);
+    const resilientBtn = domEl('button', {
+        className: resilientOn ? 'tb-btn' : 'tb-btn sec',
+        type: 'button',
+        text: resilientOn ? 'Poor-Network Mode: ON' : 'Poor-Network Mode: OFF',
+    });
+    resilientBtn.addEventListener('click', async () => {
+        setNetBusy(true);
+        resilientBtn.disabled = true;
+        try {
+            const nextRes = !resilientOn;
+            const r = await postTurbo('proxy', {
+                mode: cfg.mode || 'auto',
+                protocol: cfg.protocol || '',
+                url: cfg.url || '',
+                resilientNetwork: nextRes,
+            });
+            await handleProxyResult(r, nextRes
+                ? 'Poor-Network Mode enabled (patient retries, extended timeouts & WS grace)'
+                : 'Poor-Network Mode disabled');
+        } finally {
+            resilientBtn.disabled = false;
+            setNetBusy(false);
+        }
+    });
+    modesRow.appendChild(resilientBtn);
     card.appendChild(modesRow);
     card.appendChild(domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [urlIn, saveBtn, scanBtn]));
     if (Array.isArray(net.candidates) && net.candidates.length > 0) {

@@ -34,6 +34,7 @@ type Config struct {
 	TTLMinutes       int    `json:"ttlMinutes"`
 	StrictDomainOnly bool   `json:"strictDomainOnly"`
 	LockFirstDevice  bool   `json:"lockFirstDevice"`
+	ElectronBrowser  bool   `json:"electronBrowser,omitempty"`
 	UpdatedAt        int64  `json:"updatedAt"`
 }
 
@@ -227,6 +228,8 @@ type ServerConfigView struct {
 	TrustProxy       bool             `json:"trustProxy"`
 	StrictDomainOnly bool             `json:"strictDomainOnly"`
 	LockFirstDevice  bool             `json:"lockFirstDevice"`
+	ElectronBrowser  bool             `json:"electronBrowser"`
+	WCVConnected     bool             `json:"wcvConnected"`
 	ActiveSessions   int              `json:"activeSessions"`
 	BoundIP          string           `json:"boundIp,omitempty"`
 	IsConnected      bool             `json:"isConnected"`
@@ -245,6 +248,14 @@ type ServerConfigView struct {
 type LSAuthInfo struct {
 	Port      int    `json:"port"`
 	CSRFToken string `json:"csrfToken"`
+	PID       int    `json:"pid"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+// WCVBridgeInfo holds registered Electron main-process WebContentsView bridge details (Server Mode only).
+type WCVBridgeInfo struct {
+	Port      int    `json:"port"`
+	Token     string `json:"token"`
 	PID       int    `json:"pid"`
 	UpdatedAt int64  `json:"updatedAt"`
 }

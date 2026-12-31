@@ -102,3 +102,31 @@ func TestResolveAppLSBinaryAndStandaloneCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestElectronBrowserFlagPersistence(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, "cfg"))
+
+	if readSavedElectronBrowserFlag() {
+		t.Fatal("expected readSavedElectronBrowserFlag() == false before config exists")
+	}
+	en := true
+	eb := true
+	pw := "ElectronBrowserPass!99"
+	view, _, _, err := ApplyServerConfig(sharegw.ServerUpdateInput{
+		Enabled:         &en,
+		ElectronBrowser: &eb,
+		Password:        &pw,
+	}, 41999)
+	if err != nil {
+		t.Fatalf("ApplyServerConfig failed: %v", err)
+	}
+	if !view.ElectronBrowser {
+		t.Fatalf("expected view.ElectronBrowser=true, got %+v", view)
+	}
+	if !readSavedElectronBrowserFlag() {
+		t.Fatal("expected readSavedElectronBrowserFlag() == true after saving electronBrowser=true")
+	}
+}

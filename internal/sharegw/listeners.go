@@ -370,6 +370,14 @@ func (s *Server) serveServerSessionRequest(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
+	if normPath == "/_suite/browser-status" && r.Method == http.MethodGet {
+		s.handleBrowserStatusAPI(w, r)
+		return
+	}
+	if normPath == "/_suite/browser-stream-ws" && websocket.IsWebSocketUpgrade(r) {
+		s.serveServerBrowserStreamWS(w, r, sid, cfg)
+		return
+	}
 	if strings.HasPrefix(normPath, "/_suite/") {
 		if s.ServeSuiteAsset(w, r, ShareEntry{Scope: "full"}, true) {
 			return
