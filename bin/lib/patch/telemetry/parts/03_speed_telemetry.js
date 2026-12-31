@@ -593,7 +593,7 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
             if (scroller) {
                 prevScrollTop = scroller.scrollTop;
                 prevScrollHeight = scroller.scrollHeight;
-                wasNearBottom = (prevScrollHeight - prevScrollTop - scroller.clientHeight) <= 24;
+                wasNearBottom = (String(scroller.style?.overflowAnchor || '').toLowerCase() === 'none') || (prevScrollHeight - prevScrollTop - scroller.clientHeight) <= 72;
             }
         };
 

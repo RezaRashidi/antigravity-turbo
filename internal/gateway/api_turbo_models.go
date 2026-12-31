@@ -114,6 +114,9 @@ func (d *DaemonServer) handleCustomModelsRoot(w http.ResponseWriter, r *http.Req
 			writeJSONDaemon(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
+		if act, _ := accounts.EnsureSmartOnboardingBridge(); act {
+			d.notifyOnboardingBridgeActivated("custom_model_saved")
+		}
 		writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "saved": modelObj, "models": cur, "endpoints": d.listCustomEndpoints()})
 		return
 	}

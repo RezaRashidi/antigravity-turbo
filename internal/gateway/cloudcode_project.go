@@ -391,7 +391,7 @@ func (d *DaemonServer) handleGeminiNative(w http.ResponseWriter, r *http.Request
 		return nil
 	})
 	if sErr != nil && !wroteHeaders {
-		d.writeAttributedGatewayError(w, http.StatusBadGateway, sErr.Error(), acctRef.Email, "", "", reqMeta.Model, reqMeta.CascadeID, r.URL.Path)
+		d.writeAttributedGatewayError(w, upstreamErrorHTTPStatus(sErr, http.StatusBadGateway), sErr.Error(), acctRef.Email, "", "", reqMeta.Model, reqMeta.CascadeID, r.URL.Path)
 		return
 	}
 	if isSSE && sErr == nil {

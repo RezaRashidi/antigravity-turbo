@@ -198,7 +198,11 @@ func BuildSystemdUnit(turboExe string, routerPort int, withApp bool, appDir stri
 		if homeDir == "" {
 			homeDir = "/root"
 		}
-		envHomeLine = fmt.Sprintf("WorkingDirectory=%s\nEnvironment=HOME=%s\n", homeDir, homeDir)
+		if strings.ContainsAny(homeDir, " \t") {
+			envHomeLine = fmt.Sprintf("WorkingDirectory=%q\nEnvironment=%q\n", homeDir, "HOME="+homeDir)
+		} else {
+			envHomeLine = fmt.Sprintf("WorkingDirectory=%s\nEnvironment=HOME=%s\n", homeDir, homeDir)
+		}
 	}
 	return fmt.Sprintf(`[Unit]
 Description=Antigravity Server Mode Always-On Service

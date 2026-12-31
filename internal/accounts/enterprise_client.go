@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 )
 
 // EnterpriseModelQuota mirrors per-model token quotas returned by Antigravity Enterprise Hub.
@@ -310,11 +309,20 @@ func EnterpriseClientLogin(ctx context.Context, in EnterpriseLoginRequest) (*Acc
 		return nil, err
 	}
 	fp := filepath.Join(accDir, sanitizeAccountFilename(accountID)+".json")
-	b, _ := json.MarshalIndent(doc, "", "  ")
-	if err := safefs.WriteFileAtomic(fp, b, 0o600); err != nil {
+	if err := mergeAccountDoc(fp, func(existing map[string]any) bool {
+		wasPrimary, _ := existing["is_primary"].(bool)
+		for k, v := range doc {
+			existing[k] = v
+		}
+		if wasPrimary {
+			existing["is_primary"] = true
+		}
+		return true
+	}); err != nil {
 		return nil, err
 	}
 	InvalidateCache()
+	_, _ = EnsureSmartOnboardingBridge()
 	cs := GetCachedStore()
 	if cs != nil {
 		for _, a := range cs.Snapshot.Accounts {
@@ -387,89 +395,4 @@ func redeemEnterpriseInvite(ctx context.Context, client *http.Client, serverURL,
 		snap.Quota.DisplayName = res.DisplayName
 	}
 	return res.Token, snap, nil
-}
-
-func fetchEnterpriseQuotaAPI(ctx context.Context, client *http.Client, serverURL, bearer string) (*enterpriseQuotaAPIResp, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, serverURL+"/enterprise/api/me/quota", nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+bearer)
-	req.Header.Set("Accept", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	var out enterpriseQuotaAPIResp
-	_ = json.Unmarshal(raw, &out)
-	if resp.StatusCode == http.StatusUnauthorized {
-		return nil, fmt.Errorf("HTTP 401: invalid or revoked enterprise token")
-	}
-	if resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("HTTP 403: %s", nonEmptyOr(out.Error, "enterprise account suspended or IP denied"))
-	}
-	if resp.StatusCode != http.StatusOK || !out.OK {
-		return nil, fmt.Errorf("enterprise quota HTTP %d: %s", resp.StatusCode, out.Error)
-	}
-	return &out, nil
-}
-
-// RefreshEnterpriseQuota refreshes quotas, per-model token caps, and allowed models from Enterprise Hub.
-func RefreshEnterpriseQuota(ctx context.Context, rec *RawAccountRecord) error {
-	if rec == nil || rec.Provider != "enterprise_hub" {
-		return nil
-	}
-	rawURL := strings.TrimSpace(rec.BaseURL)
-	if rawURL == "" && rec.RawDoc != nil {
-		rawURL, _ = rec.RawDoc["enterprise_url"].(string)
-	}
-	tok := rec.AccessToken.Raw()
-	if rawURL == "" || tok == "" {
-		return nil
-	}
-	allowLAN := false
-	tlsPin := ""
-	if rec.RawDoc != nil {
-		allowLAN, _ = rec.RawDoc["allow_lan_http"].(bool)
-		tlsPin, _ = rec.RawDoc["tls_pin_sha256"].(string)
-	}
-	serverURL, isLAN, err := ValidateEnterpriseServerURL(ctx, rawURL, allowLAN)
-	if err != nil {
-		return err
-	}
-	flightKey := "ent:" + strings.ToLower(strings.TrimSpace(rec.Email))
-	_, err, _ = quotaFlight.Do(flightKey, func() (any, error) {
-		client := BuildEnterpriseHTTPClient(tlsPin, isLAN, 10*time.Second)
-		res, qErr := fetchEnterpriseQuotaAPI(ctx, client, serverURL, tok)
-		if qErr != nil {
-			low := strings.ToLower(qErr.Error())
-			if strings.Contains(low, "401") {
-				MarkAccountUnhealthyDisk(rec.Email, HealthDecision{Reason: "auth_failed", ReasonCode: "HTTP_401", ErrorBadge: "401", Message: qErr.Error(), Cooldown: 5 * time.Minute}, "enterprise_quota")
-			} else if strings.Contains(low, "403") {
-				MarkAccountUnhealthyDisk(rec.Email, HealthDecision{Reason: "no_license", ReasonCode: "SUSPENDED", ErrorBadge: "SUSPENDED", Message: qErr.Error(), Cooldown: 10 * time.Minute}, "enterprise_quota")
-			}
-			return nil, qErr
-		}
-		nowISO := time.Now().UTC().Format(time.RFC3339)
-		mutateAccountDoc(rec.Email, func(doc map[string]any) bool {
-			clearHealthFieldsInDoc(doc)
-			doc["license_status"] = "ok"
-			doc["quotas"] = res.Quota.Quotas
-			doc["model_quotas"] = res.Quota.ModelQuotas
-			doc["available_models"] = res.Quota.AllowedModels
-			doc["available_model_ids"] = res.Quota.AllowedModels
-			doc["model_count"] = len(res.Quota.AllowedModels)
-			doc["boost_active"] = res.Quota.BoostActive
-			doc["boost_expires_at"] = res.Quota.BoostExpiresAt
-			doc["reserve_active"] = res.Quota.ReserveActive
-			doc["quotas_updated_at"] = nowISO
-			doc["updated_at"] = nowISO
-			return true
-		})
-		notifyQuotaUpdated(rec.Email)
-		return nil, nil
-	})
-	return err
 }

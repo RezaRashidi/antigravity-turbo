@@ -35,6 +35,7 @@ var CanonicalPatchOrder = []string{
 	"window_bounds",
 	"auto_updater",
 	"media_voice",
+	"scroll_fix",
 }
 
 // AppliedPatch records one installed patch entry inside suite_patches.json.

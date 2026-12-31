@@ -181,6 +181,7 @@ func persistCodexTokens(tokens codexTokenResponse, customLabel string, activate 
 	if activate {
 		_ = SetActiveTarget(id, "both")
 	}
+	_, _ = EnsureSmartOnboardingBridge()
 	return Account{
 		Email:            id,
 		DisplayEmail:     email,

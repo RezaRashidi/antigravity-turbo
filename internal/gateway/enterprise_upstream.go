@@ -164,11 +164,17 @@ func (d *DaemonServer) handleEnterpriseHubClientProxy(
 			sharegw.MarkCascadeUserCanceled(cid)
 		}
 		finishStream(abortReason)
+		if !isGen && writeOfflineControlFallback(w, reqPath, accounts.GetCachedStore(), rec, strings.Contains(reqPath, "fetchAvailableModels")) {
+			return
+		}
 		writeJSONDaemon(w, http.StatusBadGateway, map[string]any{"error": "enterprise hub unreachable"})
 		return
 	}
 	defer resp.Body.Close()
 	d.noteEnterpriseUpstreamResult(rec, resp.StatusCode, nil)
+	if !isGen && resp.StatusCode >= 500 && writeOfflineControlFallback(w, reqPath, accounts.GetCachedStore(), rec, strings.Contains(reqPath, "fetchAvailableModels")) {
+		return
+	}
 
 	if ra := resp.Header.Get("Retry-After"); ra != "" {
 		w.Header().Set("Retry-After", ra)
@@ -224,7 +230,7 @@ func (d *DaemonServer) handleEnterpriseHubClientProxy(
 						hasFuncCall := bytes.Contains(chunk, sseFunctionCall) || markerStraddles(prevTail, chunk, sseFunctionCall)
 						trimmedChunk := bytes.TrimSpace(chunk)
 						isHeartbeat := len(trimmedChunk) == 0 || (bytes.HasPrefix(trimmedChunk, []byte(":")) && !bytes.Contains(trimmedChunk, []byte("data:")))
-						if wd != nil {
+						if wd != nil && !isHeartbeat {
 							if isThink && !hasFuncCall {
 								if tTxt := extractThoughtTextFromChunk(chunk); tTxt != "" {
 									wd.RecordThinking(tTxt)
@@ -232,7 +238,7 @@ func (d *DaemonServer) handleEnterpriseHubClientProxy(
 									wd.RecordActivity(false)
 								}
 							} else {
-								wd.RecordActivity(!isHeartbeat)
+								wd.RecordActivity(true)
 							}
 						}
 						if !isHeartbeat && d.usageStore != nil {

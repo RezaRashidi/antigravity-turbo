@@ -29,6 +29,7 @@ var (
 type Candidate struct {
 	Label   string `json:"label"`
 	URL     string `json:"url"`
+	rawURL  string
 	Port    int    `json:"port,omitempty"`
 	Scheme  string `json:"scheme,omitempty"`
 	Source  string `json:"source"`
@@ -70,7 +71,6 @@ var commonLocalPorts = []struct {
 	{3128, "http", "Squid / Polipo HTTP (3128)"},
 	{8118, "http", "Privoxy HTTP (8118)"},
 	{9090, "http", "Local Proxy (9090)"},
-	{41998, "http", "Antigravity Gateway Proxy (41998)"},
 }
 
 func isTunInterfaceName(name string) bool {
@@ -129,6 +129,14 @@ func sniffLocalProxyProtocol(addr, defaultScheme string) (scheme string, needsAu
 	return scheme, false
 }
 
+func isGenericAppPort(addr string) bool {
+	_, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	return portStr == "8080" || portStr == "9090" || portStr == "3128"
+}
+
 // verifyLocalHTTPProxy rejects non-proxy HTTP APIs/servers (e.g. Mihomo external-controller,
 // Prometheus, or local web apps on 8080) that immediately reply 405/404/501/3xx to HTTP CONNECT.
 func verifyLocalHTTPProxy(addr string) (ok bool, needsAuth bool) {
@@ -145,8 +153,9 @@ func verifyLocalHTTPProxy(addr string) (ok bool, needsAuth bool) {
 	n, rErr := conn.Read(buf[:])
 	if n == 0 {
 		if ne, isNet := rErr.(net.Error); isNet && ne.Timeout() {
-			// Real proxies attempting upstream DNS for invalid.invalid may exceed 200ms; REST APIs reply 405 in <1ms.
-			return true, false
+			// Generic app/web ports (8080/9090/3128) that stay silent on CONNECT are usually non-proxy servers;
+			// dedicated VPN proxy ports attempting upstream DNS for invalid.invalid may exceed 200ms.
+			return !isGenericAppPort(addr), false
 		}
 		return false, false
 	}
@@ -241,12 +250,24 @@ func Discover() Report {
 	discoverCacheMu.Unlock()
 
 	tunActive, tunNames := detectTunInterfaces()
-	candidates := osSystemProxies()
+	rawCands := osSystemProxies()
+	candidates := make([]Candidate, 0, len(rawCands)+4)
 	seen := map[string]bool{}
-	for _, c := range candidates {
+	for _, c := range rawCands {
+		dialStr := candidateDialURL(c)
+		if u, err := url.Parse(dialStr); err == nil && isSelfRouterProxyURL(u) {
+			continue
+		}
+		if seen[c.URL] {
+			continue
+		}
 		seen[c.URL] = true
+		candidates = append(candidates, c)
 	}
 	for _, c := range probeLocalPorts() {
+		if u, err := url.Parse(candidateDialURL(c)); err == nil && isSelfRouterProxyURL(u) {
+			continue
+		}
 		if !seen[c.URL] {
 			seen[c.URL] = true
 			candidates = append(candidates, c)
@@ -323,7 +344,7 @@ func isSelfRouterProxyURL(u *url.URL) bool {
 }
 
 func hasExplicitEnvProxy() bool {
-	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
 		v := strings.TrimSpace(os.Getenv(k))
 		if v == "" {
 			continue
@@ -419,18 +440,24 @@ func ResolveProxyFunc() func(*http.Request) (*url.URL, error) {
 	if mode == "auto" || mode == "" {
 		inTest := os.Getenv("ANTIGRAVITY_TEST") == "1" || isGoTestBinary()
 		if hasExplicitEnvProxy() && (inTest || isLoopbackEnvProxyAlive(envProxyFunc)) {
-			return envProxyFunc
+			if req, rErr := http.NewRequest(http.MethodGet, "https://daily-cloudcode-pa.googleapis.com", nil); rErr == nil {
+				if u, uErr := envProxyFunc(req); uErr == nil && u != nil && !IsProxyQuarantined(u.String()) {
+					return envProxyFunc
+				}
+			}
 		}
 		if !inTest {
 			rep := Discover()
 			if !rep.TunActive && len(rep.Candidates) > 0 {
 				for _, c := range rep.Candidates {
-					if c.Running && c.URL != "" {
-						if u, err := url.Parse(c.URL); err == nil && u.Scheme != "" && u.Host != "" {
+					dialStr := candidateDialURL(c)
+					if c.Running && dialStr != "" && !IsProxyQuarantined(dialStr) {
+						if u, err := url.Parse(dialStr); err == nil && u.Scheme != "" && u.Host != "" && !isSelfRouterProxyURL(u) {
 							return http.ProxyURL(u)
 						}
 					}
 				}
+				return nil
 			}
 		}
 	}

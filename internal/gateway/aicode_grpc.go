@@ -14,11 +14,11 @@ func isAiCodeGRPCPath(p string) bool {
 	return strings.HasPrefix(p, "/google.gca.aicode.") || strings.HasPrefix(p, "/google.cloud.businessaicode.")
 }
 
-func resolveActiveGoogleAccount(store *accounts.CachedStore) *accounts.RawAccountRecord {
+func resolveActiveGoogleAccount(store *accounts.CachedStore, clientTarget string) *accounts.RawAccountRecord {
 	if store == nil {
 		return nil
 	}
-	cand, _ := store.ResolveAccountForCascade("", "")
+	cand, _ := store.ResolveAccountForCascade("", clientTarget)
 	if cand != nil {
 		if cand.Provider != "" && cand.Provider != "google_oauth" {
 			return nil
@@ -33,6 +33,14 @@ func resolveActiveGoogleAccount(store *accounts.CachedStore) *accounts.RawAccoun
 	return nil
 }
 
+func inferGRPCClientTarget(r *http.Request) string {
+	ua := strings.ToLower(r.Header.Get("User-Agent") + " " + r.Header.Get("X-Antigravity-Client"))
+	if strings.Contains(ua, "ide") || strings.Contains(ua, "agy/") || strings.Contains(ua, "jetbrains") {
+		return "ide"
+	}
+	return "app"
+}
+
 func isGRPCHopHeader(k string) bool {
 	switch strings.ToLower(k) {
 	case "connection", "proxy-connection", "keep-alive", "transfer-encoding", "upgrade", "host", "te", "content-length", "trailer":
@@ -44,14 +52,19 @@ func isGRPCHopHeader(k string) bool {
 
 func (d *DaemonServer) handleAiCodeGRPC(w http.ResponseWriter, r *http.Request) {
 	store := accounts.GetCachedStore()
+	clientTarget := inferGRPCClientTarget(r)
 	if store != nil {
 		// Strict Cross-Provider Isolation: when a non-Google provider is active
 		// (enterprise_hub, codex_oauth, gemini_api_key, custom_endpoint, etc.),
 		// NEVER fall back to personal Google tokens and NEVER dial aicode.googleapis.com.
-		if cand, _ := store.ResolveAccountForCascade("", ""); cand != nil && cand.Provider != "" && cand.Provider != "google_oauth" {
+		if cand, _ := store.ResolveAccountForCascade("", clientTarget); cand != nil && cand.Provider != "" && cand.Provider != "google_oauth" {
 			writeGRPCUnimplemented(w, "aicode gRPC unavailable for provider "+cand.Provider)
 			return
 		}
+	}
+	if accounts.IsEnterpriseBridgeToken(extractBearerToken(r.Header.Get("Authorization"))) && resolveActiveGoogleAccount(store, clientTarget) == nil {
+		writeGRPCUnimplemented(w, "aicode gRPC skipped for local onboarding bridge")
+		return
 	}
 
 	reqPath := r.URL.Path
@@ -79,7 +92,7 @@ func (d *DaemonServer) handleAiCodeGRPC(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	if cand := resolveActiveGoogleAccount(store); cand != nil {
+	if cand := resolveActiveGoogleAccount(store, clientTarget); cand != nil {
 		tok := cand.AccessToken.Raw()
 		if tok == "" || (!cand.Expiry.IsZero() && time.Until(cand.Expiry) < 2*time.Minute) {
 			if fresh, rErr := accounts.RefreshGoogleTokenSingleflight(r.Context(), d.googleRefreshHTTPClient(), cand, false); rErr == nil && fresh != "" {
@@ -92,6 +105,9 @@ func (d *DaemonServer) handleAiCodeGRPC(w http.ResponseWriter, r *http.Request) 
 		if upReq.Header.Get("X-Aicode-Account-Track") == "" && accounts.NeedsConsumerAccountTrack(cand) {
 			upReq.Header.Set("X-Aicode-Account-Track", "consumer")
 		}
+	} else if accounts.IsEnterpriseBridgeToken(extractBearerToken(upReq.Header.Get("Authorization"))) {
+		writeGRPCUnimplemented(w, "aicode gRPC skipped for local onboarding bridge")
+		return
 	}
 
 	client := d.upstreamHTTPClientMode(targetURL, false, false)
@@ -104,6 +120,10 @@ func (d *DaemonServer) handleAiCodeGRPC(w http.ResponseWriter, r *http.Request) 
 			Path:     reqPath,
 			Error:    "aicode gRPC upstream failed: " + err.Error(),
 		}, errlog.Options{})
+		if hasAnyConfiguredProvider(store) {
+			writeGRPCUnimplemented(w, "aicode upstream offline fallback to ccpa")
+			return
+		}
 		writeGRPCUnavailable(w, "aicode upstream error: "+err.Error())
 		return
 	}

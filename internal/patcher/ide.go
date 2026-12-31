@@ -215,7 +215,7 @@ func UnpatchIDEOnly(ideDir string, only []string) error {
 		if selected[modID] {
 			unpatchIdeSuiteModule(outDir, modID)
 			if modID == "media_voice" {
-				RemoveMediaVoiceIntegration()
+				RemoveMediaVoiceIntegrationForTarget("ide")
 			}
 		}
 	}

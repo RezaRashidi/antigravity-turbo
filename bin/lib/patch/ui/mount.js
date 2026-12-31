@@ -1211,10 +1211,67 @@
             document.body.appendChild(backdrop);
         };
 
+        let onboardObs = null;
+        let onboardAutoBypassChecked = false;
+        const maybeAutoRecoverExistingAccount = async (googleBtnParent, wrap) => {
+            if (onboardAutoBypassChecked) return;
+            onboardAutoBypassChecked = true;
+            try {
+                const routerHost = window.__AGY_ROUTER_HOST__ || 'http://127.0.0.1:41999';
+                const tokVal = window.__AGY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN__ || '';
+                const res = await fetch(`${routerHost}/api/multi-account/state`, {
+                    headers: tokVal ? { 'X-Agy-Session-Token': tokVal } : {},
+                });
+                if (!res.ok) return;
+                const st = await res.json().catch(() => null);
+                const count = Array.isArray(st?.accounts) ? st.accounts.length : 0;
+                if (count <= 0) return;
+
+                if (!document.getElementById('agy-onboarding-continue-btn') && wrap) {
+                    const contBtn = document.createElement('button');
+                    contBtn.id = 'agy-onboarding-continue-btn';
+                    contBtn.type = 'button';
+                    contBtn.className = 'agy-onboard-ent-btn';
+                    contBtn.textContent = `Continue to Workspace (${count} Turbo Account${count > 1 ? 's' : ''} Active)`;
+                    contBtn.addEventListener('click', async () => {
+                        contBtn.disabled = true;
+                        contBtn.textContent = 'Restoring Workspace...';
+                        try {
+                            await fetch(`${routerHost}/api/multi-account/ensure-onboarding-bypass`, {
+                                method: 'POST',
+                                headers: tokVal ? { 'X-Agy-Session-Token': tokVal } : {},
+                            });
+                            await window.antigravityMultiAccount?.restartLanguageServer?.({ force: true });
+                        } catch (_) {}
+                        setTimeout(() => { try { window.location.reload(); } catch (_) {} }, 700);
+                    });
+                    wrap.insertBefore(contBtn, wrap.firstChild);
+                }
+
+                const guardKey = 'agy_onboard_auto_bypass_v1';
+                const lastTry = Number(window.sessionStorage?.getItem(guardKey) || 0);
+                if (!lastTry || Date.now() - lastTry > 45000) {
+                    try { window.sessionStorage?.setItem(guardKey, String(Date.now())); } catch (_) {}
+                    const bpRes = await fetch(`${routerHost}/api/multi-account/ensure-onboarding-bypass`, {
+                        method: 'POST',
+                        headers: tokVal ? { 'X-Agy-Session-Token': tokVal } : {},
+                    });
+                    const bp = await bpRes.json().catch(() => ({}));
+                    if (bp && bp.ok && (bp.activated || bp.bridgeActive)) {
+                        try { await window.antigravityMultiAccount?.restartLanguageServer?.({ force: true }); } catch (_) {}
+                        setTimeout(() => { try { window.location.reload(); } catch (_) {} }, 800);
+                    }
+                }
+            } catch (_) {}
+        };
+
         const injectOnboardingEnterpriseBtn = () => {
             try {
+                if (document.querySelector('[data-testid="conversation-view"], [data-testid="chat-composer-send-wrapper"]')) {
+                    if (onboardObs) { try { onboardObs.disconnect(); } catch (_) {} onboardObs = null; }
+                    return;
+                }
                 if (document.getElementById('agy-onboarding-enterprise-btn')) return;
-                if (document.querySelector('[data-testid="conversation-view"], [data-testid="chat-composer-send-wrapper"]')) return;
                 const btns = Array.from(document.querySelectorAll('button'));
                 const googleBtn = btns.find((b) => /sign\s*in\s*with\s*google|continue\s*with\s*google/i.test(String(b.textContent || '').trim()));
                 if (!googleBtn || !googleBtn.parentElement) return;
@@ -1244,12 +1301,17 @@
                 wrap.appendChild(divider);
                 wrap.appendChild(entBtn);
                 googleBtn.parentElement.appendChild(wrap);
+                void maybeAutoRecoverExistingAccount(googleBtn.parentElement, wrap);
             } catch (_) {}
         };
         injectOnboardingEnterpriseBtn();
         let onboardObsTimer = null;
         if (typeof MutationObserver === 'function' && (document.body || document.documentElement)) {
-            const onboardObs = new MutationObserver(() => {
+            onboardObs = new MutationObserver(() => {
+                if (document.querySelector('[data-testid="conversation-view"], [data-testid="chat-composer-send-wrapper"]')) {
+                    if (onboardObs) { try { onboardObs.disconnect(); } catch (_) {} onboardObs = null; }
+                    return;
+                }
                 if (onboardObsTimer || document.getElementById('agy-onboarding-enterprise-btn')) return;
                 onboardObsTimer = setTimeout(() => { onboardObsTimer = null; injectOnboardingEnterpriseBtn(); }, 250);
             });

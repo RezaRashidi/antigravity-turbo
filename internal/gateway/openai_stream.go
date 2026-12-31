@@ -104,7 +104,10 @@ func translateOpenAIChunkWithDSML(evName string, obj map[string]any, usage *Usag
 					}
 				} else {
 					d, _ := obj["delta"].(string)
-					pc.args.WriteString(d)
+					if d != "" {
+						pc.args.WriteString(d)
+						out.ProgressOnly = true
+					}
 				}
 			}
 		}
@@ -217,6 +220,7 @@ func translateOpenAIChunkWithDSML(evName string, obj map[string]any, usage *Usag
 							}
 							if a, _ := fn["arguments"].(string); a != "" {
 								pc.args.WriteString(a)
+								out.ProgressOnly = true
 							}
 						}
 					}

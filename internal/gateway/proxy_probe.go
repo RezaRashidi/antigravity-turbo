@@ -80,6 +80,12 @@ func (d *DaemonServer) recordProxyRuntimeFailure(statusCode int, errMsg string) 
 			msg = "upstream unreachable"
 		}
 	}
+	if statusCode == 0 || statusCode == http.StatusBadGateway || statusCode == http.StatusGatewayTimeout {
+		if autoProxy := netprobe.CurrentAutoProxyURL(); autoProxy != "" {
+			netprobe.ReportProxyFailure(autoProxy)
+			d.resetAllProxyState()
+		}
+	}
 	rep := netprobe.Discover()
 	d.proxyMu.Lock()
 	wasDisconnected := d.lastProxyState != nil && d.lastProxyState.VPNStatus == "vpn_disconnected"
@@ -104,6 +110,9 @@ func (d *DaemonServer) recordProxyRuntimeFailure(statusCode int, errMsg string) 
 }
 
 func (d *DaemonServer) recordProxyRuntimeSuccess(statusCode int) {
+	if autoProxy := netprobe.CurrentAutoProxyURL(); autoProxy != "" {
+		netprobe.ReportProxySuccess(autoProxy)
+	}
 	rep := netprobe.Discover()
 	d.proxyMu.Lock()
 	snap := d.lastProxyState

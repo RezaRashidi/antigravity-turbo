@@ -24,8 +24,17 @@ func IsAccountEligible(a Account) bool {
 }
 
 // HasRemainingQuota checks whether at least one quota bucket still has remaining capacity (or no buckets tracked yet).
+// For Codex accounts, 5h and weekly windows are AND-ed limits so any 0% bucket exhausts the account.
 func HasRemainingQuota(a Account) bool {
 	if len(a.Quotas) == 0 {
+		return true
+	}
+	if strings.EqualFold(a.Provider, "codex_oauth") || strings.EqualFold(a.Provider, "codex") {
+		for _, q := range a.Quotas {
+			if q.Percent <= 0 && q.Fraction <= 0 {
+				return false
+			}
+		}
 		return true
 	}
 	for _, q := range a.Quotas {
@@ -83,15 +92,23 @@ func familyQuotaExhausted(a Account, model string) bool {
 			continue
 		}
 		matched++
+		if fam == "codex" && q.Percent <= 0 && q.Fraction <= 0 {
+			return true
+		}
 		if q.Percent <= 0 && q.Fraction <= 0 {
 			continue
 		}
 		if strings.EqualFold(q.Window, "weekly") {
+			if fam == "codex" {
+				continue
+			}
 			return false
 		}
 		weeklyZero := false
 		for _, wq := range a.Quotas {
-			if strings.EqualFold(wq.Family, q.Family) && strings.EqualFold(wq.Window, "weekly") && wq.Percent <= 0 && wq.Fraction <= 0 {
+			wqf := strings.ToLower(strings.TrimSpace(wq.Family))
+			sameFam := strings.EqualFold(wqf, qf) || (fam != "" && (wqf == fam || strings.HasPrefix(wqf, fam)))
+			if sameFam && strings.EqualFold(wq.Window, "weekly") && wq.Percent <= 0 && wq.Fraction <= 0 {
 				weeklyZero = true
 				break
 			}

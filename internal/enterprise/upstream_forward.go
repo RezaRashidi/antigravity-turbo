@@ -72,7 +72,7 @@ func (p *IsolatedUpstreamPool) ForwardCloudCode(ctx context.Context, req Upstrea
 	var earliestCD time.Time
 	hadTransient5xxFailover := false
 	now := time.Now()
-	for _, c := range cands {
+	for idx, c := range cands {
 		// Enforce cooldown STRICTLY even for 1-account pools so we never hammer Google on 429/403.
 		if cdUntil, cooled := p.activeCooldown(c.ID, fam, now); cooled {
 			if earliestCD.IsZero() || cdUntil.Before(earliestCD) {
@@ -203,6 +203,10 @@ func (p *IsolatedUpstreamPool) ForwardCloudCode(ctx context.Context, req Upstrea
 				if resp.StatusCode == http.StatusTooManyRequests {
 					cd := capRuntime429Cooldown(parseRetryCooldown(errBody, 60*time.Second))
 					p.setCooldown(c.ID, fam, cd)
+					cdUntil := time.Now().Add(cd)
+					if earliestCD.IsZero() || cdUntil.Before(earliestCD) {
+						earliestCD = cdUntil
+					}
 					p.hubLog.Warn("cloudcode", "upstream account cooled down after Google 429", map[string]any{"account": c.Email, "family": fam, "cooldown_sec": int(cd.Seconds())})
 				} else {
 					if !accounts.IsUpstreamProxyOrEdgeBlock(resp.StatusCode, errBody) {
@@ -223,7 +227,7 @@ func (p *IsolatedUpstreamPool) ForwardCloudCode(ctx context.Context, req Upstrea
 					p.hubLog.Warn("cloudcode", "upstream account cooled down after Google 403", map[string]any{"account": c.Email, "model": req.ModelID})
 				}
 			}
-			if len(cands) > 1 && req.UpstreamMode != "pinned" {
+			if idx < len(cands)-1 && req.UpstreamMode != "pinned" {
 				lastErr = fmt.Errorf("upstream %d", resp.StatusCode)
 				continue
 			}

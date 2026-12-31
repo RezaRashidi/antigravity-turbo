@@ -68,25 +68,10 @@ function syncRouterProcessEnv(rPort = ROUTER_PORT) {
         if (!process.env.SSL_CERT_FILE && fs.existsSync(caBundle)) {
             process.env.SSL_CERT_FILE = caBundle;
         }
-        const gemDir = path.join(os.homedir(), '.gemini');
-        let bridgeOn = false;
-        for (const fn of ['jetski-standalone-oauth-token', 'jetski-standalone-oauth-token-unified']) {
-            const fp = path.join(gemDir, fn);
-            if (fs.existsSync(fp)) {
-                const raw = String(fs.readFileSync(fp, 'utf8') || '');
-                if (raw.includes('antigravity-enterprise-bridge') || raw.includes('agy-enterprise-bridge-token')) { bridgeOn = true; break; }
-            }
-        }
-        if (bridgeOn) {
-            process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
-            const prev = String(process.env.HTTPS_PROXY || process.env.https_proxy || '').trim();
-            if (prev && !prev.includes(ep)) process.env.ANTIGRAVITY_UPSTREAM_PROXY = prev;
-            process.env.HTTPS_PROXY = ep;
-            process.env.https_proxy = ep;
-            const caCert = path.join(cfgDir, 'local_ca.pem');
-            if (!process.env.NODE_EXTRA_CA_CERTS && fs.existsSync(caCert)) process.env.NODE_EXTRA_CA_CERTS = caCert;
-        }
     } catch (_) {}
+    // Do NOT mutate global Electron process.env.HTTPS_PROXY here — agy_router_env.js and ide_hooks.go
+    // inject bridge proxy env strictly into language_server child processes so IDE terminals, MCPs,
+    // and respawned antigravity-daemon never enter a self-proxy loop.
     ensureLoopbackNoProxy();
 }
 
@@ -231,6 +216,7 @@ function registerIpc() {
         ipcMain.handle('multi-account:reorder', (_e, order) => call('/api/multi-account/reorder', { order }).then((r) => Boolean(r?.ok)).catch(() => false));
         ipcMain.handle('multi-account:remove-account', (_e, em) => call('/api/multi-account/remove', { email: em }).then(() => true).catch(() => false));
         ipcMain.handle('multi-account:start-login', () => call('/api/multi-account/login', { openBrowser: true }).then((r) => Boolean(r?.ok)).catch(() => false));
+        ipcMain.handle('multi-account:restart-language-server', (_e, opts) => call('/api/multi-account/ls-restart', opts || {}).catch(() => ({ ok: false })));
     } catch (_) {}
 }
 registerIpc();
@@ -303,15 +289,19 @@ function getInjectionScripts(initialState = null) {
 function tryInjectTarget(target) {
     if (!target) return;
     try {
-        if (target._agyInjected) return;
+        if (target._agyInjected || target._agyInjecting) return;
         const url = (typeof target.getURL === 'function' ? target.getURL() : target.url) || '';
         const isTarget = url.includes('127.0.0.1') || url.includes('localhost') || url.includes('workbench') || url.includes('vscode-app') || url.startsWith('vscode-file:') || url.includes('vscode-webview') || url === '';
         if (!isTarget) return;
 
+        target._agyInjecting = true;
         const checkScript = `(function() {
-            if (window.__antigravityUiActive && document.getElementById('antigravity-account-pill')) return 'active';
+            if (window.__antigravityUiActive && (document.getElementById('antigravity-account-pill') || document.getElementById('agy-onboarding-enterprise-btn'))) return 'active';
+            if (window.__antigravityUiInjecting) return 'busy';
             const tb = document.querySelector('[data-testid="input-box-bottom-toolbar"], [data-testid="agent-input-box"], [data-testid="conversation-view"], [data-testid="model-selector-trigger"]');
-            if (tb) {
+            const hasOnboard = !tb && Array.from(document.querySelectorAll('button')).some((b) => /sign\\s*in\\s*with\\s*google|continue\\s*with\\s*google/i.test(String(b.textContent || '').trim()));
+            if (tb || hasOnboard) {
+                window.__antigravityUiInjecting = true;
                 window.__antigravityUiActive = true;
                 return 'inject';
             }
@@ -322,6 +312,9 @@ function tryInjectTarget(target) {
             target.executeJavaScript(checkScript).then(async (status) => {
                 if (status === 'active') {
                     target._agyInjected = true;
+                    target._agyInjecting = false;
+                } else if (status === 'busy') {
+                    target._agyInjecting = false;
                 } else if (status === 'inject') {
                     target._agyInjected = true;
                     await ensureIdeRouterAlive().catch(() => {});
@@ -336,9 +329,39 @@ function tryInjectTarget(target) {
                         }
                     } catch (_) {}
                     const payload = getInjectionScripts(initialState);
-                    target.executeJavaScript(payload).catch(() => {});
+                    await target.executeJavaScript(payload).catch(() => {});
+                    target._agyInjecting = false;
+                } else {
+                    target._agyInjecting = false;
                 }
-            }).catch(() => {});
+            }).catch(() => {
+                target._agyInjecting = false;
+            });
+        } else {
+            target._agyInjecting = false;
+        }
+    } catch (_) {
+        try { target._agyInjecting = false; } catch (_) {}
+    }
+}
+
+function pushFreshTokenToAllRenderers() {
+    try {
+        const cli = getTurboClient();
+        const tok = (cli && typeof cli.getRouterSessionToken === 'function' && cli.getRouterSessionToken()) || readFallbackSessionToken();
+        if (!tok) return;
+        const hostLit = JSON.stringify(`http://127.0.0.1:${ROUTER_PORT}`);
+        const tokLit = JSON.stringify(tok);
+        const bootJs = `if (window.__AGY_SESSION_TOKEN__ !== ${tokLit}) { window.__AGY_ROUTER_HOST__ = ${hostLit}; window.__AGY_SESSION_TOKEN__ = ${tokLit}; window.__ANTIGRAVITY_SESSION_TOKEN__ = ${tokLit}; window.__ANTIGRAVITY_SESSION_TOKEN = ${tokLit}; }`;
+        const list = webContents?.getAllWebContents?.() || (BrowserWindow?.getAllWindows?.() || []).map((w) => w.webContents).filter(Boolean);
+        for (const wc of list) {
+            if (!wc || wc.isDestroyed?.()) continue;
+            void wc.executeJavaScript(bootJs).catch(() => {});
+            for (const f of collectAllFramesFromWc(wc)) {
+                if (f && f !== wc.mainFrame && typeof f.executeJavaScript === 'function') {
+                    void f.executeJavaScript(bootJs).catch(() => {});
+                }
+            }
         }
     } catch (_) {}
 }
@@ -370,7 +393,9 @@ function processWebContents(wc) {
     tryInjectTarget(wc);
     const frames = collectAllFramesFromWc(wc);
     for (const f of frames) {
-        tryInjectTarget(f);
+        if (f && f !== wc.mainFrame) {
+            tryInjectTarget(f);
+        }
     }
 }
 
@@ -385,6 +410,7 @@ function scanAllTargets() {
         for (const wc of list) {
             processWebContents(wc);
         }
+        pushFreshTokenToAllRenderers();
     } catch (_) {}
 }
 
@@ -397,7 +423,22 @@ if (app) {
                 wc.setMaxListeners(Math.max(wc.getMaxListeners?.() || 10, 24));
             }
         } catch (_) {}
-        wc.on('did-finish-load', () => processWebContents(wc));
+        wc.on('did-start-loading', () => {
+            wc._agyInjected = false;
+            wc._agyInjecting = false;
+            for (const f of collectAllFramesFromWc(wc)) {
+                if (f) { f._agyInjected = false; f._agyInjecting = false; }
+            }
+        });
+        wc.on('did-frame-navigate', () => {
+            for (const f of collectAllFramesFromWc(wc)) {
+                if (f && f !== wc.mainFrame) { f._agyInjected = false; f._agyInjecting = false; }
+            }
+        });
+        wc.on('did-finish-load', () => {
+            processWebContents(wc);
+            pushFreshTokenToAllRenderers();
+        });
         wc.on('did-frame-finish-load', () => processWebContents(wc));
     };
 

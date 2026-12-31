@@ -74,6 +74,9 @@ func RefreshGoogleTokenSingleflight(ctx context.Context, client *http.Client, re
 	if rec == nil {
 		return "", fmt.Errorf("nil account")
 	}
+	if prov := strings.ToLower(strings.TrimSpace(rec.Provider)); prov != "" && prov != "google_oauth" {
+		return "", fmt.Errorf("google oauth refresh refused for provider %s", prov)
+	}
 	curTok := rec.AccessToken.Raw()
 	if !force && curTok != "" && !rec.Expiry.IsZero() && time.Until(rec.Expiry) > 5*time.Minute {
 		return curTok, nil
@@ -346,6 +349,7 @@ func finishGoogleCallbackWithClient(ctx context.Context, client *http.Client, se
 	}
 	warmUpGoogleCodeAssist(ctx, client, email, tok.AccessToken)
 	ClearRemovedNativeSuppression(email)
+	_, _ = EnsureSmartOnboardingBridge()
 	sess.completed = true
 	sess.Status = "success"
 	sess.Email = email

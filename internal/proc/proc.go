@@ -216,13 +216,27 @@ func cleanRelaunchExecPath(execPath string) string {
 }
 
 func envWithoutKey(env []string, dropKey string) []string {
-	prefix := strings.ToUpper(dropKey) + "="
+	return envWithoutKeys(env, dropKey)
+}
+
+func envWithoutKeys(env []string, dropKeys ...string) []string {
+	prefixes := make([]string, 0, len(dropKeys))
+	for _, k := range dropKeys {
+		prefixes = append(prefixes, strings.ToUpper(k)+"=")
+	}
 	out := make([]string, 0, len(env))
 	for _, entry := range env {
-		if strings.HasPrefix(strings.ToUpper(entry), prefix) {
-			continue
+		up := strings.ToUpper(entry)
+		skip := false
+		for _, p := range prefixes {
+			if strings.HasPrefix(up, p) {
+				skip = true
+				break
+			}
 		}
-		out = append(out, entry)
+		if !skip {
+			out = append(out, entry)
+		}
 	}
 	return out
 }
@@ -240,11 +254,12 @@ func Relaunch(waitPID int32, execPath string, args []string) error {
 		return fmt.Errorf("executable path required")
 	}
 	cmd := exec.Command(cleanExec, args...)
-	cmd.Env = envWithoutKey(os.Environ(), "ELECTRON_RUN_AS_NODE")
+	cmd.Dir = filepath.Dir(cleanExec)
+	cmd.Env = envWithoutKeys(os.Environ(), "ELECTRON_RUN_AS_NODE", "ELECTRON_NO_ATTACH_CONSOLE", "VSCODE_IPC_HOOK", "VSCODE_NLS_CONFIG", "VSCODE_AMD_ENTRYPOINT")
 	cmd.Stdin = nil
 	cmd.Stdout = nil
 	cmd.Stderr = nil
-	ConfigureDetached(cmd)
+	ConfigureDetachedGUI(cmd)
 	if err := cmd.Start(); err != nil {
 		return err
 	}

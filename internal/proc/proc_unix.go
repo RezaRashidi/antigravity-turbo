@@ -18,6 +18,11 @@ func ConfigureDetached(cmd *exec.Cmd) {
 	}
 }
 
+// ConfigureDetachedGUI detaches a visible GUI application into its own session.
+func ConfigureDetachedGUI(cmd *exec.Cmd) {
+	ConfigureDetached(cmd)
+}
+
 func isZombiePID(pid int32) bool {
 	if pid <= 0 {
 		return false

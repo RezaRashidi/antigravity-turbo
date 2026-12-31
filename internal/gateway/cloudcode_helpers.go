@@ -252,6 +252,12 @@ func (d *DaemonServer) executeAdapterAsCloudCode(w http.ResponseWriter, r *http.
 	}
 
 	_, stats, streamErr = d.pool.ExecuteStream(r.Context(), routeAcct, nil, req, func(c StreamChunk) error {
+		if c.ProgressOnly && c.Text == "" && c.Thinking == "" && len(c.ToolCalls) == 0 && c.FinishReason == "" && c.Usage == nil {
+			if wd != nil {
+				wd.RecordActivity(true)
+			}
+			return nil
+		}
 		if wd != nil {
 			if c.Thinking != "" && c.Text == "" && len(c.ToolCalls) == 0 {
 				if wd.RecordThinking(c.Thinking) {

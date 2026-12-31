@@ -171,20 +171,67 @@ func isLanguageServerKeyringDisabled() bool {
 	return false
 }
 
+func isHealthyNativeCandidate(c nativeAccountCandidate, badEmails map[string]bool) bool {
+	if IsEnterpriseBridgeEmail(c.Email) || IsEnterpriseBridgeToken(c.AccessToken) {
+		return false
+	}
+	if len(filterSuppressedNativeCandidates([]nativeAccountCandidate{c})) == 0 {
+		return false
+	}
+	if c.Email != "" && badEmails[strings.ToLower(strings.TrimSpace(c.Email))] {
+		return false
+	}
+	if c.RefreshToken == "" && c.ExpiryTimestamp > 0 && time.Now().Unix() >= c.ExpiryTimestamp-60 {
+		return false
+	}
+	return c.AccessToken != "" || c.RefreshToken != ""
+}
+
+func badAuthEmailSet(snap Snapshot) map[string]bool {
+	out := map[string]bool{}
+	for _, acc := range snap.Accounts {
+		ls := strings.ToLower(strings.TrimSpace(acc.LicenseStatus))
+		if ls == "auth_failed" || ls == "reauth_required" {
+			out[strings.ToLower(strings.TrimSpace(acc.Email))] = true
+		}
+	}
+	return out
+}
+
+func hasCustomModelsConfigOnDisk() bool {
+	home := strings.TrimSpace(paths.HomeDir())
+	if home == "" {
+		return false
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".gemini", "antigravity", "custom_models.json"))
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	var doc struct {
+		Models []any `json:"models"`
+	}
+	if json.Unmarshal(raw, &doc) == nil && len(doc.Models) > 0 {
+		return true
+	}
+	var arr []any
+	return json.Unmarshal(raw, &arr) == nil && len(arr) > 0
+}
+
 func hasRealNativeGoogleToken() bool {
+	badEmails := badAuthEmailSet(ReadDiskSnapshot())
 	for _, h := range nativeHomes() {
 		for _, fp := range bridgeTokenFilePaths(h) {
 			if isEnterpriseBridgeFile(fp) {
 				continue
 			}
-			if _, ok := parseJetskiTokenFile(fp); ok {
+			if cand, ok := parseJetskiTokenFile(fp); ok && isHealthyNativeCandidate(cand, badEmails) {
 				return true
 			}
 		}
 	}
 	if !isLanguageServerKeyringDisabled() {
 		for _, c := range discoverOSKeyringCandidates() {
-			if !IsEnterpriseBridgeEmail(c.Email) && !IsEnterpriseBridgeToken(c.AccessToken) {
+			if isHealthyNativeCandidate(c, badEmails) {
 				return true
 			}
 		}
@@ -193,26 +240,44 @@ func hasRealNativeGoogleToken() bool {
 }
 
 func ensurePostOnboardingCompleted(gemDir string) {
-	for _, appSub := range []string{"antigravity", "antigravity-ide"} {
+	for i, appSub := range []string{"antigravity", "antigravity-ide"} {
 		appDir := filepath.Join(gemDir, appSub)
 		if st, err := os.Stat(appDir); err != nil || !st.IsDir() {
-			continue
+			if i == 0 {
+				if os.MkdirAll(appDir, 0o700) != nil {
+					continue
+				}
+			} else {
+				continue
+			}
 		}
 		pbPath := filepath.Join(appDir, "antigravity_state.pbtxt")
 		raw, _ := os.ReadFile(pbPath)
 		txt := string(raw)
 		if strings.Contains(txt, "post_onboarding:") {
-			hasAll := true
+			var missing []string
 			for _, step := range postOnboardingSteps {
 				if !strings.Contains(txt, step) {
-					hasAll = false
-					break
+					missing = append(missing, step)
 				}
 			}
-			if hasAll {
+			if len(missing) == 0 {
 				continue
 			}
-			// Preserve existing keys untouched; only append missing block if completely absent.
+			if idx := strings.Index(txt, "post_onboarding:"); idx >= 0 {
+				if openRel := strings.Index(txt[idx:], "{"); openRel >= 0 {
+					insertPos := idx + openRel + 1
+					var patch strings.Builder
+					patch.WriteString("\n")
+					for _, step := range missing {
+						patch.WriteString("  completed_steps: ")
+						patch.WriteString(step)
+						patch.WriteString("\n")
+					}
+					merged := txt[:insertPos] + patch.String() + txt[insertPos:]
+					_ = safefs.WriteFileAtomic(pbPath, []byte(merged), 0o600)
+				}
+			}
 			continue
 		}
 		var b strings.Builder
@@ -273,7 +338,7 @@ func EnsureSmartOnboardingBridge() (bool, error) {
 		return false, nil
 	}
 	snap := ReadDiskSnapshot()
-	if len(snap.Accounts) == 0 {
+	if len(snap.Accounts) == 0 && !hasCustomModelsConfigOnDisk() {
 		CleanupEnterpriseBridgeToken()
 		return false, nil
 	}
@@ -285,6 +350,10 @@ func EnsureSmartOnboardingBridge() (bool, error) {
 	if err := os.MkdirAll(gemDir, 0o700); err != nil {
 		return false, err
 	}
+	if ensurePlatformBridgeTrust(gemDir, snap) {
+		ensurePostOnboardingCompleted(gemDir)
+		return true, nil
+	}
 	activated := false
 	for _, fp := range bridgeTokenFilePaths(home) {
 		var signOutAt int64
@@ -295,8 +364,11 @@ func EnsureSmartOnboardingBridge() (bool, error) {
 				}
 			} else if isTombstone, ts := isNullTokenTombstone(existing); isTombstone {
 				signOutAt = ts
+			} else if _, ok := parseJetskiTokenFile(fp); !ok {
+				// Overwrite corrupt non-JSON or unparseable leftover files that cannot authenticate LS.
+				signOutAt = time.Now().Unix()
 			} else {
-				// Never overwrite an unrecognized non-empty file that might hold user credentials.
+				// Never overwrite a valid non-bridge credential file that might hold user tokens.
 				return false, nil
 			}
 		}

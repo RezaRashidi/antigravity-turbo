@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,6 +59,7 @@ func SuperviseHeadlessAppWithPort(ctx context.Context, appDir string, routerPort
 				continue
 			}
 		}
+		waitForRouterReady(ctx, routerPort, 8*time.Second)
 		accounts.EnsureHeadlessNativeTokenMirror()
 		_, _ = accounts.EnsureSmartOnboardingBridge()
 		var bin string
@@ -72,6 +75,8 @@ func SuperviseHeadlessAppWithPort(ctx context.Context, appDir string, routerPort
 		prepareSupervisorCmd(cmd)
 		if accounts.IsEnterpriseBridgeTokenActive() {
 			cmd.Env = appendEnterpriseBridgeEnv(os.Environ(), routerPort)
+		} else {
+			cmd.Env = appendHeadlessFileStorageEnv(os.Environ())
 		}
 		cmd.Stdout = os.Stderr
 		cmd.Stderr = os.Stderr
@@ -218,4 +223,45 @@ func appendEnterpriseBridgeEnv(baseEnv []string, routerPort int) []string {
 		out = append(out, "NODE_EXTRA_CA_CERTS="+caCert)
 	}
 	return out
+}
+
+func appendHeadlessFileStorageEnv(baseEnv []string) []string {
+	out := make([]string, 0, len(baseEnv)+1)
+	for _, kv := range baseEnv {
+		if strings.HasPrefix(kv, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1")
+}
+
+func waitForRouterReady(ctx context.Context, routerPort int, maxWait time.Duration) {
+	deadline := time.Now().Add(maxWait)
+	cli := &http.Client{Timeout: 800 * time.Millisecond}
+	healthURL := fmt.Sprintf("http://127.0.0.1:%d/health", routerPort)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
+		if err == nil {
+			if resp, rErr := cli.Do(req); rErr == nil {
+				var body struct {
+					Status string `json:"status"`
+					Ready  *bool  `json:"ready"`
+				}
+				_ = json.NewDecoder(resp.Body).Decode(&body)
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK && (body.Ready == nil || *body.Ready) {
+					return
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
 }

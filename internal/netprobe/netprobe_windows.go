@@ -3,6 +3,7 @@
 package netprobe
 
 import (
+	"net/url"
 	"strings"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/redact"
@@ -43,10 +44,14 @@ func osSystemProxies() []Candidate {
 		if !strings.Contains(hostPort, "://") {
 			hostPort = scheme + "://" + hostPort
 		}
+		if u, err := url.Parse(hostPort); err == nil && isSelfRouterProxyURL(u) {
+			continue
+		}
 		safeURL := redact.ProxyURL(hostPort)
 		out = append(out, Candidate{
 			Label:   "Windows System Proxy (" + safeURL + ")",
 			URL:     safeURL,
+			rawURL:  hostPort,
 			Scheme:  scheme,
 			Source:  "wininet-registry",
 			Running: true,

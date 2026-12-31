@@ -62,7 +62,11 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			gzipPayload = gz
 		}
 	}
-	resetRetried, origAuthRetried, usingOrigAuth, refreshedOn401 := false, false, authHeader == origAuthHeader && origAuthHeader != "" && (cand == nil || preferOrigAuth), false
+	if accounts.IsEnterpriseBridgeToken(extractBearerToken(authHeader)) {
+		authHeader = ""
+	}
+	candIsOwnedGoogle := cand != nil && (cand.Provider == "" || cand.Provider == "google_oauth") && strings.EqualFold(cand.Email, acctEmail)
+	resetRetried, origAuthRetried, usingOrigAuth, refreshedOn401 := false, false, authHeader == origAuthHeader && origAuthHeader != "" && (!candIsOwnedGoogle || preferOrigAuth), false
 	var lastRefreshErr error
 	transient5xxTries := 0
 	d.syncNetworkTopology(netprobe.Discover())
@@ -152,7 +156,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 				return false, false, err
 			}
 			if resp.StatusCode == http.StatusUnauthorized && attempt <= 1 {
-				if cand != nil && attempt == 0 {
+				if candIsOwnedGoogle && attempt == 0 {
 					fresh, rErr := accounts.RefreshGoogleTokenSingleflight(r.Context(), d.googleRefreshHTTPClient(), cand, true)
 					lastRefreshErr = rErr
 					if rErr == nil && fresh != "" && "Bearer "+fresh != authHeader {
@@ -218,7 +222,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 					resetTS, cd := parse429ResetInfo(errRaw, decision.Cooldown)
 					cappedCD := capRuntime429Cooldown(store, acctEmail, cd)
 					decision.Cooldown = cappedCD
-					if cand != nil && cand.Email != "" {
+					if candIsOwnedGoogle && cand.Email != "" {
 						accDec := accounts.ClassifyGoogleHTTPStatus(resp.StatusCode, errRaw)
 						accounts.RecordAccountRateLimitDisk(cand.Email, meta.Model, accDec.Message, resetTS, "runtime_proxy", cappedCD)
 					}
@@ -227,7 +231,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 				} else if resp.StatusCode == http.StatusForbidden && accounts.IsUpstreamProxyOrEdgeBlock(resp.StatusCode, errRaw) {
 					d.recordProxyRuntimeFailure(resp.StatusCode, "HTTP 403 (IP/VPN blocked)")
 					decision.Retryable = false
-				} else if cand != nil && cand.Email != "" && resp.StatusCode < 500 {
+				} else if candIsOwnedGoogle && cand.Email != "" && resp.StatusCode < 500 {
 					accDec := accounts.ClassifyGoogleHTTPStatus(resp.StatusCode, errRaw)
 					if shouldPersistRuntimeUnhealthy(resp.StatusCode, accDec.Reason, usingOrigAuth, refreshedOn401, lastRefreshErr) && !isFreeTierPaidModelLicenseMismatch(cand, meta.Model, accDec.Reason) {
 						accounts.MarkAccountUnhealthyDisk(cand.Email, accDec, "runtime_proxy")
@@ -370,7 +374,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 					hasFuncCall := bytes.Contains(chunk, sseFunctionCall) || markerStraddles(prevTail, chunk, sseFunctionCall)
 					trimmedChunk := bytes.TrimSpace(chunk)
 					isHeartbeat := len(trimmedChunk) == 0 || (bytes.HasPrefix(trimmedChunk, []byte(":")) && !bytes.Contains(trimmedChunk, []byte("data:")))
-					if wd != nil {
+					if wd != nil && !isHeartbeat {
 						if isThink && !hasFuncCall {
 							if tTxt := extractThoughtTextFromChunk(chunk); tTxt != "" {
 								wd.RecordThinking(tTxt)
@@ -378,7 +382,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 								wd.RecordActivity(false)
 							}
 						} else {
-							wd.RecordActivity(!isHeartbeat)
+							wd.RecordActivity(true)
 						}
 					}
 					if !isHeartbeat && isGenRPC && d.usageStore != nil {

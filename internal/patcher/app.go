@@ -140,7 +140,7 @@ func patchAppInternal(appDir string, only []string, force, strictOnly bool) ([]s
 		}
 		applied = append(applied, "experiments")
 	}
-	for _, modID := range []string{"telemetry", "response_export", "stall_guard", "chat_tools", "media_voice"} {
+	for _, modID := range []string{"telemetry", "response_export", "stall_guard", "chat_tools", "media_voice", "scroll_fix"} {
 		if selected[modID] {
 			if err := patchAppSuiteModule(distDir, modID, reg[modID].Version); err != nil {
 				return applied, fmt.Errorf("%s: %w", modID, err)
@@ -296,7 +296,7 @@ func UnpatchApp(appDir string) error {
 		return fmt.Errorf("restore %s: %w", asarPath, err)
 	}
 	_ = os.Remove(filepath.Join(appDir, "resources", "suite_patches.json"))
-	RemoveMediaVoiceIntegration()
+	RemoveMediaVoiceIntegrationForTarget("app")
 	return nil
 }
 
@@ -319,7 +319,7 @@ func UnpatchAppOnly(appDir string, only []string) error {
 		removeSet[id] = true
 	}
 	if removeSet["media_voice"] {
-		RemoveMediaVoiceIntegration()
+		RemoveMediaVoiceIntegrationForTarget("app")
 	}
 	var keep []string
 	for _, st := range statuses {

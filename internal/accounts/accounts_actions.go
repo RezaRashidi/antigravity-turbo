@@ -229,6 +229,7 @@ func Remove(email string) error {
 		return err
 	}
 	var tokenFPs []string
+	removedWasPrimary := false
 	for _, fp := range findAccountFiles() {
 		unlock := lockAccountPath(fp)
 		raw, err := os.ReadFile(fp)
@@ -243,11 +244,15 @@ func Remove(email string) error {
 		}
 		em, _ := doc["email"].(string)
 		if strings.EqualFold(em, target) {
+			if p, _ := doc["is_primary"].(bool); p {
+				removedWasPrimary = true
+			}
 			tokenFPs = append(tokenFPs, collectTokenFPsFromDoc(doc)...)
 			_ = os.Remove(fp)
 		}
 		unlock()
 	}
+	promotedFallback := ""
 	_ = mutateBindings(func(b map[string]any) bool {
 		changed := false
 		for k, v := range b {
@@ -293,6 +298,7 @@ func Remove(email string) error {
 			}
 		}
 		if fallback != "" {
+			promotedFallback = fallback
 			if _, ok := b["__active_account"]; !ok {
 				b["__active_account"] = fallback
 			}
@@ -302,9 +308,45 @@ func Remove(email string) error {
 			if _, ok := b["__active_ide_account"]; !ok {
 				b["__active_ide_account"] = fallback
 			}
+			if _, ok := b["__default__"]; !ok {
+				b["__default__"] = map[string]any{"email": fallback, "ts": time.Now().UnixMilli()}
+			}
 		}
 		return true
 	})
+	if removedWasPrimary || !anyAccountPrimaryOnDisk() {
+		if promotedFallback == "" {
+			snapAfter := ReadDiskSnapshot()
+			bestScore := -1
+			for _, a := range snapAfter.Accounts {
+				if strings.EqualFold(a.Email, target) {
+					continue
+				}
+				if sc := ScoreAccountForSwitch(a); sc > bestScore {
+					bestScore = sc
+					promotedFallback = a.Email
+				}
+			}
+			if promotedFallback == "" && len(snapAfter.Accounts) > 0 {
+				promotedFallback = snapAfter.Accounts[0].Email
+			}
+		}
+		if promotedFallback != "" {
+			if fbPath, err := safeAccountFilePath(promotedFallback); err == nil {
+				_ = mergeAccountDoc(fbPath, func(doc map[string]any) bool {
+					doc["is_primary"] = true
+					return true
+				})
+			}
+			_ = mutateBindings(func(b map[string]any) bool {
+				if _, ok := b["__default__"]; !ok {
+					b["__default__"] = map[string]any{"email": promotedFallback, "ts": time.Now().UnixMilli()}
+					return true
+				}
+				return false
+			})
+		}
+	}
 	if order := readOrderFile(); len(order) > 0 {
 		filtered := make([]string, 0, len(order))
 		orderChanged := false
@@ -325,6 +367,15 @@ func Remove(email string) error {
 	_, _ = EnsureSmartOnboardingBridge()
 	_, _, _ = postRouterJSON("/api/multi-account/remove", map[string]string{"email": target}, 2500*time.Millisecond)
 	return nil
+}
+
+func anyAccountPrimaryOnDisk() bool {
+	for _, a := range ReadDiskSnapshot().Accounts {
+		if a.IsPrimary {
+			return true
+		}
+	}
+	return false
 }
 
 // StartOAuthLogin triggers Google OAuth login via live router or bundled oauth.js script.

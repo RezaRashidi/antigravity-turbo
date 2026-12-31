@@ -3,6 +3,7 @@
 package netprobe
 
 import (
+	"net/url"
 	"os"
 	"strings"
 
@@ -17,6 +18,9 @@ func osSystemProxies() []Candidate {
 		if val == "" || seen[val] {
 			continue
 		}
+		if u, err := url.Parse(val); err == nil && isSelfRouterProxyURL(u) {
+			continue
+		}
 		seen[val] = true
 		scheme := "http"
 		if strings.HasPrefix(strings.ToLower(val), "socks") {
@@ -25,6 +29,7 @@ func osSystemProxies() []Candidate {
 		out = append(out, Candidate{
 			Label:   "Env Proxy (" + k + ")",
 			URL:     redact.ProxyURL(val),
+			rawURL:  val,
 			Scheme:  scheme,
 			Source:  "env",
 			Running: true,

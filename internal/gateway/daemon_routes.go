@@ -148,6 +148,7 @@ func (d *DaemonServer) buildGinHandler() http.Handler {
 	d.registerTurboModelRoutes(mux)
 	d.registerMediaRoutes(mux)
 	d.registerEnterpriseClientRoutes(mux)
+	d.registerBridgeLifecycleRoutes(mux)
 	mux.HandleFunc("/v1/chat/completions", d.handleOpenAICompatStream)
 	mux.HandleFunc("/v1/responses", d.handleOpenAICompatStream)
 	mux.HandleFunc("/v1/messages", d.handleAnthropicCompatStream)
@@ -159,7 +160,7 @@ func (d *DaemonServer) buildGinHandler() http.Handler {
 	r.Use(gin.Recovery(), d.aclMiddleware())
 
 	healthFn := func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"status": "ok", "engine": "antigravity-turbo-go", "port": d.port})
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "engine": "antigravity-turbo-go", "port": d.port, "ready": d.ready.Load()})
 	}
 	r.GET("/health", healthFn)
 	r.GET("/healthz", healthFn)

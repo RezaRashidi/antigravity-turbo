@@ -97,26 +97,27 @@ type AppState struct {
 	githubBtn     widget.Clickable
 
 	// Control Center & Per-Instance widgets
-	guiUpdateBtn         widget.Clickable
-	restartAppPending    bool
-	restartIdePending    bool
-	restartAppMsg        string
-	restartIdeMsg        string
-	restartAppBtn        widget.Clickable
-	restartIdeBtn        widget.Clickable
-	dismissRestartAppBtn widget.Clickable
-	dismissRestartIdeBtn widget.Clickable
-	appKpiUpdateBtn      widget.Clickable
-	ideKpiUpdateBtn      widget.Clickable
-	ccGithubBtn          widget.Clickable
-	checkAllUpdBtn       widget.Clickable
-	updAllPatchesBtn     widget.Clickable
-	openUsageTabBtn      widget.Clickable
-	todayUsageRefBtn     widget.Clickable
-	instBtns             []*instanceRowBtn
-	applyDirBtn          widget.Clickable
-	detectRelocBtn       widget.Clickable
-	shortcutBtn          widget.Clickable
+	guiUpdateBtn          widget.Clickable
+	releaseSingleInstance func()
+	restartAppPending     bool
+	restartIdePending     bool
+	restartAppMsg         string
+	restartIdeMsg         string
+	restartAppBtn         widget.Clickable
+	restartIdeBtn         widget.Clickable
+	dismissRestartAppBtn  widget.Clickable
+	dismissRestartIdeBtn  widget.Clickable
+	appKpiUpdateBtn       widget.Clickable
+	ideKpiUpdateBtn       widget.Clickable
+	ccGithubBtn           widget.Clickable
+	checkAllUpdBtn        widget.Clickable
+	updAllPatchesBtn      widget.Clickable
+	openUsageTabBtn       widget.Clickable
+	todayUsageRefBtn      widget.Clickable
+	instBtns              []*instanceRowBtn
+	applyDirBtn           widget.Clickable
+	detectRelocBtn        widget.Clickable
+	shortcutBtn           widget.Clickable
 
 	// Accounts & Quotas widgets
 	accRows          []*accountRowBtns

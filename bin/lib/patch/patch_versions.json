@@ -34,7 +34,7 @@
       "dataLabel": "Google accounts, chat bindings, router & proxy configs",
       "role": "base",
       "requires": [],
-      "version": "4.1.43",
+      "version": "4.1.44",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.40.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -157,7 +157,7 @@
       "description": "Adds live tok/s, TTFT, cache-hit badge, per-turn telemetry strip, and full Multi-Account Usage & Audit dashboard.",
       "role": "addon",
       "requires": ["selector"],
-      "version": "1.1.10",
+      "version": "1.1.11",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.40.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -412,7 +412,7 @@
       "label": "Antigravity Turbo UI",
       "description": "Integrates the in-app Turbo Control Center panel, live usage analytics modal, and automatic App/IDE/patch update checker.",
       "dataLabel": "Updater cache & check state",
-      "version": "2.0.38",
+      "version": "2.0.39",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -463,6 +463,28 @@
       "anchors": {
         "app": ["utils.js:win.loadURL("],
         "ide": ["main.js"]
+      }
+    },
+    "scroll_fix": {
+      "label": "Streaming Scroll Fix (App 2.43.x)",
+      "description": "Standalone temporary fix for Antigravity App 2.43.x where switching away from an actively streaming chat and returning locks scroll mid-chat. Preserves manual scroll-up; uninstallable once fixed upstream.",
+      "role": "standalone",
+      "requires": [],
+      "version": "1.0.0",
+      "platforms": ["linux", "windows"],
+      "testedVersions": { "app": "2.43.1" },
+      "targets": ["app"],
+      "appMarker": "ANTIGRAVITY_SUITE_SCROLL_FIX_PATCH_V1",
+      "ownedFiles": [
+        "scroll_fix",
+        "antigravity_scroll_fix_patch.marker"
+      ],
+      "sharedFiles": [
+        "ui/suite_hook_shared.cjs"
+      ],
+      "dataPaths": [],
+      "anchors": {
+        "app": ["utils.js:win.loadURL("]
       }
     }
   }

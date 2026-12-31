@@ -104,9 +104,64 @@ function probeTcpPort(port, timeoutMs = 150) {
     });
 }
 
+function isSelfProxyValue(val, port) {
+    const s = String(val || '').trim().toLowerCase();
+    if (!s) return false;
+    return s.includes(`127.0.0.1:${port}`) || s.includes(`localhost:${port}`) || s.includes(`[::1]:${port}`);
+}
+
+function buildDaemonSpawnEnv(port) {
+    const env = { ...process.env, ANTIGRAVITY_ROUTER_PORT: String(port) };
+    for (const k of ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy']) {
+        if (isSelfProxyValue(env[k], port)) {
+            delete env[k];
+        }
+    }
+    return env;
+}
+
+function probeDaemonHealthReady(port, timeoutMs = 250) {
+    return new Promise((resolve) => {
+        let doneFlag = false;
+        const finish = (ok) => {
+            if (doneFlag) return;
+            doneFlag = true;
+            resolve(ok);
+        };
+        try {
+            const req = http.request({ hostname: '127.0.0.1', port, path: '/health', method: 'GET', timeout: timeoutMs }, (res) => {
+                const chunks = [];
+                res.on('data', (c) => chunks.push(c));
+                res.on('end', () => {
+                    if (res.statusCode !== 200) return finish(false);
+                    try {
+                        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+                        finish(parsed.ready !== false);
+                    } catch (_) {
+                        finish(true);
+                    }
+                });
+            });
+            req.on('error', () => finish(false));
+            req.on('timeout', () => { try { req.destroy(); } catch (_) {} finish(false); });
+            req.end();
+        } catch (_) {
+            finish(false);
+        }
+    });
+}
+
 async function ensureGoDaemonRunning(routerPort = 41999, waitMs = 2500) {
     const port = Number(process.env.ANTIGRAVITY_ROUTER_PORT || routerPort) || 41999;
-    if (await probeTcpPort(port, 150)) return { ok: true, port };
+    if (await probeDaemonHealthReady(port, 200)) return { ok: true, port };
+    if (await probeTcpPort(port, 150)) {
+        const deadline = Date.now() + Math.min(waitMs, 1000);
+        while (Date.now() < deadline) {
+            if ((await probeDaemonHealthReady(port, 200)) && getRouterSessionToken()) return { ok: true, port };
+            await new Promise((r) => setTimeout(r, 80));
+        }
+        return { ok: true, port };
+    }
     if (process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT) return { ok: false, port };
     const daemonBin = resolveDaemonBinary();
     const bin = daemonBin || resolveTurboBinary();
@@ -119,7 +174,7 @@ async function ensureGoDaemonRunning(routerPort = 41999, waitMs = 2500) {
             detached: true,
             stdio: 'ignore',
             windowsHide: true,
-            env: { ...process.env, ANTIGRAVITY_ROUTER_PORT: String(port) },
+            env: buildDaemonSpawnEnv(port),
         });
         if (child && typeof child.unref === 'function') child.unref();
     } catch (_) {
@@ -127,10 +182,10 @@ async function ensureGoDaemonRunning(routerPort = 41999, waitMs = 2500) {
     }
     const deadline = Date.now() + waitMs;
     while (Date.now() < deadline) {
-        if (await probeTcpPort(port, 150)) return { ok: true, port };
-        await new Promise((r) => setTimeout(r, 120));
+        if ((await probeDaemonHealthReady(port, 200)) && getRouterSessionToken()) return { ok: true, port };
+        await new Promise((r) => setTimeout(r, 100));
     }
-    return { ok: await probeTcpPort(port, 150), port };
+    return { ok: (await probeDaemonHealthReady(port, 200)) || (await probeTcpPort(port, 150)), port };
 }
 
 function daemonFetch(reqPath, bodyObj = undefined, routerPort = 41999) {

@@ -42,8 +42,17 @@ test('Turbo button avoids IDE floating duplicates, delays App floating fallback,
     assert.match(prov, /restartLanguageServer\?\.\(\{\s*force:\s*true\s*\}\)/);
 });
 
-test('Patch versions bumped for selector and auto_updater', () => {
+test('Patch versions bumped for selector, auto_updater, and scroll_fix', () => {
     const pv = JSON.parse(read('bin/lib/patch/patch_versions.json'));
-    assert.equal(pv.patches.selector.version, '4.1.43');
-    assert.equal(pv.patches.auto_updater.version, '2.0.38');
+    const cmp = (a, b) => {
+        const pa = String(a).split('.').map(Number);
+        const pb = String(b).split('.').map(Number);
+        for (let i = 0; i < 3; i++) {
+            if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+        }
+        return 0;
+    };
+    assert.ok(cmp(pv.patches.selector.version, '4.1.44') >= 0, `selector version ${pv.patches.selector.version}`);
+    assert.ok(cmp(pv.patches.auto_updater.version, '2.0.39') >= 0, `auto_updater version ${pv.patches.auto_updater.version}`);
+    assert.ok(pv.patches.scroll_fix && cmp(pv.patches.scroll_fix.version, '1.0.0') >= 0, 'scroll_fix standalone patch missing');
 });

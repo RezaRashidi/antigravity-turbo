@@ -77,16 +77,36 @@ func logStartupEvent(msg string) {
 
 // RunNativeWindow opens the desktop GUI window powered by OS default fonts and Material Design 3 styling.
 func RunNativeWindow(appDirOverride, ideDirOverride string) error {
+	// Never inherit Electron host env flags that break child Electron GUI launches.
+	_ = os.Unsetenv("ELECTRON_RUN_AS_NODE")
+	_ = os.Unsetenv("ELECTRON_NO_ATTACH_CONSOLE")
+
 	releaseLock := func() {}
 	if os.Getenv("ANTIGRAVITY_ALLOW_MULTI_GUI") != "1" {
 		var ok bool
-		releaseLock, ok = acquireSingleInstanceLock()
+		if os.Getenv("ANTIGRAVITY_RELAUNCHED") == "1" {
+			// During self-update restart, wait briefly for the exiting predecessor to release its lock/mutex.
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				releaseLock, ok = acquireSingleInstanceLock()
+				if ok || !time.Now().Before(deadline) {
+					break
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+		} else {
+			releaseLock, ok = acquireSingleInstanceLock()
+		}
 		if !ok {
 			logStartupEvent("Another Antigravity Turbo GUI instance is already running; exiting duplicate launch")
 			return nil
 		}
 	}
-	defer releaseLock()
+	defer func() {
+		if releaseLock != nil {
+			releaseLock()
+		}
+	}()
 	logStartupEvent("RunNativeWindow start v" + version.Current() + " os=" + runtime.GOOS + " arch=" + runtime.GOARCH)
 	errCh := make(chan error, 1)
 	go func() {
@@ -101,6 +121,9 @@ func RunNativeWindow(appDirOverride, ideDirOverride string) error {
 		}()
 		logStartupEvent("Initializing AppState & pre-warming theme before window creation")
 		st := newShellAppState(nil, appDirOverride, ideDirOverride)
+		st.mu.Lock()
+		st.releaseSingleInstance = releaseLock
+		st.mu.Unlock()
 		// Pre-load system fonts & theme BEFORE mapping the OS window so Frame 1 renders immediately
 		// in the exact Light/Dark palette without a black/dark startup flash.
 		_, _ = NewAppleTheme(st.dark)

@@ -27,18 +27,29 @@ func launchInstanceDetached(inst InstanceItem) error {
 	}
 	cmd := exec.Command(exe, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if !inst.IsPrimary && strings.TrimSpace(inst.ProfileDir) != "" {
-		realHome := paths.HomeDir()
-		env := make([]string, 0, len(os.Environ())+2)
-		for _, kv := range os.Environ() {
-			if strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "REAL_HOME=") {
-				continue
+	drop := []string{"ELECTRON_RUN_AS_NODE=", "ELECTRON_NO_ATTACH_CONSOLE=", "VSCODE_IPC_HOOK=", "VSCODE_NLS_CONFIG=", "VSCODE_AMD_ENTRYPOINT="}
+	rawEnv := os.Environ()
+	env := make([]string, 0, len(rawEnv)+2)
+	for _, kv := range rawEnv {
+		if !inst.IsPrimary && strings.TrimSpace(inst.ProfileDir) != "" && (strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "REAL_HOME=")) {
+			continue
+		}
+		up := strings.ToUpper(kv)
+		skip := false
+		for _, p := range drop {
+			if strings.HasPrefix(up, p) {
+				skip = true
+				break
 			}
+		}
+		if !skip {
 			env = append(env, kv)
 		}
-		env = append(env, "HOME="+inst.ProfileDir, "REAL_HOME="+realHome)
-		cmd.Env = env
 	}
+	if !inst.IsPrimary && strings.TrimSpace(inst.ProfileDir) != "" {
+		env = append(env, "HOME="+inst.ProfileDir, "REAL_HOME="+paths.HomeDir())
+	}
+	cmd.Env = env
 	if err := cmd.Start(); err != nil {
 		return err
 	}

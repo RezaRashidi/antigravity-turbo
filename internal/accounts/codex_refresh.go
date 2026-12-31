@@ -372,15 +372,12 @@ func UpdateCodexQuotasFromHeaders(email string, hdr http.Header) {
 	exhausted := strings.EqualFold(strings.TrimSpace(hdr.Get("x-codex-limit-reached")), "true") ||
 		strings.EqualFold(strings.TrimSpace(hdr.Get("x-codex-allowed")), "false")
 	if !exhausted {
-		allZero := true
+		// Codex 5h and 7d windows are strictly AND-ed limits: if ANY bucket hits 0%, OpenAI blocks requests with 429.
 		for _, b := range buckets {
-			if b.Percent > 0 {
-				allZero = false
+			if b.Percent <= 0 {
+				exhausted = true
 				break
 			}
-		}
-		if allZero {
-			exhausted = true
 		}
 	}
 

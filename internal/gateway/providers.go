@@ -181,7 +181,7 @@ func (a *OpenAIAdapter) StreamGenerate(ctx context.Context, acct AccountRef, req
 		if chunk.Text != "" || chunk.Thinking != "" || len(chunk.ToolCalls) > 0 {
 			outChunks++
 		}
-		if chunk.Text != "" || chunk.Thinking != "" || len(chunk.ToolCalls) > 0 || chunk.FinishReason != "" || chunk.Usage != nil {
+		if chunk.Text != "" || chunk.Thinking != "" || len(chunk.ToolCalls) > 0 || chunk.FinishReason != "" || chunk.Usage != nil || chunk.ProgressOnly {
 			return emit(chunk)
 		}
 		return nil

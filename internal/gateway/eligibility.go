@@ -58,7 +58,7 @@ func handleEligibilitySyntheticRPC(w http.ResponseWriter, reqPath string, rec *a
 		if isLoadCodeAssistRPC(p) {
 			logLoadCodeAssistDiag(http.StatusOK, "application/json", "", 0, "synthetic", "synthetic_custom", "skip=synthetic recovered=true")
 		}
-		return writeSyntheticEligibilityPayload(w, p, "custom-provider-local", false)
+		return writeSyntheticControlPayload(w, reqPath, rec, false)
 	}
 	if isBypassedRecord(rec) && isEligibilityRPCPath(p) && !strings.Contains(p, "retrieveUserQuota") {
 		if isLoadCodeAssistRPC(p) {
@@ -134,16 +134,11 @@ func (d *DaemonServer) resolveGoogleForwardAuth(ctx context.Context, r *http.Req
 		if tok != "" {
 			authHeader = "Bearer " + tok
 		}
-	} else if cand != nil && store != nil {
-		for _, g := range store.Ordered {
-			if (g.Provider == "google_oauth" || g.Provider == "") && g.AccessToken.Raw() != "" {
-				acctEmail = g.Email
-				authHeader = "Bearer " + g.AccessToken.Raw()
-				break
-			}
-		}
 	}
 	origAuthHeader = strings.TrimSpace(r.Header.Get("Authorization"))
+	if accounts.IsEnterpriseBridgeToken(extractBearerToken(origAuthHeader)) {
+		origAuthHeader = ""
+	}
 	preferOrig = shouldPreferOrigAuthForOnboarding(reqPath, origAuthHeader, cand)
 	if preferOrig {
 		return "Primary (Native)", origAuthHeader, origAuthHeader, true

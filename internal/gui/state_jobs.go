@@ -212,12 +212,25 @@ func (s *AppState) UpdateAndRestartGUI() {
 		if launchExe != "" && os.Getenv("ANTIGRAVITY_TEST") != "1" {
 			s.setGuiUpdateProgress(true, 100, "Relaunching updated Antigravity Turbo GUI...")
 			_ = os.Setenv("ANTIGRAVITY_RELAUNCHED", "1")
+			// Release single-instance lock BEFORE spawning replacement so the updated GUI never exits as duplicate.
+			s.mu.Lock()
+			rel := s.releaseSingleInstance
+			s.releaseSingleInstance = nil
+			s.mu.Unlock()
+			if rel != nil {
+				rel()
+			}
 			if sErr := proc.Relaunch(0, launchExe, []string{"gui"}); sErr == nil {
 				go func() {
-					time.Sleep(300 * time.Millisecond)
+					time.Sleep(250 * time.Millisecond)
 					os.Exit(0)
 				}()
 			} else {
+				if newRel, ok := acquireSingleInstanceLock(); ok {
+					s.mu.Lock()
+					s.releaseSingleInstance = newRel
+					s.mu.Unlock()
+				}
 				return "", fmt.Errorf("updated v%s -> v%s, but relaunch failed (%s): %w", res.CurrentVersion, res.LatestVersion, launchExe, sErr)
 			}
 		}

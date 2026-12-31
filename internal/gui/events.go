@@ -182,10 +182,21 @@ func (s *AppState) handleInstanceEvents(gtx layout.Context) {
 			s.UpdateTargetPatches(item.Kind)
 		} else if ib.launchBtn.Clicked(gtx) {
 			s.selectedInst = i
-			if err := launchInstanceDetached(item); err != nil {
+			launchItem := item
+			if strings.TrimSpace(launchItem.Executable) == "" {
+				s.mu.Lock()
+				appOv, ideOv := s.appOv, s.ideOv
+				s.mu.Unlock()
+				if launchItem.Kind == "ide" {
+					launchItem.Executable = paths.DetectIDE(ideOv).Executable
+				} else {
+					launchItem.Executable = paths.DetectApp(appOv).Executable
+				}
+			}
+			if err := launchInstanceDetached(launchItem); err != nil {
 				s.setToast("error", "", "Launch failed: "+err.Error(), false)
 			} else {
-				s.setBanner("Launched "+item.Name, "", false)
+				s.setBanner("Launched "+launchItem.Name, "", false)
 			}
 		} else if ib.selectBtn.Clicked(gtx) {
 			s.selectedInst = i

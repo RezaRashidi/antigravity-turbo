@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 )
 
@@ -104,6 +105,45 @@ Do NOT assume fixed model IDs, prices, or Free/Paid tier rules — models, plans
 4. Return a clickable ` + "`file://`" + ` link to the saved audio/image file and summarize the actual metadata returned (` + "`model`" + `, ` + "`voice`" + `, ` + "`audio_sec`" + `, ` + "`mime_type`" + `, and estimated cost if present).
 `
 	return safefs.WriteFileAtomic(skillPath, []byte(skillBody), 0o644)
+}
+
+// RemoveMediaVoiceIntegrationForTarget removes the global antigravity_media MCP entry and companion SKILL.md
+// only when the sibling target (App vs IDE) does not still have media_voice installed.
+func RemoveMediaVoiceIntegrationForTarget(removedTarget string) {
+	if os.Getenv("ANTIGRAVITY_TEST") == "1" && os.Getenv("ANTIGRAVITY_TEST_MEDIA_INTEGRATION") != "1" {
+		return
+	}
+	sibling := "ide"
+	if strings.EqualFold(removedTarget, "ide") {
+		sibling = "app"
+	}
+	if siblingMediaVoiceInstalled(sibling) {
+		return
+	}
+	RemoveMediaVoiceIntegration()
+}
+
+func siblingMediaVoiceInstalled(target string) bool {
+	var dir string
+	if target == "ide" {
+		info := paths.DetectIDE("")
+		if !info.Installed {
+			return false
+		}
+		dir = info.Dir
+	} else {
+		info := paths.DetectApp("")
+		if !info.Installed {
+			return false
+		}
+		dir = info.Dir
+	}
+	for _, st := range InspectTarget(target, dir) {
+		if st.ID == "media_voice" && st.Installed {
+			return true
+		}
+	}
+	return false
 }
 
 // RemoveMediaVoiceIntegration removes only the antigravity_media MCP entry and companion SKILL.md,

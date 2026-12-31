@@ -393,7 +393,12 @@ func (a *OpenAIAdapter) postStreamWith400Fallback(ctx context.Context, acct Acco
 				continue
 			}
 		}
-		return nil, nil, &UpstreamHTTPError{Decision: a.ClassifyError(resp.StatusCode, errRaw)}
+		dec := a.ClassifyError(resp.StatusCode, errRaw)
+		if resp.StatusCode == http.StatusTooManyRequests && acct.Email != "" {
+			modName, _ := bodyMap["model"].(string)
+			accounts.RecordAccountRateLimitDisk(acct.Email, modName, dec.Message, "", "codex_runtime", dec.Cooldown)
+		}
+		return nil, nil, &UpstreamHTTPError{Decision: dec}
 	}
 	return nil, nil, &UpstreamHTTPError{Decision: classifyHTTPStatus(http.StatusBadRequest, []byte("bad request"))}
 }

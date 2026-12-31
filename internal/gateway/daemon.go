@@ -2,14 +2,11 @@ package gateway
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -117,6 +114,7 @@ type DaemonServer struct {
 	selfUpdateRunning bool
 	selfUpdateCache   *selfCheckCacheEntry
 	restartInFlight   atomic.Bool
+	ready             atomic.Bool
 	imageRR           atomic.Uint64
 	claudeRR          atomic.Uint64
 }
@@ -226,195 +224,6 @@ func (d *DaemonServer) Port() int { return d.port }
 // SetShareHandler mounts the Share Gateway handler onto the unified route table.
 func (d *DaemonServer) SetShareHandler(h http.Handler) { d.shareHandler = h }
 
-func isCloudCodeLSPath(p string) bool {
-	return strings.HasPrefix(p, "/v1internal:") || strings.HasPrefix(p, "/v1internal/") ||
-		strings.HasPrefix(p, "/v1alpha:") || strings.HasPrefix(p, "/v1alpha/") ||
-		strings.HasPrefix(p, "/v1beta:") || strings.HasPrefix(p, "/v1beta/") ||
-		strings.HasPrefix(p, "/v1main:") || strings.HasPrefix(p, "/v1main/") ||
-		strings.HasPrefix(p, "/gemini-native") || isAiCodeGRPCPath(p) || p == "/GetAvailableModels"
-}
-
-func hasDevUIStaticExt(p string) bool {
-	if strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/s/") || strings.HasPrefix(p, "/_auth/") {
-		return false
-	}
-	for _, ext := range []string{".html", ".js", ".mjs", ".css", ".png", ".jpg", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".wasm", ".mp3", ".json"} {
-		if strings.HasSuffix(p, ext) {
-			return true
-		}
-	}
-	return false
-}
-
-func isDevUIPath(p string) bool {
-	return p == "/" || strings.HasPrefix(p, "/assets/") || p == "/devui" || strings.HasPrefix(p, "/devui/") || hasDevUIStaticExt(p)
-}
-
-func cleanDaemonPath(raw string) string {
-	norm := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
-	if norm == "" {
-		return "/"
-	}
-	if !strings.HasPrefix(norm, "/") {
-		norm = "/" + norm
-	}
-	cleaned := path.Clean(norm)
-	if cleaned == "." || cleaned == "" {
-		return "/"
-	}
-	return cleaned
-}
-
-func hasTraversalOrUnsafePath(r *http.Request) bool {
-	for _, raw := range []string{r.URL.Path, r.URL.RawPath} {
-		if raw == "" {
-			continue
-		}
-		if strings.Contains(raw, "\\") || strings.Contains(raw, "//") {
-			return true
-		}
-		low := strings.ToLower(raw)
-		if strings.Contains(low, "%2e%2e") || strings.Contains(low, "%5c") {
-			return true
-		}
-		for _, seg := range strings.Split(raw, "/") {
-			if seg == ".." {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// RouteScope classifies the access level required for a normalized path using prefix/segment boundaries.
-func RouteScope(rawPath string) AccessScope {
-	p := strings.TrimRight(cleanDaemonPath(rawPath), "/")
-	if p == "" {
-		p = "/"
-	}
-	if p == "/ui_bundle.js" {
-		return ScopeLocalAdmin
-	}
-	switch {
-	case p == "/health" || p == "/healthz":
-		return ScopePublicHealth
-	case p == "/s" || strings.HasPrefix(p, "/s/") || p == "/_auth" || strings.HasPrefix(p, "/_auth/") || p == "/_suite" || strings.HasPrefix(p, "/_suite/") || p == "/connect-websocket":
-		return ScopeChatGuest
-	case isCloudCodeLSPath(p) || isDevUIPath(p):
-		return ScopeLocalLS
-	default:
-		return ScopeLocalAdmin
-	}
-}
-
-func isLoopbackHost(raw string) bool {
-	h := strings.TrimSpace(raw)
-	if h == "" {
-		return false
-	}
-	if host, _, err := net.SplitHostPort(h); err == nil {
-		h = host
-	}
-	h = strings.Trim(strings.ToLower(h), "[]")
-	return h == "127.0.0.1" || h == "localhost" || h == "::1"
-}
-
-func isAllowedLSHost(raw, orig string) bool {
-	if raw == "" || isLoopbackHost(raw) {
-		return true
-	}
-	if orig != "" {
-		return false
-	}
-	h := strings.TrimSpace(raw)
-	if host, _, err := net.SplitHostPort(h); err == nil {
-		h = host
-	}
-	h = strings.ToLower(strings.TrimSpace(h))
-	switch h {
-	case "daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com", "aicode.googleapis.com", "businessaicode.googleapis.com", "oauth2.googleapis.com":
-		return true
-	default:
-		return false
-	}
-}
-
-// isTrustedDesktopSchemeOrigin returns true ONLY for browser-forbidden desktop app schemes
-// (Electron VS Code IDE workbench / webview / local app shells) that external web pages cannot spoof.
-func isTrustedDesktopSchemeOrigin(orig string) bool {
-	if orig == "" || strings.EqualFold(orig, "null") {
-		return false
-	}
-	u, err := url.Parse(orig)
-	if err != nil {
-		return false
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "vscode-file", "vscode-webview", "file", "app":
-		return true
-	default:
-		return false
-	}
-}
-
-// isBlockedCrossSite rejects Sec-Fetch-Site: cross-site for non-local web origins,
-// while permitting trusted Electron desktop schemes (vscode-file://, vscode-webview://, file://, app://)
-// and verified loopback origins (http://localhost:*, http://127.0.0.1:*, http://[::1]:*) where
-// Chromium marks localhost <-> 127.0.0.1 or vscode-file <-> 127.0.0.1 as cross-site.
-// Non-local origins, "null", and missing Origin with Sec-Fetch-Site: cross-site remain fail-closed.
-func isBlockedCrossSite(r *http.Request) bool {
-	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
-		return false
-	}
-	orig := strings.TrimSpace(r.Header.Get("Origin"))
-	if orig == "" {
-		return true
-	}
-	return !isAllowedLocalOrigin(orig)
-}
-
-func isAllowedLocalOrigin(orig string) bool {
-	if orig == "" {
-		return true
-	}
-	if strings.EqualFold(orig, "null") {
-		return false
-	}
-	if isTrustedDesktopSchemeOrigin(orig) {
-		return true
-	}
-	u, err := url.Parse(orig)
-	if err != nil {
-		return false
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "http", "https":
-		return isLoopbackHost(u.Hostname())
-	default:
-		return false
-	}
-}
-
-func (d *DaemonServer) isAuthorizedLocal(r *http.Request) bool {
-	if r.Host != "" && !isLoopbackHost(r.Host) {
-		return false
-	}
-	if isBlockedCrossSite(r) {
-		return false
-	}
-	if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" && !isAllowedLocalOrigin(orig) {
-		return false
-	}
-	if strings.TrimSpace(r.Header.Get("X-Agy-Remote-Gateway")) == "1" {
-		return d.isValidInternalGateway(r)
-	}
-	got := strings.TrimSpace(r.Header.Get("X-Agy-Session-Token"))
-	if got == "" {
-		got = strings.TrimSpace(r.Header.Get("X-Turbo-Token"))
-	}
-	return len(got) == len(d.token) && subtle.ConstantTimeCompare([]byte(got), []byte(d.token)) == 1
-}
-
 // Handler returns the unified Gin HTTP router backed by typed ACL middleware.
 func (d *DaemonServer) Handler() http.Handler {
 	d.ginOnce.Do(func() {
@@ -423,8 +232,28 @@ func (d *DaemonServer) Handler() http.Handler {
 	return d.ginHandler
 }
 
+func (d *DaemonServer) persistRouterSessionFile() {
+	sessPath := filepath.Join(paths.ConfigDir(), "router_session.json")
+	if rawSess, mErr := json.Marshal(map[string]any{
+		"token":     d.token,
+		"port":      d.port,
+		"pid":       os.Getpid(),
+		"updatedAt": time.Now().UnixMilli(),
+	}); mErr == nil {
+		_ = safefs.WriteFileAtomic(sessPath, append(rawSess, '\n'), 0o600)
+	}
+}
+
 // Start binds to 127.0.0.1:port, writes 0600 router_session.json, and serves until ctx cancellation.
 func (d *DaemonServer) Start(ctx context.Context) (string, error) {
+	// Pre-write session token + local CA bundle + smart onboarding bridge BEFORE opening the listening socket
+	// so Electron/IDE/Server clients probing :41999 never observe a missing token or uninitialized bridge.
+	if d.port > 0 {
+		d.persistRouterSessionFile()
+	}
+	_, _ = loadGoogleAPIsBridgeTLSConfig()
+	_, _ = accounts.EnsureSmartOnboardingBridge()
+
 	var (
 		ln  net.Listener
 		err error
@@ -446,15 +275,7 @@ func (d *DaemonServer) Start(ctx context.Context) (string, error) {
 	d.markBootedAfterRestart()
 	d.port = ln.Addr().(*net.TCPAddr).Port
 	accounts.SetLocalDaemonActive(true)
-	sessPath := filepath.Join(paths.ConfigDir(), "router_session.json")
-	if rawSess, mErr := json.Marshal(map[string]any{
-		"token":     d.token,
-		"port":      d.port,
-		"pid":       os.Getpid(),
-		"updatedAt": time.Now().UnixMilli(),
-	}); mErr == nil {
-		_ = safefs.WriteFileAtomic(sessPath, append(rawSess, '\n'), 0o600)
-	}
+	d.persistRouterSessionFile()
 	muxLn, tlsCfg, tlsErr := wrapDualStackTLSListener(ln)
 	if tlsErr == nil {
 		ln = muxLn
@@ -469,8 +290,10 @@ func (d *DaemonServer) Start(ctx context.Context) (string, error) {
 	if tlsCfg != nil {
 		_ = http2.ConfigureServer(d.server, &http2.Server{})
 	}
+	d.ready.Store(true)
 	go func() {
 		<-ctx.Done()
+		d.ready.Store(false)
 		accounts.SetLocalDaemonActive(false)
 		sCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -483,9 +306,12 @@ func (d *DaemonServer) Start(ctx context.Context) (string, error) {
 			d.EmitUIEvent(UIEvent{Type: "accounts_updated", Reason: "native_sync"})
 			d.getUIBridge().publish(uiBridgeEvent{Type: "accounts_updated", Provider: "google_oauth"})
 		}
-		_, _ = accounts.EnsureSmartOnboardingBridge()
+		if act, _ := accounts.EnsureSmartOnboardingBridge(); act {
+			d.notifyOnboardingBridgeActivated("startup_sync")
+		}
 		_, _ = accounts.SyncPluginSecretsNamespaces()
 	}()
+	go d.startBridgeJanitor(ctx)
 	go func() { _ = usage.LivePricingSync(ctx) }()
 	go d.StartSleepWatchdog(ctx)
 	go d.StartCacheJanitor(ctx)

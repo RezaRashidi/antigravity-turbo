@@ -260,6 +260,7 @@ func (a *AnthropicAdapter) StreamGenerate(ctx context.Context, acct AccountRef, 
 					if pt := pendingThinking[idx]; pt != nil {
 						sigPart, _ := d["signature"].(string)
 						pt.sig.WriteString(sigPart)
+						chunk.ProgressOnly = true
 					}
 				case "text_delta":
 					chunk.Text, _ = d["text"].(string)
@@ -267,6 +268,7 @@ func (a *AnthropicAdapter) StreamGenerate(ctx context.Context, acct AccountRef, 
 					if pb := pendingBlocks[idx]; pb != nil {
 						partJSON, _ := d["partial_json"].(string)
 						pb.args.WriteString(partJSON)
+						chunk.ProgressOnly = true
 					}
 				}
 			}
@@ -306,7 +308,7 @@ func (a *AnthropicAdapter) StreamGenerate(ctx context.Context, acct AccountRef, 
 			msg := redact.Text(fmt.Sprintf("%v", obj["error"]))
 			return &UpstreamHTTPError{Decision: ErrorDecision{StatusCode: 502, Retryable: true, Message: msg}}
 		}
-		if chunk.Text != "" || chunk.Thinking != "" || len(chunk.ToolCalls) > 0 || chunk.FinishReason != "" || chunk.Usage != nil {
+		if chunk.Text != "" || chunk.Thinking != "" || len(chunk.ToolCalls) > 0 || chunk.FinishReason != "" || chunk.Usage != nil || chunk.ProgressOnly {
 			return emit(chunk)
 		}
 		return nil

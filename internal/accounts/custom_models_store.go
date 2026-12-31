@@ -151,6 +151,7 @@ func SaveCustomEndpoint(ctx context.Context, in CustomEndpointInput) (Account, e
 		return Account{}, err
 	}
 	_ = syncCustomModelsJSONFromDiskAccounts()
+	_, _ = EnsureSmartOnboardingBridge()
 	if in.Activate {
 		_ = SetActiveTarget(id, "both")
 	}

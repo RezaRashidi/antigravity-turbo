@@ -107,10 +107,21 @@ func candidateIDEDirs(overrideDir string) []string {
 }
 
 func findAppExecutable(dir string) string {
-	for _, name := range []string{"Antigravity.exe", "antigravity.exe"} {
+	for _, name := range []string{"Antigravity.exe", "antigravity.exe", filepath.Join("bin", "antigravity.cmd")} {
 		p := filepath.Join(dir, name)
 		if _, err := os.Stat(p); err == nil {
 			return p
+		}
+	}
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			low := strings.ToLower(e.Name())
+			if strings.HasSuffix(low, ".exe") && strings.Contains(low, "antigravity") && !strings.Contains(low, "unins") && !strings.Contains(low, "update") {
+				return filepath.Join(dir, e.Name())
+			}
 		}
 	}
 	return ""
@@ -120,10 +131,21 @@ func findAppExecutable(dir string) string {
 func ChownToSudoOwner(_ string) {}
 
 func findIDEExecutable(dir string) string {
-	for _, name := range []string{"Antigravity IDE.exe", "Antigravity-IDE.exe", "antigravity-ide.exe", "Antigravity.exe", "antigravity.exe"} {
+	for _, name := range []string{"Antigravity IDE.exe", "Antigravity-IDE.exe", "antigravity-ide.exe", "Antigravity.exe", "antigravity.exe", filepath.Join("bin", "antigravity.cmd"), filepath.Join("bin", "antigravity-ide.cmd")} {
 		p := filepath.Join(dir, name)
 		if _, err := os.Stat(p); err == nil {
 			return p
+		}
+	}
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			low := strings.ToLower(e.Name())
+			if strings.HasSuffix(low, ".exe") && strings.Contains(low, "antigravity") && !strings.Contains(low, "unins") && !strings.Contains(low, "update") {
+				return filepath.Join(dir, e.Name())
+			}
 		}
 	}
 	return ""

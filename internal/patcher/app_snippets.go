@@ -64,9 +64,9 @@ func buildAppMultiAccountUiSnippet() string {
     };
     if (win && win.webContents && !win._agyMultiAccountUiAttached) {
         win._agyMultiAccountUiAttached = true;
-        win.webContents.on('did-start-loading', () => { __agyLastJsUrl = null; });
-        win.webContents.on('did-finish-load', () => { void __injectMultiAccountUI(); });
         let __lastPushedTok = '';
+        win.webContents.on('did-start-loading', () => { __agyLastJsUrl = null; __lastPushedTok = ''; });
+        win.webContents.on('did-finish-load', () => { void __injectMultiAccountUI(); });
         const __tokSyncTimer = setInterval(() => {
             try {
                 if (!win || !win.webContents || win.webContents.isDestroyed?.()) { clearInterval(__tokSyncTimer); return; }

@@ -128,6 +128,18 @@ var suiteHookModules = map[string]suiteHookModuleSpec{
 		ideMarkerFile: "antigravity_ide_media_voice_patch.marker",
 		ideMarkerHdr:  "ANTIGRAVITY_SUITE_IDE_MEDIA_VOICE_PATCH_V1",
 	},
+	"scroll_fix": {
+		id:            "scroll_fix",
+		appHookEmbed:  "bin/lib/patch/scroll_fix/scroll_fix_app_hook.js",
+		appHookDst:    "scroll_fix/scroll_fix_app_hook.js",
+		uiEmbed:       "bin/lib/patch/scroll_fix/scroll_fix_ui.js",
+		appUIDst:      "scroll_fix/scroll_fix_ui.js",
+		needsClient:   false,
+		appTag:        "SCROLL_FIX",
+		appLabel:      "Scroll Fix",
+		appMarkerFile: "antigravity_scroll_fix_patch.marker",
+		appMarkerHdr:  "ANTIGRAVITY_SUITE_SCROLL_FIX_PATCH_V1",
+	},
 }
 
 func ensureSharedSuiteHookAssets(targetKind, rootDir string, needsClient bool) error {

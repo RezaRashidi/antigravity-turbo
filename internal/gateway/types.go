@@ -107,6 +107,7 @@ type StreamChunk struct {
 	ToolCalls    []ContentPart `json:"toolCalls,omitempty"`
 	FinishReason string        `json:"finishReason,omitempty"`
 	Usage        *UsageStats   `json:"usage,omitempty"`
+	ProgressOnly bool          `json:"-"`
 }
 
 // EventSink consumes translated stream chunks sequentially.

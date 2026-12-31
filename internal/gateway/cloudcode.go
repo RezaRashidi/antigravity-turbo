@@ -199,6 +199,9 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 
 	candidates := d.orderedAccountCandidatesForModel(store, primaryRec, reqMeta.Model)
 	if len(candidates) == 0 {
+		if writeOfflineControlFallback(w, reqPath, store, primaryRec, isModelList) {
+			return
+		}
 		if len(store.Snapshot.Accounts) == 0 {
 			if authHdr := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(authHdr, "Bearer ya29.") {
 				go d.captureNativeBearerAsync(authHdr)
@@ -207,11 +210,14 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 		candBody := rewriteCloudCodeRequestBodyFast(rawBody, &env, nil, store, subModelOverride, isGen)
 		done, gErr := d.forwardGoogleRaw(w, r, nil, primaryEmail, candBody, reqPath, isModelList, isSSE, store, reqMeta, wd)
 		if !done {
+			if writeOfflineControlFallback(w, reqPath, store, primaryRec, isModelList) {
+				return
+			}
 			msg := "all upstream candidates exhausted"
 			if gErr != nil {
 				msg = gErr.Error()
 			}
-			d.writeAttributedGatewayError(w, http.StatusBadGateway, msg, primaryEmail, "", "", reqMeta.Model, reqMeta.CascadeID, r.URL.Path)
+			d.writeAttributedGatewayError(w, upstreamErrorHTTPStatus(gErr, http.StatusBadGateway), msg, primaryEmail, "", "", reqMeta.Model, reqMeta.CascadeID, r.URL.Path)
 		}
 		return
 	}
@@ -276,7 +282,7 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 					d.pool.MarkCooldown(acctRef.ID, upErr.Decision.Cooldown)
 					continue
 				}
-				d.writeAttributedGatewayError(w, http.StatusBadGateway, aErr.Error(), acctRef.Email, primaryEmail, "", candReq.Model, candReq.CascadeID, r.URL.Path)
+				d.writeAttributedGatewayError(w, upstreamErrorHTTPStatus(aErr, http.StatusBadGateway), aErr.Error(), acctRef.Email, primaryEmail, "", candReq.Model, candReq.CascadeID, r.URL.Path)
 				return
 			}
 			if i > 0 && !strings.EqualFold(primaryEmail, acctRef.Email) {
@@ -294,6 +300,13 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(MergeCloudCodeCatalogJSONForAccount(cachedGoogle, store, cand))
+			return
+		}
+		if acctRef.Provider != "google_oauth" && !isGen {
+			if writeSyntheticControlPayload(w, reqPath, cand, false) {
+				return
+			}
+			writeJSONDaemon(w, http.StatusOK, map[string]any{})
 			return
 		}
 		candReq := reqMeta
@@ -327,18 +340,14 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 		}
 	}
 	if lastErr != nil {
-		if isModelList {
-			if cachedGoogle := loadCachedGoogleCatalog(); len(cachedGoogle) > 20 {
-				var fallbackAcct *accounts.RawAccountRecord
-				if len(candidates) > 0 {
-					fallbackAcct = candidates[0]
-				}
-				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("X-Agy-Catalog-Fallback", "cache")
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(MergeCloudCodeCatalogJSONForAccount(cachedGoogle, store, fallbackAcct))
-				return
-			}
+		var fallbackAcct *accounts.RawAccountRecord
+		if len(candidates) > 0 {
+			fallbackAcct = candidates[0]
+		} else {
+			fallbackAcct = primaryRec
+		}
+		if !isGen && writeOfflineControlFallback(w, reqPath, store, fallbackAcct, isModelList) {
+			return
 		}
 		var errID, errAcc, errPrev string
 		errAcc = lastEmail
@@ -353,7 +362,10 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 				errPrev = upErr.PrevAccount
 			}
 		}
-		d.writeAttributedGatewayError(w, http.StatusBadGateway, lastErr.Error(), errAcc, errPrev, errID, reqMeta.Model, reqMeta.CascadeID, r.URL.Path)
+		d.writeAttributedGatewayError(w, upstreamErrorHTTPStatus(lastErr, http.StatusBadGateway), lastErr.Error(), errAcc, errPrev, errID, reqMeta.Model, reqMeta.CascadeID, r.URL.Path)
+		return
+	}
+	if !isGen && writeOfflineControlFallback(w, reqPath, store, primaryRec, isModelList) {
 		return
 	}
 	d.writeAttributedGatewayError(w, http.StatusServiceUnavailable, "all upstream candidates exhausted", lastEmail, primaryEmail, "", reqMeta.Model, reqMeta.CascadeID, r.URL.Path)

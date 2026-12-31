@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"golang.org/x/net/proxy"
 )
@@ -32,6 +34,7 @@ const bridgeOAuthScopes = "https://www.googleapis.com/auth/cloud-platform https:
 
 var (
 	googleAPIsTLSMu  sync.Mutex
+	googleAPIsTLSDir string
 	googleAPIsTLSExp time.Time
 	googleAPIsTLSCfg *tls.Config
 )
@@ -76,12 +79,12 @@ func isBlockedConnectTarget(host string) bool {
 }
 
 func loadGoogleAPIsBridgeTLSConfig() (*tls.Config, error) {
+	cfgDir := paths.ConfigDir()
 	googleAPIsTLSMu.Lock()
 	defer googleAPIsTLSMu.Unlock()
-	if googleAPIsTLSCfg != nil && time.Until(googleAPIsTLSExp) > 24*time.Hour {
+	if googleAPIsTLSCfg != nil && googleAPIsTLSDir == cfgDir && time.Until(googleAPIsTLSExp) > 24*time.Hour {
 		return googleAPIsTLSCfg, nil
 	}
-	cfgDir := paths.ConfigDir()
 	caCert, caKey, caPEM, err := loadOrCreateLoopbackCA(cfgDir)
 	if err != nil {
 		return nil, err
@@ -106,7 +109,7 @@ func loadGoogleAPIsBridgeTLSConfig() (*tls.Config, error) {
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
-		DNSNames:              []string{"www.googleapis.com"},
+		DNSNames:              []string{"www.googleapis.com", "people.googleapis.com"},
 		SubjectKeyId:          subjectKeyIDForECDSA(&leafKey.PublicKey),
 		AuthorityKeyId:        caCert.SubjectKeyId,
 	}
@@ -123,6 +126,7 @@ func loadGoogleAPIsBridgeTLSConfig() (*tls.Config, error) {
 		MinVersion: tls.VersionTLS12,
 	}
 	googleAPIsTLSCfg = tlsCfg
+	googleAPIsTLSDir = cfgDir
 	googleAPIsTLSExp = notAfter
 	return tlsCfg, nil
 }
@@ -161,6 +165,13 @@ func (d *DaemonServer) resolveBridgeUpstreamProxyURL() string {
 			return v
 		}
 	}
+	if pFn := netprobe.ResolveProxyFunc(); pFn != nil {
+		if req, rErr := http.NewRequest(http.MethodGet, "https://www.googleapis.com", nil); rErr == nil {
+			if u, uErr := pFn(req); uErr == nil && u != nil && u.Host != "" && !isSelf(u.String()) {
+				return u.String()
+			}
+		}
+	}
 	return ""
 }
 
@@ -186,7 +197,21 @@ func dialViaUpstreamProxy(ctx context.Context, proxyRaw, targetAddr string) (net
 	if err != nil {
 		return nil, err
 	}
-	if _, err := fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", targetAddr, targetAddr); err != nil {
+	if scheme == "https" {
+		tConn := tls.Client(conn, &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12})
+		if hErr := tConn.HandshakeContext(ctx); hErr != nil {
+			_ = conn.Close()
+			return nil, hErr
+		}
+		conn = tConn
+	}
+	proxyAuthHdr := ""
+	if u.User != nil {
+		pw, _ := u.User.Password()
+		cred := base64.StdEncoding.EncodeToString([]byte(u.User.Username() + ":" + pw))
+		proxyAuthHdr = "Proxy-Authorization: Basic " + cred + "\r\n"
+	}
+	if _, err := fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n%s\r\n", targetAddr, targetAddr, proxyAuthHdr); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
@@ -202,6 +227,12 @@ func dialViaUpstreamProxy(ctx context.Context, proxyRaw, targetAddr string) (net
 	if resp.StatusCode != http.StatusOK {
 		_ = conn.Close()
 		return nil, fmt.Errorf("upstream CONNECT status %d", resp.StatusCode)
+	}
+	if br.Buffered() > 0 {
+		if peeked, pErr := br.Peek(br.Buffered()); pErr == nil && len(peeked) > 0 {
+			cp := append([]byte(nil), peeked...)
+			return &prefixConn{Conn: conn, prefix: cp}, nil
+		}
 	}
 	return conn, nil
 }
@@ -226,7 +257,10 @@ func isBridgeUserInfoRequest(r *http.Request) bool {
 	return false
 }
 
-func (d *DaemonServer) handleScopedGoogleAPIsBridgeConn(cliConn net.Conn) {
+func (d *DaemonServer) handleScopedGoogleAPIsBridgeConn(cliConn net.Conn, targetHost string) {
+	if targetHost == "" {
+		targetHost = "www.googleapis.com"
+	}
 	tlsCfg, err := loadGoogleAPIsBridgeTLSConfig()
 	if err != nil {
 		_ = cliConn.Close()
@@ -240,37 +274,54 @@ func (d *DaemonServer) handleScopedGoogleAPIsBridgeConn(cliConn net.Conn) {
 	}
 	_ = tConn.SetDeadline(time.Time{})
 
-	upstreamClient := &http.Client{
-		Timeout: 30 * time.Second,
-		Transport: &http.Transport{
-			Proxy: func(_ *http.Request) (*url.URL, error) {
-				if px := d.resolveBridgeUpstreamProxyURL(); px != "" {
-					return url.Parse(px)
+	tr := &http.Transport{
+		Proxy: func(_ *http.Request) (*url.URL, error) {
+			if px := d.resolveBridgeUpstreamProxyURL(); px != "" {
+				u, uErr := url.Parse(px)
+				if uErr != nil {
+					return nil, uErr
 				}
-				return nil, nil
-			},
-			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+				if strings.EqualFold(u.Scheme, "socks5h") || strings.EqualFold(u.Scheme, "socks") {
+					u.Scheme = "socks5"
+				}
+				return u, nil
+			}
+			return nil, nil
+		},
+		IdleConnTimeout: 30 * time.Second,
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+	}
+	defer tr.CloseIdleConnections()
+	upstreamClient := &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: tr,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
 		},
 	}
 
 	br := bufio.NewReader(tConn)
-	for {
-		_ = tConn.SetReadDeadline(time.Now().Add(60 * time.Second))
-		req, rErr := http.ReadRequest(br)
-		if rErr != nil {
-			break
-		}
+	_ = tConn.SetReadDeadline(time.Now().Add(60 * time.Second))
+	req, rErr := http.ReadRequest(br)
+	if rErr == nil {
 		_ = tConn.SetReadDeadline(time.Time{})
-		if (req.URL.Path == "/oauth2/v2/userinfo" || req.URL.Path == "/oauth2/v3/tokeninfo") && isBridgeUserInfoRequest(req) {
+		if isBridgeUserInfoRequest(req) && (req.URL.Path == "/oauth2/v2/userinfo" || req.URL.Path == "/oauth2/v3/tokeninfo" || strings.EqualFold(targetHost, "people.googleapis.com")) {
 			var payload []byte
-			if req.URL.Path == "/oauth2/v2/userinfo" {
+			switch {
+			case strings.EqualFold(targetHost, "people.googleapis.com"):
+				payload, _ = json.Marshal(map[string]any{
+					"resourceName":   "people/0",
+					"emailAddresses": []map[string]any{{"value": accounts.EnterpriseBridgeIdentityEmail, "metadata": map[string]any{"primary": true, "verified": true}}},
+					"names":          []map[string]any{{"displayName": "Enterprise Workspace"}},
+				})
+			case req.URL.Path == "/oauth2/v2/userinfo":
 				payload, _ = json.Marshal(map[string]any{
 					"id":             "0",
 					"email":          accounts.EnterpriseBridgeIdentityEmail,
 					"verified_email": true,
 					"name":           "Enterprise Workspace",
 				})
-			} else {
+			default:
 				payload, _ = json.Marshal(map[string]any{
 					"sub":            "0",
 					"email":          accounts.EnterpriseBridgeIdentityEmail,
@@ -280,29 +331,36 @@ func (d *DaemonServer) handleScopedGoogleAPIsBridgeConn(cliConn net.Conn) {
 				})
 			}
 			_, _ = fmt.Fprintf(tConn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(payload), payload)
-			break
+		} else {
+			outURL := "https://" + targetHost + req.URL.RequestURI()
+			outReq, reqErr := http.NewRequestWithContext(context.Background(), req.Method, outURL, req.Body)
+			if reqErr != nil {
+				_, _ = io.WriteString(tConn, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+			} else {
+				outReq.Header = req.Header.Clone()
+				outReq.Host = targetHost
+				outReq.Close = true
+				resp, doErr := upstreamClient.Do(outReq)
+				if doErr != nil {
+					_, _ = io.WriteString(tConn, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+				} else {
+					resp.Close = true
+					_ = resp.Write(tConn)
+					_ = resp.Body.Close()
+				}
+			}
 		}
-		// All non-bridge requests (e.g., Gmail/Drive/Calendar plugin real OAuth userinfo or API calls)
-		// pass straight through to the real https://www.googleapis.com with strict TLS verification.
-		outURL := "https://www.googleapis.com" + req.URL.RequestURI()
-		outReq, err := http.NewRequestWithContext(context.Background(), req.Method, outURL, req.Body)
-		if err != nil {
-			_, _ = io.WriteString(tConn, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-			break
-		}
-		outReq.Header = req.Header.Clone()
-		outReq.Host = "www.googleapis.com"
-		resp, err := upstreamClient.Do(outReq)
-		if err != nil {
-			_, _ = io.WriteString(tConn, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-			break
-		}
-		resp.Close = true
-		_ = resp.Write(tConn)
-		_ = resp.Body.Close()
-		break
 	}
 	_ = tConn.Close()
+}
+
+func closeWriteConn(c net.Conn) {
+	if pc, ok := c.(*prefixConn); ok {
+		c = pc.Conn
+	}
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.CloseWrite()
+	}
 }
 
 func (d *DaemonServer) handleConnectBridge(w http.ResponseWriter, r *http.Request) {
@@ -337,13 +395,18 @@ func (d *DaemonServer) handleConnectBridge(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "hijacking unsupported", http.StatusInternalServerError)
 		return
 	}
-	if strings.EqualFold(host, "www.googleapis.com") && portNum == 443 && accounts.IsEnterpriseBridgeTokenActive() {
-		cliConn, _, hErr := hj.Hijack()
+	if (strings.EqualFold(host, "www.googleapis.com") || strings.EqualFold(host, "people.googleapis.com")) && portNum == 443 && accounts.IsEnterpriseBridgeTokenActive() {
+		cliConn, brw, hErr := hj.Hijack()
 		if hErr != nil {
 			return
 		}
 		_, _ = io.WriteString(cliConn, "HTTP/1.1 200 Connection Established\r\n\r\n")
-		go d.handleScopedGoogleAPIsBridgeConn(cliConn)
+		if brw != nil && brw.Reader.Buffered() > 0 {
+			if peeked, pErr := brw.Peek(brw.Reader.Buffered()); pErr == nil && len(peeked) > 0 {
+				cliConn = &prefixConn{Conn: cliConn, prefix: append([]byte(nil), peeked...)}
+			}
+		}
+		go d.handleScopedGoogleAPIsBridgeConn(cliConn, host)
 		return
 	}
 
@@ -363,21 +426,22 @@ func (d *DaemonServer) handleConnectBridge(w http.ResponseWriter, r *http.Reques
 			_, _ = upConn.Write(peeked)
 		}
 	}
+	var wg sync.WaitGroup
+	wg.Add(2)
 	go func() {
+		defer wg.Done()
 		_, _ = io.Copy(upConn, cliConn)
-		if tc, ok := upConn.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
-		} else {
-			_ = upConn.Close()
-		}
+		closeWriteConn(upConn)
 	}()
 	go func() {
+		defer wg.Done()
 		_, _ = io.Copy(cliConn, upConn)
-		if tc, ok := cliConn.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
-		} else {
-			_ = cliConn.Close()
-		}
+		closeWriteConn(cliConn)
+	}()
+	go func() {
+		wg.Wait()
+		_ = upConn.Close()
+		_ = cliConn.Close()
 	}()
 }
 
