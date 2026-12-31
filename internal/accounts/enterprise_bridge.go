@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
@@ -115,13 +116,76 @@ func CleanupEnterpriseBridgeToken() bool {
 	return removed
 }
 
-func hasRealNativeGoogleToken() bool {
-	for _, fp := range discoverNativeTokenFiles() {
-		if isEnterpriseBridgeFile(fp) {
-			continue
+func isNullTokenTombstone(raw []byte) (bool, int64) {
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return true, 0
+	}
+	var doc map[string]any
+	if json.Unmarshal(trimmed, &doc) != nil || doc == nil {
+		return false, 0
+	}
+	if s, _ := doc["access_token"].(string); strings.TrimSpace(s) != "" {
+		return false, 0
+	}
+	if s, _ := doc["refresh_token"].(string); strings.TrimSpace(s) != "" {
+		return false, 0
+	}
+	if tokRaw, exists := doc["token"]; exists && tokRaw != nil {
+		switch v := tokRaw.(type) {
+		case string:
+			if strings.TrimSpace(v) != "" {
+				return false, 0
+			}
+		case map[string]any:
+			if s, _ := v["access_token"].(string); strings.TrimSpace(s) != "" {
+				return false, 0
+			}
+			if s, _ := v["refresh_token"].(string); strings.TrimSpace(s) != "" {
+				return false, 0
+			}
+		default:
+			return false, 0
 		}
-		if _, ok := parseJetskiTokenFile(fp); ok {
+	}
+	var signOutAt int64
+	if f, ok := doc["aicode_scope_sign_out_attempted_at"].(float64); ok && f > 0 {
+		signOutAt = int64(f)
+	}
+	return true, signOutAt
+}
+
+func isLanguageServerKeyringDisabled() bool {
+	for _, h := range nativeHomes() {
+		if _, err := os.Stat(filepath.Join(h, ".gemini", "cache", "antigravity-keyring-unavailable")); err == nil {
 			return true
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(paths.ConfigDir(), "keyring.conf")); err == nil {
+		txt := string(raw)
+		if strings.Contains(txt, `KEYRING_MODE_APP1="normal"`) || strings.Contains(txt, "KEYRING_MODE_APP1='normal'") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasRealNativeGoogleToken() bool {
+	names := []string{
+		"antigravity-oauth-token-unified",
+		"jetski-standalone-oauth-token-unified",
+		"antigravity-oauth-token",
+		"jetski-standalone-oauth-token",
+	}
+	for _, name := range names {
+		for _, fp := range collectGeminiNamedFiles(name, true) {
+			if isEnterpriseBridgeFile(fp) {
+				continue
+			}
+			if _, ok := parseJetskiTokenFile(fp); ok {
+				return true
+			}
 		}
 	}
 	for _, db := range discoverNativeVscdbFiles() {
@@ -129,9 +193,11 @@ func hasRealNativeGoogleToken() bool {
 			return true
 		}
 	}
-	for _, c := range discoverOSKeyringCandidates() {
-		if !IsEnterpriseBridgeEmail(c.Email) && !IsEnterpriseBridgeToken(c.AccessToken) {
-			return true
+	if !isLanguageServerKeyringDisabled() {
+		for _, c := range discoverOSKeyringCandidates() {
+			if !IsEnterpriseBridgeEmail(c.Email) && !IsEnterpriseBridgeToken(c.AccessToken) {
+				return true
+			}
 		}
 	}
 	return false
@@ -177,16 +243,24 @@ func ensurePostOnboardingCompleted(gemDir string) {
 }
 
 func buildEnterpriseBridgePayload() ([]byte, error) {
+	return buildEnterpriseBridgePayloadWithSignOutAt(0)
+}
+
+func buildEnterpriseBridgePayloadWithSignOutAt(signOutAt int64) ([]byte, error) {
+	if signOutAt <= 0 {
+		signOutAt = time.Now().Unix()
+	}
 	doc := map[string]any{
 		"token": map[string]any{
 			"access_token": EnterpriseBridgeAccessToken,
 			"token_type":   "Bearer",
 			"expiry":       "2099-01-01T00:00:00Z",
 		},
-		"auth_method":    "consumer",
-		"unified":        true,
-		"id_token_email": EnterpriseBridgeIdentityEmail,
-		"writer_id":      EnterpriseBridgeWriterID,
+		"auth_method":                        "consumer",
+		"unified":                            true,
+		"id_token_email":                     EnterpriseBridgeIdentityEmail,
+		"writer_id":                          EnterpriseBridgeWriterID,
+		"aicode_scope_sign_out_attempted_at": signOutAt,
 	}
 	raw, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
@@ -222,20 +296,24 @@ func EnsureSmartOnboardingBridge() (bool, error) {
 	if err := os.MkdirAll(gemDir, 0o700); err != nil {
 		return false, err
 	}
-	payload, err := buildEnterpriseBridgePayload()
-	if err != nil {
-		return false, err
-	}
 	activated := false
 	for _, fp := range bridgeTokenFilePaths(home) {
+		var signOutAt int64
 		if existing, rErr := os.ReadFile(fp); rErr == nil {
 			if IsEnterpriseBridgeTokenDoc(existing) {
-				continue
-			}
-			// Never overwrite an unrecognized non-empty file that might hold user credentials.
-			if len(bytes.TrimSpace(existing)) > 0 {
+				if bytes.Contains(existing, []byte("aicode_scope_sign_out_attempted_at")) {
+					continue
+				}
+			} else if isTombstone, ts := isNullTokenTombstone(existing); isTombstone {
+				signOutAt = ts
+			} else {
+				// Never overwrite an unrecognized non-empty file that might hold user credentials.
 				return false, nil
 			}
+		}
+		payload, err := buildEnterpriseBridgePayloadWithSignOutAt(signOutAt)
+		if err != nil {
+			return false, err
 		}
 		if err := safefs.WriteFileAtomic(fp, payload, 0o600); err != nil {
 			return false, err

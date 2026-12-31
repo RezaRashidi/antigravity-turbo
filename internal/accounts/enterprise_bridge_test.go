@@ -132,6 +132,57 @@ func TestSmartOnboardingBridgePreservesRealNativeToken(t *testing.T) {
 	}
 }
 
+func TestSmartOnboardingBridgeRecoversFromAicodeSignOutTombstone(t *testing.T) {
+	home := setupBridgeTestHome(t)
+	gem := filepath.Join(home, ".gemini")
+	tokPath := filepath.Join(gem, "jetski-standalone-oauth-token")
+	if err := os.MkdirAll(filepath.Join(gem, "cache"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate Antigravity v2.43.1 aicode_scope_sign_out null-token tombstone + keyring-unavailable marker.
+	tombstone := `{"token":null,"aicode_scope_sign_out_attempted_at":1798709262}`
+	if err := os.WriteFile(tokPath, []byte(tombstone), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gem, "cache", "antigravity-keyring-unavailable"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Stale legacy copy under ~/.config/antigravity/ must NOT block Smart Auto-Bypass because language_server ignores it.
+	legacyCfgTok := `{"token":{"access_token":"ya29.stale_config_copy","refresh_token":"1//stale_rt","token_type":"Bearer","expiry":"2099-01-01T00:00:00Z"},"email":"user1@example.com"}`
+	if err := os.WriteFile(filepath.Join(home, ".config", "antigravity", "jetski-standalone-oauth-token"), []byte(legacyCfgTok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Healthy account exists in Turbo store.
+	acc := `{"email":"user1@example.com","provider":"google_oauth","is_primary":true,"license_status":"ok","token":{"access_token":"ya29.healthy_acct","refresh_token":"1//healthy_rt"}}`
+	if err := os.WriteFile(filepath.Join(AccountsDir(), "user1@example.com.json"), []byte(acc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	act, err := EnsureSmartOnboardingBridge()
+	if err != nil || !act {
+		t.Fatalf("expected bridge to recover from aicode_scope_sign_out tombstone, got act=%v err=%v", act, err)
+	}
+	raw, err := os.ReadFile(tokPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !IsEnterpriseBridgeTokenDoc(raw) {
+		t.Fatalf("expected valid bridge doc after tombstone recovery, got: %s", string(raw))
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("invalid json in recovered bridge token: %v", err)
+	}
+	if ts, _ := parsed["aicode_scope_sign_out_attempted_at"].(float64); int64(ts) != 1798709262 {
+		t.Fatalf("expected preserved aicode_scope_sign_out_attempted_at=1798709262, got %v", parsed["aicode_scope_sign_out_attempted_at"])
+	}
+	// Legacy config file must remain untouched.
+	cfgGot, _ := os.ReadFile(filepath.Join(home, ".config", "antigravity", "jetski-standalone-oauth-token"))
+	if !strings.Contains(string(cfgGot), "ya29.stale_config_copy") {
+		t.Fatalf("legacy config token file should not be modified")
+	}
+}
+
 func TestSyncPluginSecretsNamespacesLocalOnly(t *testing.T) {
 	_ = setupBridgeTestHome(t)
 	fp := PluginSecretsPath()

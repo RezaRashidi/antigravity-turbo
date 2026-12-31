@@ -23,13 +23,19 @@ test('Onboarding Enterprise button & dual-tab modal are theme-aware and respawn 
     assert.match(css, /\.suite-turbo-floating/);
 });
 
-test('Turbo button has floating fallback mount and Account Selector exposes direct Enterprise shortcut', () => {
+test('Turbo button avoids IDE floating duplicates, delays App floating fallback, and migrates back into topbar', () => {
     const core = read('bin/lib/patch/ui/auto_updater_parts/01_core_theme_and_api.js');
+    const modal = read('bin/lib/patch/ui/auto_updater_parts/06_system_tabs_and_modal.js');
     const sel = read('bin/lib/patch/ui/multi_account_parts/02_selector_render.js');
     const prov = read('bin/lib/patch/ui/auto_updater_parts/05_providers_and_patches_tabs.js');
 
+    assert.match(core, /isTopFrameWindow\(\)/);
+    assert.match(core, /isIdeWindowContext\(\)/);
+    assert.match(core, /_turboFloatingFallbackAllowed && isTopFrameWindow\(\) && !isIdeWindowContext\(\)/);
     assert.match(core, /isFloating:\s*true/);
     assert.match(core, /suite-turbo-floating/);
+    assert.match(modal, /!curWrap\.classList\.contains\('suite-turbo-floating'\)/);
+    assert.match(modal, /_turboFloatingFallbackAllowed\s*=\s*true/);
     assert.match(sel, /id:\s*'agy-acc-ent-direct'/);
     assert.match(sel, /antigravity:open-turbo-tab/);
     assert.match(prov, /resp\.bridge_activated/);
@@ -39,5 +45,5 @@ test('Turbo button has floating fallback mount and Account Selector exposes dire
 test('Patch versions bumped for selector and auto_updater', () => {
     const pv = JSON.parse(read('bin/lib/patch/patch_versions.json'));
     assert.equal(pv.patches.selector.version, '4.1.43');
-    assert.equal(pv.patches.auto_updater.version, '2.0.37');
+    assert.equal(pv.patches.auto_updater.version, '2.0.38');
 });

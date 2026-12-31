@@ -1143,6 +1143,11 @@ const _updaterLifecycleScope = (typeof window !== 'undefined' && window.__Antigr
 
 function startLifecycle() {
     getOrMountButton();
+    const floatingFallbackTimer = setTimeout(() => {
+        _turboFloatingFallbackAllowed = true;
+        getOrMountButton();
+    }, 2500);
+    if (_updaterLifecycleScope) _updaterLifecycleScope.add(() => clearTimeout(floatingFallbackTimer));
     void fetchCheck(false);
     if (!pollTimer) {
         pollTimer = setInterval(() => { if (!document.hidden) void fetchCheck(false); }, 6 * 3600 * 1000);
@@ -1176,8 +1181,10 @@ function startLifecycle() {
     if (typeof MutationObserver === 'function' && (document.body || document.documentElement) && !mountObs) {
         mountObs = new MutationObserver(() => {
             if (document.hidden || mountDebounce) return;
-            if (document.getElementById('suite-turbo-topbar-btn')?.isConnected) return;
-            mountDebounce = setTimeout(() => { mountDebounce = null; getOrMountButton(); }, 300);
+            const curBtn = document.getElementById('suite-turbo-topbar-btn');
+            const curWrap = document.getElementById('suite-turbo-topbar-wrapper');
+            if (curBtn?.isConnected && curWrap && !curWrap.classList.contains('suite-turbo-floating')) return;
+            mountDebounce = setTimeout(() => { mountDebounce = null; getOrMountButton(); }, 250);
         });
         mountObs.observe(document.body || document.documentElement, { childList: true, subtree: true });
         if (_updaterLifecycleScope) _updaterLifecycleScope.add(() => { if (mountObs) { mountObs.disconnect(); mountObs = null; } });

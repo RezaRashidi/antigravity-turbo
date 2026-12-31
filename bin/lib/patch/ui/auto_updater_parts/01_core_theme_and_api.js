@@ -505,6 +505,17 @@ function renderToastSlot() {
     ]));
 }
 
+let _turboFloatingFallbackAllowed = false;
+
+function isTopFrameWindow() {
+    try { return window === window.top; } catch (_) { return false; }
+}
+
+function isIdeWindowContext() {
+    return window.__AGY_UPDATER_TARGET__ === 'ide'
+        || Boolean(document.querySelector('.monaco-workbench, #workbench\\.parts\\.statusbar, .part.statusbar'));
+}
+
 function findTurboMountPoint() {
     const rtlWrap = document.getElementById('rtl-topbar-wrapper');
     if (rtlWrap && rtlWrap.parentElement) return { host: rtlWrap.parentElement, before: rtlWrap.nextElementSibling, isIdeStatus: false, isFloating: false };
@@ -514,31 +525,49 @@ function findTurboMountPoint() {
     if (moreBtn && moreBtn.parentElement) return { host: moreBtn.parentElement, before: moreBtn, isIdeStatus: false, isFloating: false };
     const statusRight = document.querySelector('.part.statusbar .right-items, .part.statusbar .items-container.right-items, [id="workbench.parts.statusbar"] .right-items');
     if (statusRight) return { host: statusRight, before: statusRight.firstElementChild, isIdeStatus: true, isFloating: false };
-    if (document.body) return { host: document.body, before: null, isIdeStatus: false, isFloating: true };
+    if (_turboFloatingFallbackAllowed && isTopFrameWindow() && !isIdeWindowContext() && document.body) {
+        return { host: document.body, before: null, isIdeStatus: false, isFloating: true };
+    }
     return null;
 }
 
 function getOrMountButton() {
     ensureStyles();
-    let wrap = document.getElementById('suite-turbo-topbar-wrapper');
+    const allWraps = Array.from(document.querySelectorAll('#suite-turbo-topbar-wrapper'));
+    for (let i = 1; i < allWraps.length; i++) {
+        try { allWraps[i].remove(); } catch (_) {}
+    }
+    let wrap = allWraps[0] || null;
     let btn = document.getElementById('suite-turbo-topbar-btn');
     const place = findTurboMountPoint();
-    if (btn && btn.isConnected) {
-        if (place && wrap && wrap.classList.contains('suite-turbo-floating') && !place.isFloating) {
-            wrap.classList.remove('suite-turbo-floating');
-            if (place.before && place.before.parentElement === place.host) place.host.insertBefore(wrap, place.before);
-            else place.host.appendChild(wrap);
+    if (!place || !place.host) {
+        if (wrap && wrap.classList.contains('suite-turbo-floating') && (!isTopFrameWindow() || isIdeWindowContext())) {
+            try { wrap.remove(); } catch (_) {}
         }
-        if (btn.dataset.agyHubBound === '1' && !btn.dataset.agyUpdaterSyncBound) {
-            btn.dataset.agyUpdaterSyncBound = '1';
-            btn.addEventListener('click', () => {
-                markBadgeSeen();
-                updateButtonVisual();
-            });
-        }
-        return btn;
+        return null;
     }
-    if (!place || !place.host) return null;
+    const wantKind = place.isFloating ? 'floating' : (place.isIdeStatus ? 'ide' : 'app');
+    if (btn && btn.isConnected && wrap) {
+        const curKind = wrap.dataset.agyMountKind || (wrap.classList.contains('suite-turbo-floating') ? 'floating' : (btn.tagName === 'A' ? 'ide' : 'app'));
+        if (curKind !== wantKind) {
+            try { wrap.remove(); } catch (_) {}
+            wrap = null;
+            btn = null;
+        } else {
+            if (!place.isFloating && wrap.parentElement !== place.host) {
+                if (place.before && place.before.parentElement === place.host) place.host.insertBefore(wrap, place.before);
+                else place.host.appendChild(wrap);
+            }
+            if (btn.dataset.agyHubBound === '1' && !btn.dataset.agyUpdaterSyncBound) {
+                btn.dataset.agyUpdaterSyncBound = '1';
+                btn.addEventListener('click', () => {
+                    markBadgeSeen();
+                    updateButtonVisual();
+                });
+            }
+            return btn;
+        }
+    }
 
     if (!wrap) {
         wrap = domEl('div', {
@@ -546,6 +575,7 @@ function getOrMountButton() {
             className: place.isFloating ? 'suite-turbo-floating' : '',
             style: place.isIdeStatus ? 'display:inline-flex;align-items:center;height:100%;' : 'position:relative;display:inline-flex;align-items:center;app-region:no-drag;',
         });
+        wrap.dataset.agyMountKind = wantKind;
         const bolt = buildBoltSvg(place.isIdeStatus ? 11 : 12);
         const label = domEl('span', { id: 'suite-turbo-label', text: 'Turbo' });
         const dot = domEl('span', { className: 'suite-turbo-dot', id: 'suite-turbo-dot' });
