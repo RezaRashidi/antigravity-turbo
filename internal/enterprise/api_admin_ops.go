@@ -92,6 +92,8 @@ func (h *Hub) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 		TrustedProxyCIDRs     []string     `json:"trusted_proxy_cidrs"`
 		AdminAllowedCIDRs     []string     `json:"admin_allowed_cidrs"`
 		GlobalMaxStreams      *int         `json:"global_max_concurrent_streams"`
+		MaxStreamsPerUpstream *int         `json:"max_streams_per_upstream"`
+		UpstreamUserAgent     *string      `json:"upstream_user_agent"`
 		MaxRequestBodyMB      *int         `json:"max_request_body_mb"`
 		MaxStreamDurationSec  *int         `json:"max_stream_duration_sec"`
 		LedgerRetentionDays   *int         `json:"ledger_retention_days"`
@@ -151,6 +153,21 @@ func (h *Hub) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cfg.GlobalMaxStreams = *in.GlobalMaxStreams
+	}
+	if in.MaxStreamsPerUpstream != nil {
+		if *in.MaxStreamsPerUpstream < 1 || *in.MaxStreamsPerUpstream > 128 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "max_streams_per_upstream must be 1..128"})
+			return
+		}
+		cfg.MaxStreamsPerUpstream = *in.MaxStreamsPerUpstream
+	}
+	if in.UpstreamUserAgent != nil {
+		ua := strings.TrimSpace(*in.UpstreamUserAgent)
+		if !isValidAdminUserAgentOverride(ua) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid upstream_user_agent"})
+			return
+		}
+		cfg.UpstreamUserAgent = ua
 	}
 	if in.MaxRequestBodyMB != nil {
 		if *in.MaxRequestBodyMB < 1 || *in.MaxRequestBodyMB > 64 {

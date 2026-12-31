@@ -43,7 +43,7 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 
 	_, err, _ := quotaFlight.Do(emKey, func() (any, error) {
 		if client == nil {
-			client = codexHTTPClientFromConfig(8 * time.Second)
+			client = googleAccountHTTPClientFromConfig(rec.Email, 8*time.Second)
 		}
 		tok, tErr := RefreshGoogleTokenSingleflight(ctx, client, rec, false)
 		if tErr != nil || tok == "" {
@@ -109,6 +109,16 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 					lcaRestriction = decLCA
 				}
 			}
+		}
+		// Short-circuit immediately when loadCodeAssist already reports TOS/verify restriction
+		// so we never fire fetchAvailableModels, retrieveUserQuotaSummary, or synthetic probes at a restricted account.
+		if !geoBlocked && (lcaRestriction.Reason == "tos_violation" || lcaRestriction.Reason == "verify_required") {
+			MarkAccountUnhealthyDisk(rec.Email, lcaRestriction, "quota")
+			quotaMemMu.Lock()
+			quotaMemCache[emKey] = time.Now()
+			quotaMemMu.Unlock()
+			notifyQuotaUpdated(rec.Email)
+			return nil, nil
 		}
 
 		if proj == "" {

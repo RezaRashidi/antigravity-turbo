@@ -65,6 +65,8 @@ type Hub struct {
 	logger     *slog.Logger
 	hubLog     *HubLogger
 
+	cfgMu         sync.Mutex
+	closing       atomic.Bool
 	cfgPtr        atomic.Pointer[Config]
 	activeStreams atomic.Int64
 	isoPool       *IsolatedUpstreamPool
@@ -153,6 +155,8 @@ func NewHub(ctx context.Context, opts HubOptions) (*Hub, error) {
 		return nil, err
 	}
 	isoPool := NewIsolatedUpstreamPool(store, hubLog)
+	isoPool.SyncRuntimeConfig(cfg)
+	isoPool.SetLearnedUAHook(h.persistLearnedUA)
 	isoPool.SetAccountsUpdatedHook(qe.SetUpstreamAccounts)
 	if initialUp, uErr := store.ListUpstreamAccountsCached(ctx); uErr == nil && len(initialUp) > 0 {
 		qe.SetUpstreamAccounts(initialUp)
@@ -222,11 +226,19 @@ func (h *Hub) Audit() *AuditLogger { return h.audit }
 
 // SaveConfig validates, persists, and atomically swaps the live Hub Config.
 func (h *Hub) SaveConfig(ctx context.Context, cfg Config) error {
+	h.cfgMu.Lock()
+	defer h.cfgMu.Unlock()
+	if cur := h.cfgPtr.Load(); cur != nil && cfg.LearnedClientUA == "" && cur.LearnedClientUA != "" {
+		cfg.LearnedClientUA = cur.LearnedClientUA
+	}
 	if err := h.store.SaveConfig(ctx, cfg); err != nil {
 		return err
 	}
 	cp := cfg
 	h.cfgPtr.Store(&cp)
+	if h.isoPool != nil {
+		h.isoPool.SyncRuntimeConfig(cp)
+	}
 	return nil
 }
 
@@ -415,7 +427,7 @@ func (h *Hub) Start(ctx context.Context) error {
 				c := h.GetConfig()
 				_ = h.store.PruneRetention(gCtx, c.LedgerRetentionDays)
 				_ = h.store.CheckpointWAL(gCtx)
-				if h.isoPool != nil {
+				if h.isoPool != nil && waitBackgroundRefreshJitter(gCtx, 45000) {
 					h.isoPool.RefreshActiveAccountsBackground(gCtx)
 				}
 			}
@@ -463,6 +475,7 @@ func (h *Hub) Shutdown(ctx context.Context) error {
 	if g != nil {
 		_ = g.Wait()
 	}
+	h.stopConfigPersistence()
 	if h.isoPool != nil {
 		h.isoPool.Close()
 	}

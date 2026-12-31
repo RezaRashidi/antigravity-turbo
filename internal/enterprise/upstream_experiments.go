@@ -209,7 +209,12 @@ func (p *IsolatedUpstreamPool) GetExperimentsJSON(ctx context.Context, preferred
 		if err != nil || len(cands) == 0 {
 			return staleCopy, nil
 		}
+		now := time.Now()
+		effUA := p.EffectiveUserAgent()
 		for _, cand := range cands {
+			if _, cooled := p.activeCooldown(cand.ID, "", now); cooled || (cand.CooldownUntil != nil && now.Before(*cand.CooldownUntil)) {
+				continue
+			}
 			tok, tErr := p.getCachedAccessToken(opCtx, cand.ID, false)
 			if tErr != nil || tok == "" {
 				continue
@@ -241,7 +246,7 @@ func (p *IsolatedUpstreamPool) GetExperimentsJSON(ctx context.Context, preferred
 			if !isFetchConfig {
 				req.Header.Set("Content-Type", "application/json")
 			}
-			req.Header.Set("User-Agent", canonicalEnterpriseUA())
+			req.Header.Set("User-Agent", effUA)
 			req.Header.Set("Accept-Encoding", "gzip")
 			if strings.EqualFold(cand.AuthMethod, "consumer") || strings.HasPrefix(cand.ClientID, "884354919052-") || strings.HasPrefix(cand.ClientID, "1071006060591-") {
 				req.Header.Set("X-Aicode-Account-Track", "consumer")
@@ -315,7 +320,12 @@ func (p *IsolatedUpstreamPool) GetPluginsCatalogJSON(ctx context.Context, prefer
 		if err != nil || len(cands) == 0 {
 			return staleCopy, nil
 		}
+		now := time.Now()
+		effUA := p.EffectiveUserAgent()
 		for _, cand := range cands {
+			if _, cooled := p.activeCooldown(cand.ID, "", now); cooled || (cand.CooldownUntil != nil && now.Before(*cand.CooldownUntil)) {
+				continue
+			}
 			tok, tErr := p.getCachedAccessToken(opCtx, cand.ID, false)
 			if tErr != nil || tok == "" {
 				continue
@@ -325,7 +335,7 @@ func (p *IsolatedUpstreamPool) GetPluginsCatalogJSON(ctx context.Context, prefer
 				continue
 			}
 			req.Header.Set("Authorization", "Bearer "+tok)
-			req.Header.Set("User-Agent", canonicalEnterpriseUA())
+			req.Header.Set("User-Agent", effUA)
 			req.Header.Set("Accept-Encoding", "gzip")
 			if strings.EqualFold(cand.AuthMethod, "consumer") || strings.HasPrefix(cand.ClientID, "884354919052-") || strings.HasPrefix(cand.ClientID, "1071006060591-") {
 				req.Header.Set("X-Aicode-Account-Track", "consumer")

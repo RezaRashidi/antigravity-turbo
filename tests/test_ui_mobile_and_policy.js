@@ -83,8 +83,11 @@ test('share server UI deduplicates connected IPs and accounts UI exposes workloa
     assert.equal(rowFallback.children[1].textContent, '203.0.113.10 (WS)');
 
     const accUi = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_parts/03_accounts_and_guards.js'), 'utf8');
-    for (const mode of ['round_robin', 'per_chat', 'per_request', 'workloadDistribution']) {
+    for (const mode of ['per_chat', 'workloadDistribution']) {
         assert.ok(accUi.includes(mode), `missing ${mode} in 03_accounts_and_guards.js`);
+    }
+    for (const removed of ['round_robin', 'per_request']) {
+        assert.ok(!accUi.includes(removed), `cache-breaking mode ${removed} must be removed from 03_accounts_and_guards.js`);
     }
 });
 

@@ -47,13 +47,18 @@ func (d *DaemonServer) upstreamHTTPClient(baseURL string, allowUnauth bool) HTTP
 	return d.upstreamHTTPClientMode(baseURL, allowUnauth, false)
 }
 
-func (d *DaemonServer) upstreamHTTPClientMode(_ string, allowUnauth, disableHTTP2 bool) HTTPDoer {
+func (d *DaemonServer) upstreamHTTPClientMode(baseURL string, allowUnauth, disableHTTP2 bool) HTTPDoer {
+	return d.upstreamHTTPClientForAccount(baseURL, "", allowUnauth, disableHTTP2)
+}
+
+func (d *DaemonServer) upstreamHTTPClientForAccount(_ string, accountKey string, allowUnauth, disableHTTP2 bool) HTTPDoer {
 	if d.upstreamClient != nil {
 		return d.upstreamClient
 	}
 	opts := readActiveProxyClientOptions(allowUnauth)
+	opts.AccountKey = strings.ToLower(strings.TrimSpace(accountKey))
 	opts.DisableHTTP2 = disableHTTP2
-	key := fmt.Sprintf("%s|%v|%v|%v", opts.ProxyURL, opts.AutoProxy, allowUnauth, disableHTTP2)
+	key := fmt.Sprintf("%s|%s|%v|%v|%v", opts.AccountKey, opts.ProxyURL, opts.AutoProxy, allowUnauth, disableHTTP2)
 	d.httpMu.Lock()
 	defer d.httpMu.Unlock()
 	if d.cachedClients != nil {
@@ -68,7 +73,7 @@ func (d *DaemonServer) upstreamHTTPClientMode(_ string, allowUnauth, disableHTTP
 	if d.cachedClients == nil {
 		d.cachedClients = map[string]HTTPDoer{}
 	}
-	if len(d.cachedClients) >= 16 {
+	if len(d.cachedClients) >= 64 {
 		for k, old := range d.cachedClients {
 			if hc, ok := old.(*http.Client); ok {
 				hc.CloseIdleConnections()
@@ -208,7 +213,7 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 			}
 		}
 		candBody := rewriteCloudCodeRequestBodyFast(rawBody, &env, nil, store, subModelOverride, isGen)
-		done, gErr := d.forwardGoogleRaw(w, r, nil, primaryEmail, candBody, reqPath, isModelList, isSSE, store, reqMeta, wd)
+		done, gErr := d.forwardGoogleRaw(w, r, nil, primaryEmail, candBody, rawBody, false, reqPath, isModelList, isSSE, store, reqMeta, wd)
 		if !done {
 			if writeOfflineControlFallback(w, reqPath, store, primaryRec, isModelList) {
 				return
@@ -317,8 +322,13 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 		if resolvedEff != "" && candReq.ReasoningEffort == "" {
 			candReq.ReasoningEffort = resolvedEff
 		}
-		candBody := rewriteCloudCodeRequestBodyFast(rawBody, &env, cand, store, subModelOverride, isGen)
-		done, gErr := d.forwardGoogleRaw(w, r, cand, primaryEmail, candBody, reqPath, isModelList, isSSE, store, candReq, wd)
+		namespaceIDs := shouldNamespaceMultiAccountIDs(cand, store)
+		scopeAcct := ""
+		if namespaceIDs {
+			scopeAcct = cand.Email
+		}
+		candBody := rewriteCloudCodeRequestBodyFastScoped(rawBody, &env, cand, store, subModelOverride, isGen, scopeAcct)
+		done, gErr := d.forwardGoogleRaw(w, r, cand, primaryEmail, candBody, rawBody, namespaceIDs, reqPath, isModelList, isSSE, store, candReq, wd)
 		if isClientCanceled(r.Context(), gErr, wd) {
 			sharegw.MarkCascadeUserCanceled(candReq.CascadeID)
 			return

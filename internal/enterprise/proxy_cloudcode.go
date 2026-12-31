@@ -17,6 +17,9 @@ func (h *Hub) handleCloudCodeProxy(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if h.isoPool != nil {
+		h.isoPool.ObserveClientUserAgent(r.Header.Get("User-Agent"))
+	}
 	cfg := h.GetConfig()
 
 	p := r.URL.Path
@@ -124,7 +127,7 @@ func (h *Hub) serveCountTokensProxy(w http.ResponseWriter, r *http.Request, cfg 
 		UserID:            user.ID,
 		Body:              rawBody,
 		IsGeneration:      false,
-		SkipCooldown:      true,
+		SkipCooldown:      false,
 		PreferredAccounts: cfg.UpstreamAccounts,
 		UpstreamMode:      cfg.UpstreamMode,
 		Headers:           r.Header,

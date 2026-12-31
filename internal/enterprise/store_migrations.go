@@ -219,6 +219,7 @@ func runMigrations(ctx context.Context, db *sql.DB) error {
 		`ALTER TABLE enterprise_quota_profiles ADD COLUMN family_pools_json TEXT NOT NULL DEFAULT '{}'`,
 		`ALTER TABLE enterprise_quota_profiles ADD COLUMN group_rules_json TEXT NOT NULL DEFAULT '{}'`,
 		`ALTER TABLE enterprise_upstream_accounts ADD COLUMN catalog_json TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE enterprise_upstream_accounts ADD COLUMN cooldown_until TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE enterprise_usage_ledger ADD COLUMN uncached_input_tokens INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE enterprise_usage_ledger ADD COLUMN cache_creation_tokens INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE enterprise_usage_ledger ADD COLUMN cache_hit_pct REAL NOT NULL DEFAULT 0`,

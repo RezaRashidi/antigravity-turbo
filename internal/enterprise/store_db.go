@@ -289,6 +289,9 @@ func (s *Store) GetConfig(ctx context.Context) (Config, error) {
 	if strings.TrimSpace(cfg.LogLevel) == "" {
 		cfg.LogLevel = "info"
 	}
+	if cfg.MaxStreamsPerUpstream <= 0 {
+		cfg.MaxStreamsPerUpstream = defaultMaxStreamsPerUpstream
+	}
 	return cfg, nil
 }
 

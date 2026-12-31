@@ -19,15 +19,23 @@ import (
 )
 
 func (d *DaemonServer) googleRefreshHTTPClient() *http.Client {
-	if hc, ok := d.upstreamHTTPClient("https://oauth2.googleapis.com", false).(*http.Client); ok && hc != nil {
+	return d.googleRefreshHTTPClientFor("")
+}
+
+func (d *DaemonServer) googleRefreshHTTPClientFor(accountKey string) *http.Client {
+	if hc, ok := d.upstreamHTTPClientForAccount("https://oauth2.googleapis.com", accountKey, false, false).(*http.Client); ok && hc != nil {
 		return hc
 	}
 	return nil
 }
 
-func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, cand *accounts.RawAccountRecord, prevEmail string, reqBody bodySegments, reqPath string, isModelList, isSSE bool, store *accounts.CachedStore, meta GenerateRequest, wd *StreamWatchdog) (bool, error) {
+func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, cand *accounts.RawAccountRecord, prevEmail string, reqBody bodySegments, rawOrigBody []byte, namespaceIDs bool, reqPath string, isModelList, isSSE bool, store *accounts.CachedStore, meta GenerateRequest, wd *StreamWatchdog) (bool, error) {
 	targetURL := d.getUpstreamOriginForPath(reqPath) + reqPath
 	acctEmail, authHeader, origAuthHeader, preferOrigAuth := d.resolveGoogleForwardAuth(r.Context(), r, cand, reqPath, store)
+	if shouldSinkGoogleTelemetryRPC(reqPath, cand, store, authHeader, origAuthHeader) {
+		writeJSONDaemon(w, http.StatusOK, map[string]any{})
+		return true, nil
+	}
 
 	isGenRPC := strings.Contains(reqPath, "streamGenerateContent") || strings.Contains(reqPath, "generateContent")
 	start := time.Now()
@@ -79,7 +87,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			return true, r.Context().Err()
 		}
 		retry, done, aErr := func() (retry bool, done bool, err error) {
-			client := d.upstreamHTTPClientMode(targetURL, false, disableHTTP2)
+			client := d.upstreamHTTPClientForAccount(targetURL, acctEmail, false, disableHTTP2)
 			reqCtx := r.Context()
 			var cancelReq context.CancelFunc
 			if !isSSE {
@@ -119,6 +127,9 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 				upReq.Header.Set("Content-Type", "application/json")
 			}
 			copySafeNativeLSHeaders(upReq.Header, r.Header)
+			if namespaceIDs {
+				namespaceSwappedAccountHeaders(upReq.Header, acctEmail)
+			}
 			if authHeader != "" {
 				upReq.Header.Set("Authorization", authHeader)
 			}
@@ -157,7 +168,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			}
 			if resp.StatusCode == http.StatusUnauthorized && attempt <= 1 {
 				if candIsOwnedGoogle && attempt == 0 {
-					fresh, rErr := accounts.RefreshGoogleTokenSingleflight(r.Context(), d.googleRefreshHTTPClient(), cand, true)
+					fresh, rErr := accounts.RefreshGoogleTokenSingleflight(r.Context(), d.googleRefreshHTTPClientFor(cand.Email), cand, true)
 					lastRefreshErr = rErr
 					if rErr == nil && fresh != "" && "Bearer "+fresh != authHeader {
 						_ = resp.Body.Close()
@@ -169,7 +180,8 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 					}
 				}
 				if !origAuthRetried && origAuthHeader != "" && origAuthHeader != authHeader {
-					origAuthRetried, usingOrigAuth, authHeader = true, true, origAuthHeader
+					origAuthRetried, usingOrigAuth, authHeader, acctEmail, namespaceIDs = true, true, origAuthHeader, "Primary (Native)", false
+					reqBody, gzipPayload = newRawBodySegments(rawOrigBody), nil
 					_ = resp.Body.Close()
 					return true, false, nil
 				}
@@ -210,7 +222,8 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 					}
 				}
 				if shouldRetryOrigAuthOn403Verify(resp.StatusCode, reqPath, errRaw, origAuthRetried, origAuthHeader, authHeader) {
-					origAuthRetried, usingOrigAuth, authHeader, acctEmail = true, true, origAuthHeader, "Primary (Native)"
+					origAuthRetried, usingOrigAuth, authHeader, acctEmail, namespaceIDs = true, true, origAuthHeader, "Primary (Native)", false
+					reqBody, gzipPayload = newRawBodySegments(rawOrigBody), nil
 					return true, false, nil
 				}
 				if recoverNativeEligibilityHTTPError(w, reqPath, resp.StatusCode, errRaw, cand) || maybeWriteInsufficientScopePassThrough(w, reqPath, resp, errRaw) {
@@ -222,7 +235,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 					resetTS, cd := parse429ResetInfo(errRaw, decision.Cooldown)
 					cappedCD := capRuntime429Cooldown(store, acctEmail, cd)
 					decision.Cooldown = cappedCD
-					if candIsOwnedGoogle && cand.Email != "" {
+					if candIsOwnedGoogle && !usingOrigAuth && cand.Email != "" {
 						accDec := accounts.ClassifyGoogleHTTPStatus(resp.StatusCode, errRaw)
 						accounts.RecordAccountRateLimitDisk(cand.Email, meta.Model, accDec.Message, resetTS, "runtime_proxy", cappedCD)
 					}

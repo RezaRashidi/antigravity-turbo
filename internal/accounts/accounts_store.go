@@ -382,11 +382,9 @@ func ReadRouterPolicy() RouterPolicy {
 		pol.BackgroundModelRouting.AccountID = strings.TrimSpace(parsed.BackgroundModelRouting.AccountID)
 		pol.BackgroundModelRouting.ByProvider = sanitizeBackgroundRuleMap(parsed.BackgroundModelRouting.ByProvider)
 		pol.BackgroundModelRouting.ByAccount = sanitizeBackgroundRuleMap(parsed.BackgroundModelRouting.ByAccount)
-		if parsed.WorkloadDistribution.ImageMode == "round_robin" {
-			pol.WorkloadDistribution.ImageMode = "round_robin"
-		}
+		pol.WorkloadDistribution.ImageMode = "off"
 		if parsed.WorkloadDistribution.ClaudeMode == "per_chat" || parsed.WorkloadDistribution.ClaudeMode == "per_request" {
-			pol.WorkloadDistribution.ClaudeMode = parsed.WorkloadDistribution.ClaudeMode
+			pol.WorkloadDistribution.ClaudeMode = "per_chat"
 		}
 	}
 	return pol
@@ -404,10 +402,10 @@ func WriteRouterPolicy(pol RouterPolicy) error {
 	pol.BackgroundModelRouting.AccountID = strings.TrimSpace(pol.BackgroundModelRouting.AccountID)
 	pol.BackgroundModelRouting.ByProvider = sanitizeBackgroundRuleMap(pol.BackgroundModelRouting.ByProvider)
 	pol.BackgroundModelRouting.ByAccount = sanitizeBackgroundRuleMap(pol.BackgroundModelRouting.ByAccount)
-	if pol.WorkloadDistribution.ImageMode != "round_robin" {
-		pol.WorkloadDistribution.ImageMode = "off"
-	}
-	if pol.WorkloadDistribution.ClaudeMode != "per_chat" && pol.WorkloadDistribution.ClaudeMode != "per_request" {
+	pol.WorkloadDistribution.ImageMode = "off"
+	if pol.WorkloadDistribution.ClaudeMode == "per_request" {
+		pol.WorkloadDistribution.ClaudeMode = "per_chat"
+	} else if pol.WorkloadDistribution.ClaudeMode != "per_chat" {
 		pol.WorkloadDistribution.ClaudeMode = "off"
 	}
 	if err := writeJSONFileAtomic(filepath.Join(AccountsDir(), "router_policy.json"), pol); err != nil {

@@ -142,7 +142,7 @@ func (d *DaemonServer) recordProxyRuntimeSuccess(statusCode int) {
 }
 
 func (d *DaemonServer) discoverForStatusPoll() netprobe.Report {
-	if tgt := d.activeEnterpriseProxyTarget(); tgt.Scope == "enterprise_lan" {
+	if tgt := d.activeEnterpriseProxyTarget(); tgt.Scope == "enterprise_lan" || tgt.Scope == "enterprise_domain" {
 		return netprobe.Discover()
 	}
 	d.proxyMu.Lock()
@@ -195,6 +195,9 @@ func (d *DaemonServer) syncNetworkTopology(rep netprobe.Report) {
 }
 
 func (d *DaemonServer) probeActiveConnectionAsync() {
+	if tgt := d.activeEnterpriseProxyTarget(); tgt.Scope == "enterprise_lan" || tgt.Scope == "enterprise_domain" {
+		return
+	}
 	d.proxyMu.Lock()
 	if d.probeInFlight {
 		d.proxyMu.Unlock()

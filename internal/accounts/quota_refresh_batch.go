@@ -3,6 +3,7 @@ package accounts
 import (
 	"context"
 	"encoding/json"
+	"math/rand/v2"
 	"os"
 	"runtime"
 	"strings"
@@ -33,7 +34,18 @@ func notifyQuotaUpdated(email string) {
 	}
 }
 
-// RefreshLiveAccounts refreshes Google OAuth and Codex/provider accounts concurrently (respecting TTL unless force=true).
+func isBulkRefreshRestrictedStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "tos_violation", "verify_required", "auth_failed":
+		return true
+	default:
+		return false
+	}
+}
+
+// RefreshLiveAccounts refreshes Google OAuth and Codex/provider accounts with bounded concurrency
+// and pacing jitter (respecting TTL unless force=true). Bulk sweeps skip restricted Google accounts
+// so flagged accounts are only probed when explicitly refreshed by email.
 func RefreshLiveAccounts(ctx context.Context, targetEmail string, force bool) error {
 	if isTestProcess() && os.Getenv("ANTIGRAVITY_LIVE_QUOTA_TEST") != "1" {
 		return nil
@@ -44,14 +56,30 @@ func RefreshLiveAccounts(ctx context.Context, targetEmail string, force bool) er
 	}
 	targetLow := strings.ToLower(strings.TrimSpace(targetEmail))
 	g, gCtx := errgroup.WithContext(ctx)
-	g.SetLimit(8)
+	g.SetLimit(2)
+	googleIdx := 0
 	for _, rec := range store.Ordered {
 		r := rec
 		if targetLow != "" && strings.ToLower(r.Email) != targetLow {
 			continue
 		}
 		if r.Provider == "google_oauth" || r.Provider == "" {
+			if targetLow == "" && isBulkRefreshRestrictedStatus(r.LicenseStatus) {
+				continue
+			}
+			idx := googleIdx
+			googleIdx++
 			g.Go(func() error {
+				if targetLow == "" && idx > 0 && !isTestProcess() {
+					jitter := time.Duration(400+rand.IntN(801)) * time.Millisecond
+					t := time.NewTimer(jitter)
+					select {
+					case <-gCtx.Done():
+						t.Stop()
+						return nil
+					case <-t.C:
+					}
+				}
 				_ = RefreshGoogleQuota(gCtx, nil, r, force)
 				return nil
 			})

@@ -305,7 +305,9 @@ func (d *DaemonServer) handleScopedGoogleAPIsBridgeConn(cliConn net.Conn, target
 	req, rErr := http.ReadRequest(br)
 	if rErr == nil {
 		_ = tConn.SetReadDeadline(time.Time{})
-		if isBridgeUserInfoRequest(req) && (req.URL.Path == "/oauth2/v2/userinfo" || req.URL.Path == "/oauth2/v3/tokeninfo" || strings.EqualFold(targetHost, "people.googleapis.com")) {
+		isSimUserInfo := req.URL.Path == "/oauth2/v2/userinfo" || req.URL.Path == "/oauth2/v3/userinfo" || req.URL.Path == "/oauth2/v1/userinfo"
+		isSimTokenInfo := req.URL.Path == "/oauth2/v3/tokeninfo" || req.URL.Path == "/oauth2/v1/tokeninfo"
+		if isBridgeUserInfoRequest(req) && (isSimUserInfo || isSimTokenInfo || strings.EqualFold(targetHost, "people.googleapis.com")) {
 			var payload []byte
 			switch {
 			case strings.EqualFold(targetHost, "people.googleapis.com"):
@@ -314,7 +316,7 @@ func (d *DaemonServer) handleScopedGoogleAPIsBridgeConn(cliConn net.Conn, target
 					"emailAddresses": []map[string]any{{"value": accounts.EnterpriseBridgeIdentityEmail, "metadata": map[string]any{"primary": true, "verified": true}}},
 					"names":          []map[string]any{{"displayName": "Enterprise Workspace"}},
 				})
-			case req.URL.Path == "/oauth2/v2/userinfo":
+			case isSimUserInfo:
 				payload, _ = json.Marshal(map[string]any{
 					"id":             "0",
 					"email":          accounts.EnterpriseBridgeIdentityEmail,
@@ -331,6 +333,10 @@ func (d *DaemonServer) handleScopedGoogleAPIsBridgeConn(cliConn net.Conn, target
 				})
 			}
 			_, _ = fmt.Fprintf(tConn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(payload), payload)
+		} else if isBridgeUserInfoRequest(req) {
+			// Never forward synthetic agy-enterprise-bridge-token to live Google APIs on unsimulated paths.
+			payload := []byte(`{"error":"bridge_token_local_only"}`)
+			_, _ = fmt.Fprintf(tConn, "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(payload), payload)
 		} else {
 			outURL := "https://" + targetHost + req.URL.RequestURI()
 			outReq, reqErr := http.NewRequestWithContext(context.Background(), req.Method, outURL, req.Body)

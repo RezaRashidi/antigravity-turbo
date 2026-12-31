@@ -207,6 +207,9 @@ type Config struct {
 	ProxyHasPassword      bool           `json:"proxy_has_password,omitempty"`
 	LogLevel              string         `json:"log_level,omitempty"`
 	GlobalMaxStreams      int            `json:"global_max_concurrent_streams"`
+	MaxStreamsPerUpstream int            `json:"max_streams_per_upstream,omitempty"`
+	UpstreamUserAgent     string         `json:"upstream_user_agent,omitempty"`
+	LearnedClientUA       string         `json:"learned_client_ua,omitempty"`
 	MaxRequestBodyMB      int            `json:"max_request_body_mb"`
 	MaxStreamDurationSec  int            `json:"max_stream_duration_sec"`
 	LedgerRetentionDays   int            `json:"ledger_retention_days"`
@@ -237,6 +240,7 @@ func DefaultConfig() Config {
 		ProxyMode:             "direct",
 		LogLevel:              "info",
 		GlobalMaxStreams:      32,
+		MaxStreamsPerUpstream: 16,
 		MaxRequestBodyMB:      12,
 		MaxStreamDurationSec:  900,
 		LedgerRetentionDays:   90,

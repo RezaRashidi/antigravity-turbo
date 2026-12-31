@@ -18,13 +18,22 @@ func TestServerModeVoiceWebSocketSubprotocolAndCSP(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
 	// 1. Verify Server Mode CSP permits AudioWorklet data: URI while Guest CSP keeps it blocked
-	if !strings.Contains(serverHTMLCSP, "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data:;") {
+	if !strings.Contains(serverHTMLCSP, "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data:") {
 		t.Fatalf("serverHTMLCSP must allow data: for AudioWorklet module: %s", serverHTMLCSP)
+	}
+	if !strings.Contains(serverHTMLCSP, "https://app-companion-430619.appspot.com") || !strings.Contains(serverHTMLCSP, "base-uri 'self' https://app-companion-430619.appspot.com;") {
+		t.Fatalf("serverHTMLCSP must allow Stitch MCP App viewer origins and base-uri: %s", serverHTMLCSP)
 	}
 	if !strings.Contains(serverHTMLCSP, "worker-src 'self' blob: data:;") {
 		t.Fatalf("serverHTMLCSP worker-src must allow data: for AudioWorklet: %s", serverHTMLCSP)
 	}
-	if !strings.Contains(serverHTMLCSP, "connect-src 'self' blob: ws: wss:;") || !strings.Contains(gatewayHTMLCSP, "connect-src 'self' blob: ws: wss:;") {
+	if !strings.Contains(serverHTMLCSP, "frame-src 'self' blob: data: https:;") {
+		t.Fatalf("serverHTMLCSP frame-src must allow MCP App frames: %s", serverHTMLCSP)
+	}
+	if strings.Contains(gatewayHTMLCSP, "frame-src") {
+		t.Fatalf("guest gatewayHTMLCSP must keep external frame-src blocked: %s", gatewayHTMLCSP)
+	}
+	if !strings.Contains(serverHTMLCSP, "connect-src 'self' blob: ws: wss:") || !strings.Contains(gatewayHTMLCSP, "connect-src 'self' blob: ws: wss:;") {
 		t.Fatalf("HTML CSP connect-src must allow blob: for file downloads: server=%s guest=%s", serverHTMLCSP, gatewayHTMLCSP)
 	}
 	if strings.Contains(gatewayHTMLCSP, "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data:") ||

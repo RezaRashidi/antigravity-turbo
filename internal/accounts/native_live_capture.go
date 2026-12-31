@@ -114,7 +114,7 @@ func CaptureNativeBearerAccount(ctx context.Context, client *http.Client, bearer
 	}
 
 	if client == nil {
-		client = httpClient(5 * time.Second)
+		client = googleAccountHTTPClientFromConfig("native_capture", 5*time.Second)
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

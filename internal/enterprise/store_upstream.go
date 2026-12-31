@@ -25,6 +25,7 @@ type UpstreamAccountView struct {
 	Priority       int               `json:"priority"`
 	LicenseStatus  string            `json:"license_status"`
 	LicenseMessage string            `json:"license_message"`
+	CooldownUntil  *time.Time        `json:"cooldown_until,omitempty"`
 	Quotas         []QuotaBucketView `json:"quotas"`
 	Models         []string          `json:"models"`
 	ModelCount     int               `json:"model_count"`
@@ -123,6 +124,9 @@ func (s *Store) UpsertUpstreamAccount(ctx context.Context, in UpsertUpstreamInpu
 			refresh_token_enc = CASE WHEN excluded.refresh_token_enc != '' THEN excluded.refresh_token_enc ELSE enterprise_upstream_accounts.refresh_token_enc END,
 			token_expiry = CASE WHEN excluded.token_expiry != '' THEN excluded.token_expiry ELSE enterprise_upstream_accounts.token_expiry END,
 			enabled = excluded.enabled,
+			license_status = CASE WHEN excluded.enabled = 1 THEN 'ok' ELSE enterprise_upstream_accounts.license_status END,
+			license_message = CASE WHEN excluded.enabled = 1 THEN '' ELSE enterprise_upstream_accounts.license_message END,
+			cooldown_until = CASE WHEN excluded.enabled = 1 THEN '' ELSE enterprise_upstream_accounts.cooldown_until END,
 			updated_at = excluded.updated_at
 	`, id, email, lbl, strings.TrimSpace(in.Tier), strings.TrimSpace(in.Plan), strings.TrimSpace(in.ProjectID),
 		strings.TrimSpace(in.ClientID), strings.TrimSpace(in.AuthMethod), accEnc, refEnc, expS,
@@ -180,12 +184,12 @@ func (s *Store) GetUpstreamAccessOnlyByID(ctx context.Context, id string) (Secre
 func scanUpstreamView(row interface{ Scan(dest ...any) error }) (*UpstreamAccountView, string, string, string, error) {
 	var v UpstreamAccountView
 	var enabled int
-	var accEnc, refEnc, expS, qJSON, mJSON, creS, updS string
+	var accEnc, refEnc, expS, qJSON, mJSON, creS, updS, cdS string
 	var lastNS sql.NullString
 	err := row.Scan(
 		&v.ID, &v.Email, &v.Label, &v.Tier, &v.Plan, &v.ProjectID, &v.ClientID, &v.AuthMethod,
 		&accEnc, &refEnc, &expS, &enabled, &v.Priority, &v.LicenseStatus, &v.LicenseMessage,
-		&qJSON, &mJSON, &lastNS, &creS, &updS,
+		&cdS, &qJSON, &mJSON, &lastNS, &creS, &updS,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -194,6 +198,11 @@ func scanUpstreamView(row interface{ Scan(dest ...any) error }) (*UpstreamAccoun
 		return nil, "", "", "", err
 	}
 	v.Enabled = enabled != 0
+	if cdS = strings.TrimSpace(cdS); cdS != "" {
+		if t, tErr := time.Parse(time.RFC3339, cdS); tErr == nil {
+			v.CooldownUntil = &t
+		}
+	}
 	_ = json.Unmarshal([]byte(qJSON), &v.Quotas)
 	_ = json.Unmarshal([]byte(mJSON), &v.Models)
 	if v.Quotas == nil {
@@ -216,7 +225,7 @@ func scanUpstreamView(row interface{ Scan(dest ...any) error }) (*UpstreamAccoun
 const upstreamSelectCols = `
 	id, email, label, tier, plan, project_id, client_id, auth_method,
 	access_token_enc, refresh_token_enc, token_expiry, enabled, priority,
-	license_status, license_message, quotas_json, models_json, last_refresh_at, created_at, updated_at
+	license_status, license_message, cooldown_until, quotas_json, models_json, last_refresh_at, created_at, updated_at
 `
 
 // GetUpstreamAccountByEmail fetches one sanitized upstream account view.
@@ -277,8 +286,21 @@ func (s *Store) UpdateUpstreamAccountMeta(ctx context.Context, id string, label 
 		}
 	}
 	if enabled != nil {
-		if _, err := s.writerDB.ExecContext(ctx, `UPDATE enterprise_upstream_accounts SET enabled = ?, updated_at = ? WHERE id = ?`, boolToInt(*enabled), nowS, id); err != nil {
-			return err
+		if *enabled {
+			if _, err := s.writerDB.ExecContext(ctx, `
+				UPDATE enterprise_upstream_accounts
+				SET enabled = 1, cooldown_until = '',
+				    license_status = CASE WHEN license_status IN ('tos_violation','verify_required','auth_failed','no_license') THEN 'ok' ELSE license_status END,
+				    license_message = CASE WHEN license_status IN ('tos_violation','verify_required','auth_failed','no_license') THEN '' ELSE license_message END,
+				    updated_at = ?
+				WHERE id = ?
+			`, nowS, id); err != nil {
+				return err
+			}
+		} else {
+			if _, err := s.writerDB.ExecContext(ctx, `UPDATE enterprise_upstream_accounts SET enabled = 0, updated_at = ? WHERE id = ?`, nowS, id); err != nil {
+				return err
+			}
 		}
 	}
 	if priority != nil && *priority > 0 {
@@ -308,6 +330,39 @@ func (s *Store) UpdateUpstreamTokens(ctx context.Context, id, accessToken, clien
 	return err
 }
 
+// SetUpstreamCooldown persists an account-wide cooldown deadline in SQLite so restarts never wipe quarantine.
+func (s *Store) SetUpstreamCooldown(ctx context.Context, id string, until time.Time) error {
+	cdS := ""
+	if !until.IsZero() {
+		cdS = until.UTC().Format(time.RFC3339)
+	}
+	nowS := time.Now().UTC().Format(time.RFC3339)
+	_, err := s.writerDB.ExecContext(ctx, `UPDATE enterprise_upstream_accounts SET cooldown_until = ?, updated_at = ? WHERE id = ?`, cdS, nowS, id)
+	if err == nil {
+		s.InvalidateUpstreamCache()
+	}
+	return err
+}
+
+// DisableUpstreamAccountWithStatus auto-disables a quarantined upstream account (e.g. tos_violation/invalid_grant)
+// and persists its restriction status and cooldown deadline atomically.
+func (s *Store) DisableUpstreamAccountWithStatus(ctx context.Context, id, status, msg string, until time.Time) error {
+	cdS := ""
+	if !until.IsZero() {
+		cdS = until.UTC().Format(time.RFC3339)
+	}
+	nowS := time.Now().UTC().Format(time.RFC3339)
+	_, err := s.writerDB.ExecContext(ctx, `
+		UPDATE enterprise_upstream_accounts
+		SET enabled = 0, license_status = ?, license_message = ?, cooldown_until = ?, updated_at = ?
+		WHERE id = ?
+	`, status, msg, cdS, nowS, id)
+	if err == nil {
+		s.InvalidateUpstreamCache()
+	}
+	return err
+}
+
 // UpdateUpstreamTelemetry persists refreshed tier, plan, project, health, quotas, and models.
 func (s *Store) UpdateUpstreamTelemetry(ctx context.Context, id, tier, plan, projectID, status, msg string, quotas []QuotaBucketView, models []string) error {
 	nowS := time.Now().UTC().Format(time.RFC3339)
@@ -319,10 +374,11 @@ func (s *Store) UpdateUpstreamTelemetry(ctx context.Context, id, tier, plan, pro
 			plan = CASE WHEN ? != '' THEN ? ELSE plan END,
 			project_id = CASE WHEN ? != '' THEN ? ELSE project_id END,
 			license_status = ?, license_message = ?,
+			cooldown_until = CASE WHEN ? = 'ok' THEN '' ELSE cooldown_until END,
 			quotas_json = ?, models_json = ?,
 			last_refresh_at = ?, updated_at = ?
 		WHERE id = ?
-	`, tier, tier, plan, plan, projectID, projectID, status, msg, string(qB), string(mB), nowS, nowS, id)
+	`, tier, tier, plan, plan, projectID, projectID, status, msg, status, string(qB), string(mB), nowS, nowS, id)
 	if err == nil {
 		s.InvalidateUpstreamCache()
 	}

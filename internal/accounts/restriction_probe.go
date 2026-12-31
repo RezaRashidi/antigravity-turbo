@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"time"
 )
 
 func readAccountPersistentRestriction(email string) (reason, src, until string) {
@@ -60,19 +59,19 @@ func buildTOSProbeBody(project, modelID string) []byte {
 
 // resolvePersistentRestrictionOnRefresh prevents metadata/quota 200 responses from clearing
 // active tos_violation or verify_required locks returned by generation endpoints.
-// Background refreshes within the cooldown window preserve the lock without probing;
-// forced refreshes or expired cooldowns send a minimal generateContent probe via doCC.
+// Background/bulk refreshes (force=false) preserve the lock without probing;
+// only an explicit single-account forced refresh sends a minimal generateContent probe via doCC.
 func resolvePersistentRestrictionOnRefresh(
 	email, proj string,
 	modelIDs []string,
 	force bool,
 	doCC func(path string, body []byte) (int, []byte, error),
 ) (active HealthDecision, preserveReason string) {
-	curReason, _, curUntil := readAccountPersistentRestriction(email)
+	curReason, _, _ := readAccountPersistentRestriction(email)
 	if curReason == "" {
 		return HealthDecision{}, ""
 	}
-	if !force && !isUnhealthyExpired(curUntil, time.Now()) {
+	if !force {
 		return HealthDecision{}, curReason
 	}
 	pCode, pRaw, pErr := doCC("/v1internal:generateContent", buildTOSProbeBody(proj, pickTOSProbeModel(modelIDs)))

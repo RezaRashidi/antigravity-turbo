@@ -127,7 +127,7 @@ func (d *DaemonServer) resolveGoogleForwardAuth(ctx context.Context, r *http.Req
 		acctEmail = cand.Email
 		tok := cand.AccessToken.Raw()
 		if tok == "" || (!cand.Expiry.IsZero() && time.Until(cand.Expiry) < 2*time.Minute) {
-			if fresh, rErr := accounts.RefreshGoogleTokenSingleflight(ctx, d.googleRefreshHTTPClient(), cand, false); rErr == nil && fresh != "" {
+			if fresh, rErr := accounts.RefreshGoogleTokenSingleflight(ctx, d.googleRefreshHTTPClientFor(cand.Email), cand, false); rErr == nil && fresh != "" {
 				tok = fresh
 			}
 		}

@@ -18,15 +18,36 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 )
 
+func isEnterpriseHubActiveInSnap(snap Snapshot) bool {
+	activeTargets := map[string]bool{}
+	for _, em := range []string{snap.ActiveDefault, snap.ActiveApp, snap.ActiveIde} {
+		if low := strings.ToLower(strings.TrimSpace(em)); low != "" {
+			activeTargets[low] = true
+		}
+	}
+	for _, acc := range snap.Accounts {
+		if !strings.EqualFold(strings.TrimSpace(acc.Provider), "enterprise_hub") {
+			continue
+		}
+		if len(activeTargets) == 0 || activeTargets[strings.ToLower(strings.TrimSpace(acc.Email))] {
+			return true
+		}
+	}
+	return false
+}
+
 // ensurePlatformBridgeTrust on Windows either mirrors a healthy consumer Google OAuth account
 // natively (avoiding MITM CA trust completely) or idempotently trusts local_ca.pem in CurrentUser\Root
 // so Go language_server.exe (which ignores SSL_CERT_FILE on Windows) trusts the local CONNECT bridge.
+// When Enterprise Hub is active, personal Google consumer tokens are never mirrored.
 func ensurePlatformBridgeTrust(gemDir string, snap Snapshot) bool {
 	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
 		return false
 	}
-	if mirrored := tryMirrorHealthyGoogleConsumerToken(gemDir, snap); mirrored {
-		return true
+	if !isEnterpriseHubActiveInSnap(snap) {
+		if mirrored := tryMirrorHealthyGoogleConsumerToken(gemDir, snap); mirrored {
+			return true
+		}
 	}
 	trustLocalCAInWindowsUserStore()
 	return false

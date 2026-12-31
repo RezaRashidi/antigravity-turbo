@@ -86,7 +86,9 @@ func pwaIconVersion() string {
 	return iconVerStr
 }
 
-// renderPWABadgePNG produces a transparent-background white silhouette icon for Android status-bar notification badges.
+// renderPWABadgePNG produces a transparent-background silhouette of the Antigravity logo
+// (extracted from the dark official ServerIconPNG) for Android status-bar notification badges.
+// Android uses only the alpha channel and tints the silhouette for light/dark status bars.
 func renderPWABadgePNG(size int) []byte {
 	badgeCacheMu.Lock()
 	defer badgeCacheMu.Unlock()
@@ -94,9 +96,14 @@ func renderPWABadgePNG(size int) []byte {
 		return cached
 	}
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	if len(suiteassets.MasterIconPNG) > 0 {
-		if src, err := png.Decode(bytes.NewReader(suiteassets.MasterIconPNG)); err == nil {
-			pad := int(math.Round(float64(size) * 0.10))
+	srcBytes := suiteassets.ServerIconPNG
+	fromDark := len(srcBytes) > 0
+	if !fromDark {
+		srcBytes = suiteassets.MasterIconPNG
+	}
+	if len(srcBytes) > 0 {
+		if src, err := png.Decode(bytes.NewReader(srcBytes)); err == nil {
+			pad := int(math.Round(float64(size) * 0.08))
 			sb := src.Bounds()
 			sw, sh := sb.Dx(), sb.Dy()
 			dw, dh := size-2*pad, size-2*pad
@@ -111,10 +118,8 @@ func renderPWABadgePNG(size int) []byte {
 						for sy := sy0; sy < sy1; sy++ {
 							for sx := sx0; sx < sx1; sx++ {
 								r, g, b, a := src.At(sx, sy).RGBA()
-								a8 := uint64(a >> 8)
-								lum := uint64((r>>8)*30+(g>>8)*59+(b>>8)*11) / 100
-								aSum += a8
-								lumSum += lum
+								aSum += uint64(a >> 8)
+								lumSum += uint64((r>>8)*30+(g>>8)*59+(b>>8)*11) / 100
 								cnt++
 							}
 						}
@@ -123,7 +128,16 @@ func renderPWABadgePNG(size int) []byte {
 						}
 						avgA := float64(aSum) / float64(cnt)
 						avgLum := float64(lumSum) / float64(cnt)
-						alpha := uint8(math.Min(255, math.Round(math.Min(avgA, avgLum))))
+						var rawAlpha float64
+						if fromDark {
+							// Strip #121317 dark square background (lum ~18) so only the arch logo stays opaque.
+							if avgLum > 30 {
+								rawAlpha = math.Min(avgA, (avgLum-28.0)*2.4)
+							}
+						} else {
+							rawAlpha = math.Min(avgA, 255.0-avgLum)
+						}
+						alpha := uint8(math.Min(255, math.Max(0, math.Round(rawAlpha))))
 						if alpha > 24 {
 							img.SetNRGBA(pad+dx, pad+dy, color.NRGBA{R: 255, G: 255, B: 255, A: alpha})
 						}
@@ -275,7 +289,7 @@ func writeCachedPNG(w http.ResponseWriter, r *http.Request, data []byte) {
 }
 
 func buildServiceWorkerJS() string {
-	assetVer := suiteAssetBundleVersion() + "-" + pwaIconVersion()
+	assetVer := suiteAssetBundleVersion() + "-" + pwaIconVersion() + "-b2"
 	out := strings.ReplaceAll(serverServiceWorkerJS, "__ICON_VER__", fmt.Sprintf("%q", pwaIconVersion()))
 	return strings.ReplaceAll(out, "__ASSET_VER__", fmt.Sprintf("%q", assetVer))
 }

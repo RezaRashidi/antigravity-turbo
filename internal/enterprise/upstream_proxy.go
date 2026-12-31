@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"golang.org/x/net/http2"
 )
@@ -215,7 +214,7 @@ func (p *IsolatedUpstreamPool) TestProxy(ctx context.Context, mode, host string,
 		pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		req, _ := http.NewRequestWithContext(pCtx, http.MethodHead, target, nil)
-		req.Header.Set("User-Agent", accounts.AuthenticUserAgent())
+		req.Header.Set("User-Agent", p.EffectiveUserAgent())
 		resp, dErr := cli.Do(req)
 		if dErr != nil {
 			return false, 0, classifyProxyProbeError(dErr)

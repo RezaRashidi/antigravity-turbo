@@ -6,16 +6,6 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 )
 
-func isImageGenModel(model string) bool {
-	low := strings.ToLower(strings.TrimSpace(model))
-	return low == "image" ||
-		strings.Contains(low, "nano-banana") ||
-		strings.Contains(low, "imagen") ||
-		strings.Contains(low, "-image") ||
-		strings.Contains(low, "_image") ||
-		strings.Contains(low, "image-gen")
-}
-
 func isClaudeSonnetOrOpusModel(model string) bool {
 	low := strings.ToLower(strings.TrimSpace(model))
 	return strings.Contains(low, "claude") && (strings.Contains(low, "sonnet") || strings.Contains(low, "opus"))
@@ -76,8 +66,8 @@ func (d *DaemonServer) eligibleDistributedCandidates(store *accounts.CachedStore
 	return cands
 }
 
-// resolveDistributedPrimary applies optional cross-account WorkloadDistribution for Image Gen and Claude Sonnet/Opus.
-// Returns the chosen primary record, whether distribution took effect, and whether the caller should persist chat binding.
+// resolveDistributedPrimary applies optional chat-level WorkloadDistribution for Claude Sonnet/Opus.
+// Per-request/round-robin rotation is intentionally omitted so conversations stay pinned to preserve Prompt Cache.
 func (d *DaemonServer) resolveDistributedPrimary(
 	store *accounts.CachedStore,
 	model string,
@@ -94,16 +84,8 @@ func (d *DaemonServer) resolveDistributedPrimary(
 		}
 	}
 	wl := store.Policy.WorkloadDistribution
-	if isImageGenModel(model) && wl.ImageMode == "round_robin" {
-		cands := d.eligibleDistributedCandidates(store, model)
-		if len(cands) == 0 {
-			return fallback, false, false
-		}
-		idx := d.imageRR.Add(1) - 1
-		return cands[idx%uint64(len(cands))], true, false
-	}
-	if isClaudeSonnetOrOpusModel(model) && (wl.ClaudeMode == "per_chat" || wl.ClaudeMode == "per_request") {
-		if wl.ClaudeMode == "per_chat" && hasConcreteCascadeBinding(store, cascadeID) {
+	if isClaudeSonnetOrOpusModel(model) && wl.ClaudeMode == "per_chat" {
+		if hasConcreteCascadeBinding(store, cascadeID) {
 			return fallback, false, false
 		}
 		cands := d.eligibleDistributedCandidates(store, model)
@@ -112,7 +94,7 @@ func (d *DaemonServer) resolveDistributedPrimary(
 		}
 		idx := d.claudeRR.Add(1) - 1
 		pick := cands[idx%uint64(len(cands))]
-		return pick, true, wl.ClaudeMode == "per_chat"
+		return pick, true, true
 	}
 	return fallback, false, false
 }

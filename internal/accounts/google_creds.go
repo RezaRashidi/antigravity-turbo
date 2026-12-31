@@ -340,6 +340,7 @@ func tryRefreshGoogleCreds(ctx context.Context, client *http.Client, rt string, 
 		form := url.Values{"client_id": {cred.ClientID}, "client_secret": {cred.ClientSecret}, "refresh_token": {rt}, "grant_type": {"refresh_token"}}
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, googleTokenEndpoint, strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("User-Agent", AuthenticUserAgent())
 		resp, err := client.Do(req)
 		if err != nil {
 			lastErr, lastCode = err, ""

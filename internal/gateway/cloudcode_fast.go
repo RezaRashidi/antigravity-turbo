@@ -182,6 +182,10 @@ func parseCloudCodeEnvelopeFast(r *http.Request, rawBody []byte, store *accounts
 // rewriteCloudCodeRequestBodyFast splices only project/model fields into zero-copy segments of rawBody,
 // never copying or re-marshaling multi-MB contents/tools payloads.
 func rewriteCloudCodeRequestBodyFast(rawBody []byte, env *cloudCodeEnvelope, cand *accounts.RawAccountRecord, store *accounts.CachedStore, modelOverride string, isGen bool) bodySegments {
+	return rewriteCloudCodeRequestBodyFastScoped(rawBody, env, cand, store, modelOverride, isGen, "")
+}
+
+func rewriteCloudCodeRequestBodyFastScoped(rawBody []byte, env *cloudCodeEnvelope, cand *accounts.RawAccountRecord, store *accounts.CachedStore, modelOverride string, isGen bool, sessionScopeAcct string) bodySegments {
 	if len(rawBody) == 0 || env == nil || !env.top.valid {
 		return newRawBodySegments(rawBody)
 	}
@@ -258,6 +262,25 @@ func rewriteCloudCodeRequestBodyFast(rawBody []byte, env *cloudCodeEnvelope, can
 				patches = append(patches, rawBodyPatch{start: sp.start, end: sp.end, repl: quotedMod})
 			} else {
 				topInserts = append(topInserts, append([]byte(`"model":`), quotedMod...))
+			}
+		}
+	}
+
+	if scopeAcct := strings.TrimSpace(sessionScopeAcct); scopeAcct != "" {
+		for _, sk := range []string{"sessionId", "session_id"} {
+			if sp, exists := env.top.fields[sk]; exists {
+				if curSID, ok := rawJSONString(rawBody[sp.start:sp.end]); ok && strings.TrimSpace(curSID) != "" {
+					quotedSID, _ := json.Marshal(hmacMultiAccountUUID(scopeAcct, curSID))
+					patches = append(patches, rawBodyPatch{start: sp.start, end: sp.end, repl: quotedSID})
+				}
+			}
+			if env.hasInner {
+				if sp, exists := env.inner.fields[sk]; exists {
+					if curSID, ok := rawJSONString(rawBody[sp.start:sp.end]); ok && strings.TrimSpace(curSID) != "" {
+						quotedSID, _ := json.Marshal(hmacMultiAccountUUID(scopeAcct, curSID))
+						patches = append(patches, rawBodyPatch{start: sp.start, end: sp.end, repl: quotedSID})
+					}
+				}
 			}
 		}
 	}

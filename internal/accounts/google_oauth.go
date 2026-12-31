@@ -86,7 +86,7 @@ func RefreshGoogleTokenSingleflight(ctx context.Context, client *http.Client, re
 		return curTok, nil
 	}
 	if client == nil {
-		client = codexHTTPClientFromConfig(15 * time.Second)
+		client = googleAccountHTTPClientFromConfig(rec.Email, 15*time.Second)
 	}
 	key := strings.ToLower(rec.Email)
 	refreshFlightMu.Lock()
@@ -273,6 +273,7 @@ func finishGoogleCallbackWithClient(ctx context.Context, client *http.Client, se
 		}
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, googleTokenEndpoint, strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("User-Agent", AuthenticUserAgent())
 		resp, err := client.Do(req)
 		if err != nil {
 			_, _ = errlog.Log(errlog.Record{Source: "go_daemon", Category: "oauth_flow", Phase: "oauth_exchange", Reason: "token_http_transport", Error: err.Error()}, errlog.Options{})
@@ -306,6 +307,7 @@ func finishGoogleCallbackWithClient(ctx context.Context, client *http.Client, se
 	}
 	uReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, googleUserInfoEndpoint, nil)
 	uReq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
+	uReq.Header.Set("User-Agent", AuthenticUserAgent())
 	uResp, err := client.Do(uReq)
 	var email string
 	if err == nil {

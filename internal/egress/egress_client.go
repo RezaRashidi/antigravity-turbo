@@ -41,6 +41,7 @@ func newTransportPool(allowInsecureTestTLS bool) *transportPool {
 
 // ClientOptions configures pooled egress HTTP client transport behavior.
 type ClientOptions struct {
+	AccountKey    string
 	ProxyURL      string
 	AutoProxy     bool
 	Timeout       time.Duration
@@ -172,7 +173,11 @@ func NewHTTPClientOpts(proxyRaw string, timeout time.Duration, allowLoopback, in
 
 // NewHTTPClientWithOptions returns a pooled-transport http.Client configured from ClientOptions.
 func NewHTTPClientWithOptions(opts ClientOptions) (*http.Client, error) {
-	tr, err := clientTransportPool.getWithOpts("client", opts.ProxyURL, opts.AutoProxy, opts.AllowLoopback, opts.InsecureTLS, opts.DisableHTTP2)
+	acctKey := strings.ToLower(strings.TrimSpace(opts.AccountKey))
+	if acctKey == "" {
+		acctKey = "client"
+	}
+	tr, err := clientTransportPool.getWithOpts(acctKey, opts.ProxyURL, opts.AutoProxy, opts.AllowLoopback, opts.InsecureTLS, opts.DisableHTTP2)
 	if err != nil {
 		return nil, err
 	}

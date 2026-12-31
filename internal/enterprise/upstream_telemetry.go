@@ -27,11 +27,16 @@ func (p *IsolatedUpstreamPool) RefreshAccount(ctx context.Context, id string) er
 		return err
 	}
 
+	origin := strings.TrimRight(p.cloudCodeOriginOverride, "/")
+	if origin == "" {
+		origin = cloudCodeDailyOrigin
+	}
+	effUA := p.EffectiveUserAgent()
 	doCC := func(path string, body []byte) (int, []byte, error) {
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, cloudCodeDailyOrigin+path, bytes.NewReader(body))
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, origin+path, bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+tok)
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("User-Agent", canonicalEnterpriseUA())
+		req.Header.Set("User-Agent", effUA)
 		req.Header.Set("Accept-Encoding", "gzip")
 		if strings.EqualFold(sec.View.AuthMethod, "consumer") || strings.HasPrefix(sec.View.ClientID, "884354919052-") || strings.HasPrefix(sec.View.ClientID, "1071006060591-") {
 			req.Header.Set("X-Aicode-Account-Track", "consumer")
@@ -54,47 +59,97 @@ func (p *IsolatedUpstreamPool) RefreshAccount(ctx context.Context, id string) er
 			"platform": canonicalClientPlatform(),
 		},
 	})
-	if code, raw, lErr := doCC("/v1internal:loadCodeAssist", lcaBody); lErr == nil && code == http.StatusOK {
-		if pr := strings.TrimSpace(gjson.GetBytes(raw, "cloudaicompanionProject").String()); pr != "" {
-			proj = pr
+	var lcaStatus, lcaMsg string
+	if code, raw, lErr := doCC("/v1internal:loadCodeAssist", lcaBody); lErr == nil {
+		if code == http.StatusOK {
+			if pr := strings.TrimSpace(gjson.GetBytes(raw, "cloudaicompanionProject").String()); pr != "" {
+				proj = pr
+			}
+			paidID := strings.ToLower(gjson.GetBytes(raw, "paidTier.id").String())
+			paidName := strings.TrimSpace(gjson.GetBytes(raw, "paidTier.name").String())
+			if paidName != "" {
+				plan = paidName
+			}
+			switch {
+			case strings.Contains(paidID, "ultra"):
+				tier = "Ultra"
+			case strings.Contains(paidID, "pro"):
+				tier = "Paid Pro"
+			case paidID != "":
+				tier = paidID
+			case tier == "":
+				tier = "Free"
+			}
+			lcaStatus, lcaMsg = classifyEnterpriseLCARestriction(raw)
+		} else if code >= 400 && !accounts.IsUpstreamProxyOrEdgeBlock(code, raw) {
+			dec := accounts.ClassifyGoogleHTTPStatus(code, raw)
+			if isRestrictedUpstreamLicenseStatus(dec.Reason) {
+				lcaStatus, lcaMsg = dec.Reason, dec.Message
+			}
 		}
-		paidID := strings.ToLower(gjson.GetBytes(raw, "paidTier.id").String())
-		paidName := strings.TrimSpace(gjson.GetBytes(raw, "paidTier.name").String())
-		if paidName != "" {
-			plan = paidName
+	}
+	// Stop immediately on loadCodeAssist TOS/verify/auth restriction so we never hammer follow-up RPCs.
+	if isRestrictedUpstreamLicenseStatus(lcaStatus) {
+		cd := 10 * time.Minute
+		if lcaStatus == "verify_required" {
+			cd = 30 * time.Minute
+		} else if lcaStatus == "tos_violation" {
+			cd = 24 * time.Hour
 		}
-		switch {
-		case strings.Contains(paidID, "ultra"):
-			tier = "Ultra"
-		case strings.Contains(paidID, "pro"):
-			tier = "Paid Pro"
-		case paidID != "":
-			tier = paidID
-		case tier == "":
-			tier = "Free"
+		cdUntil := time.Now().Add(cd)
+		p.setCooldown(id, "", cd)
+		if lcaStatus == "tos_violation" {
+			return p.store.DisableUpstreamAccountWithStatus(ctx, id, lcaStatus, lcaMsg, cdUntil)
 		}
+		_ = p.store.SetUpstreamCooldown(ctx, id, cdUntil)
+		return p.store.UpdateUpstreamTelemetry(ctx, id, tier, plan, proj, lcaStatus, lcaMsg, sec.View.Quotas, sec.View.Models)
 	}
 	if proj == "" {
 		proj = "aicode-consumers"
 	}
 	projBody, _ := json.Marshal(map[string]string{"project": proj})
 
-	var models []string
+	models := sec.View.Models
 	var rawCatalog []byte
-	if mCode, mRaw, mErr := doCC("/v1internal:fetchAvailableModels", projBody); mErr == nil && mCode == http.StatusOK {
-		rawCatalog = mRaw
-		gjson.GetBytes(mRaw, "models").ForEach(func(k, _ gjson.Result) bool {
-			if mid := strings.TrimSpace(k.String()); mid != "" {
-				models = append(models, mid)
+	var mStatus, mMsg string
+	if mCode, mRaw, mErr := doCC("/v1internal:fetchAvailableModels", projBody); mErr == nil {
+		if mCode == http.StatusOK {
+			rawCatalog = mRaw
+			models = nil
+			gjson.GetBytes(mRaw, "models").ForEach(func(k, _ gjson.Result) bool {
+				if mid := strings.TrimSpace(k.String()); mid != "" {
+					models = append(models, mid)
+				}
+				return true
+			})
+		} else if mCode >= 400 && !accounts.IsUpstreamProxyOrEdgeBlock(mCode, mRaw) {
+			dec := accounts.ClassifyGoogleHTTPStatus(mCode, mRaw)
+			if dec.Reason == "tos_violation" {
+				cdUntil := time.Now().Add(24 * time.Hour)
+				p.setCooldown(id, "", 24*time.Hour)
+				return p.store.DisableUpstreamAccountWithStatus(ctx, id, dec.Reason, dec.Message, cdUntil)
 			}
-			return true
-		})
+			if isRestrictedUpstreamLicenseStatus(dec.Reason) {
+				mStatus, mMsg = dec.Reason, dec.Message
+			}
+		}
 	}
 
-	status, msg := "ok", ""
-	var quotas []QuotaBucketView
+	// Preserve prior restriction status, models, and quotas on transient network/edge failures; only mark "ok" on verified HTTP 200.
+	status, msg := sec.View.LicenseStatus, sec.View.LicenseMessage
+	if mStatus != "" {
+		status, msg = mStatus, mMsg
+	} else if status == "" {
+		status = "ok"
+	}
+	quotas := sec.View.Quotas
 	if qCode, qRaw, qErr := doCC("/v1internal:retrieveUserQuotaSummary", projBody); qErr == nil {
 		if qCode == http.StatusOK {
+			if mStatus == "" {
+				status, msg = "ok", ""
+				p.clearCooldown(id)
+			}
+			quotas = nil
 			for _, b := range accounts.ParseQuotaSummaryBuckets(qRaw) {
 				quotas = append(quotas, QuotaBucketView{
 					Family: b.Family, Window: b.Window, Fraction: b.Fraction, Percent: b.Percent,
@@ -105,6 +160,12 @@ func (p *IsolatedUpstreamPool) RefreshAccount(ctx context.Context, id string) er
 		} else if qCode >= 400 && !accounts.IsUpstreamProxyOrEdgeBlock(qCode, qRaw) {
 			dec := accounts.ClassifyGoogleHTTPStatus(qCode, qRaw)
 			status, msg = dec.Reason, dec.Message
+			if dec.Reason == "tos_violation" {
+				cdUntil := time.Now().Add(24 * time.Hour)
+				p.setCooldown(id, "", 24*time.Hour)
+				_ = p.store.DisableUpstreamAccountWithStatus(ctx, id, dec.Reason, dec.Message, cdUntil)
+				return nil
+			}
 		}
 	}
 	if len(rawCatalog) > 0 {
@@ -195,16 +256,21 @@ func (p *IsolatedUpstreamPool) RefreshActiveAccountsBackground(ctx context.Conte
 		return
 	}
 	now := time.Now()
+	polled := 0
 	for _, c := range cands {
-		if !c.Enabled {
-			continue
-		}
-		if c.LicenseStatus == "auth_failed" || c.LicenseStatus == "verify_required" || c.LicenseStatus == "tos_violation" {
+		if !c.Enabled || isRestrictedUpstreamLicenseStatus(c.LicenseStatus) {
 			continue
 		}
 		if _, cooled := p.activeCooldown(c.ID, "", now); cooled {
 			continue
 		}
+		if c.CooldownUntil != nil && now.Before(*c.CooldownUntil) {
+			continue
+		}
+		if polled > 0 && !waitBackgroundRefreshJitter(ctx, 1500) {
+			return
+		}
+		polled++
 		rCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		_ = p.RefreshAccount(rCtx, c.ID)
 		cancel()
@@ -238,9 +304,21 @@ func (p *IsolatedUpstreamPool) GetCatalogJSON(ctx context.Context, preferred []s
 		if err != nil || len(cands) == 0 {
 			return nil, nil
 		}
+		now := time.Now()
+		targetID := ""
+		for _, cand := range cands {
+			if _, cooled := p.activeCooldown(cand.ID, "", now); cooled || (cand.CooldownUntil != nil && now.Before(*cand.CooldownUntil)) {
+				continue
+			}
+			targetID = cand.ID
+			break
+		}
+		if targetID == "" {
+			return nil, nil
+		}
 		rCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
-		_ = p.RefreshAccount(rCtx, cands[0].ID)
+		_ = p.RefreshAccount(rCtx, targetID)
 		raw, _ := p.store.GetFirstHealthyCatalog(rCtx, preferred)
 		if len(raw) > 0 {
 			p.catalogMu.Lock()

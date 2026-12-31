@@ -92,9 +92,10 @@ func TestStateRouterOnlineAndWorkloadDistributionPolicy(t *testing.T) {
 	if updMap["failoverPolicy"] != "manual" || updMap["allowPaidKeyFailover"] != true {
 		t.Fatalf("partial workloadDistribution update clobbered sibling fields: %+v", updMap)
 	}
+	// Legacy imageMode=round_robin must normalize to off; claudeMode=per_chat is preserved.
 	getPol := decodeJSONMap(t, doDaemonReq(t, h, http.MethodGet, "/api/multi-account/failover-policy", tok, nil, nil))
 	wlGet, _ := getPol["workloadDistribution"].(map[string]any)
-	if wlGet["imageMode"] != "round_robin" || wlGet["claudeMode"] != "per_chat" {
+	if wlGet["imageMode"] != "off" || wlGet["claudeMode"] != "per_chat" {
 		t.Fatalf("GET failover-policy returned unexpected workloadDistribution: %+v", wlGet)
 	}
 }
@@ -112,7 +113,7 @@ func TestWorkloadDistributionRoutingModes(t *testing.T) {
 
 	d := NewDaemonServer(DaemonOptions{})
 
-	// 1. Image round-robin alternates user1 <-> user2 without persisting chat binding
+	// 1. Legacy imageMode=round_robin is disabled/normalized to off to preserve cache affinity
 	_ = accounts.WriteRouterPolicy(accounts.RouterPolicy{
 		FailoverPolicy:       "smart",
 		WorkloadDistribution: accounts.WorkloadDistribution{ImageMode: "round_robin", ClaudeMode: "off"},
@@ -123,8 +124,8 @@ func TestWorkloadDistributionRoutingModes(t *testing.T) {
 
 	p1, dist1, persist1 := d.resolveDistributedPrimary(store, "gemini-nano-banana-3", "chat-bound", fallback)
 	p2, dist2, persist2 := d.resolveDistributedPrimary(store, "gemini-3.1-flash-image", "chat-bound", fallback)
-	if !dist1 || !dist2 || persist1 || persist2 || p1.Email == p2.Email {
-		t.Fatalf("expected image round-robin to alternate without persisting binding: (%v,%v,%v) (%v,%v,%v)",
+	if dist1 || dist2 || persist1 || persist2 || p1.Email != fallback.Email || p2.Email != fallback.Email {
+		t.Fatalf("expected image round-robin removed (pinned to fallback): (%v,%v,%v) (%v,%v,%v)",
 			p1.Email, dist1, persist1, p2.Email, dist2, persist2)
 	}
 
@@ -158,31 +159,20 @@ func TestWorkloadDistributionRoutingModes(t *testing.T) {
 		t.Fatalf("expected claude-haiku not distributed")
 	}
 
-	// 3. Claude per_request rotates even when bound, without overwriting binding
+	// 3. Legacy Claude per_request downgrades to per_chat so bound chats stay pinned (never cache-thrashed)
 	_ = accounts.WriteRouterPolicy(accounts.RouterPolicy{
 		FailoverPolicy:       "smart",
 		WorkloadDistribution: accounts.WorkloadDistribution{ImageMode: "off", ClaudeMode: "per_request"},
 	})
 	accounts.InvalidateCache()
 	store = accounts.GetCachedStore()
+	if store.Policy.WorkloadDistribution.ClaudeMode != "per_chat" {
+		t.Fatalf("expected legacy per_request normalized to per_chat, got %q", store.Policy.WorkloadDistribution.ClaudeMode)
+	}
 	r1, dr1, pr1 := d.resolveDistributedPrimary(store, "claude-sonnet-4-6", "chat-bound", fallback)
 	r2, dr2, pr2 := d.resolveDistributedPrimary(store, "claude-opus-4-6", "chat-bound", fallback)
-	if !dr1 || !dr2 || pr1 || pr2 || r1.Email == r2.Email {
-		t.Fatalf("expected per_request to alternate bound chat without rebinding: (%s,%v,%v) (%s,%v,%v)",
+	if dr1 || dr2 || pr1 || pr2 || r1.Email != fallback.Email || r2.Email != fallback.Email {
+		t.Fatalf("expected bound chat to remain pinned after per_request removal: (%s,%v,%v) (%s,%v,%v)",
 			r1.Email, dr1, pr1, r2.Email, dr2, pr2)
-	}
-
-	// 4. Account with 0% image quota is skipped during image distribution
-	seedWorkloadTestAccounts(t, accDir, 0.0)
-	_ = accounts.WriteRouterPolicy(accounts.RouterPolicy{
-		FailoverPolicy:       "smart",
-		WorkloadDistribution: accounts.WorkloadDistribution{ImageMode: "round_robin", ClaudeMode: "off"},
-	})
-	accounts.InvalidateCache()
-	store = accounts.GetCachedStore()
-	imgPick1, _, _ := d.resolveDistributedPrimary(store, "gemini-nano-banana-3", "chat-x", fallback)
-	imgPick2, _, _ := d.resolveDistributedPrimary(store, "gemini-nano-banana-3", "chat-x", fallback)
-	if imgPick1.Email != "user1@example.com" || imgPick2.Email != "user1@example.com" {
-		t.Fatalf("expected 0%% image quota user2 skipped consistently, got %s, %s", imgPick1.Email, imgPick2.Email)
 	}
 }

@@ -120,6 +120,7 @@ func (p *IsolatedUpstreamPool) CompleteGoogleOAuth(ctx context.Context, sessionI
 		}
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, googleOAuthTokenURL, strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("User-Agent", p.EffectiveUserAgent())
 		start := time.Now()
 		resp, err := p.client().Do(req)
 		if err != nil {
@@ -147,6 +148,7 @@ func (p *IsolatedUpstreamPool) CompleteGoogleOAuth(ctx context.Context, sessionI
 	// Fetch account email from Google UserInfo.
 	uReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, googleOAuthUserInfoURL, nil)
 	uReq.Header.Set("Authorization", "Bearer "+tokResp.AccessToken)
+	uReq.Header.Set("User-Agent", p.EffectiveUserAgent())
 	uResp, err := p.client().Do(uReq)
 	if err != nil {
 		p.hubLog.Error("oauth", "google userinfo fetch failed", map[string]any{"proxy": p.ProxySummary(), "error": err.Error()})
@@ -178,6 +180,7 @@ func (p *IsolatedUpstreamPool) CompleteGoogleOAuth(ctx context.Context, sessionI
 	if err != nil {
 		return nil, err
 	}
+	p.InvalidateAccountCache(view.ID)
 	_ = p.RefreshAccount(ctx, view.ID)
 	p.hubLog.Info("oauth", "server Google account connected via OAuth", map[string]any{"email": email, "label": label, "proxy": p.ProxySummary()})
 	return p.store.GetUpstreamAccountByEmail(ctx, email)
@@ -222,6 +225,7 @@ func (p *IsolatedUpstreamPool) ImportAccountJSON(ctx context.Context, rawJSON []
 	if err != nil {
 		return nil, err
 	}
+	p.InvalidateAccountCache(view.ID)
 	_ = p.RefreshAccount(ctx, view.ID)
 	p.hubLog.Info("oauth", "server Google account imported via JSON", map[string]any{"email": email, "label": label, "proxy": p.ProxySummary()})
 	return p.store.GetUpstreamAccountByEmail(ctx, email)

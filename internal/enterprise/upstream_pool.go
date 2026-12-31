@@ -83,6 +83,17 @@ type IsolatedUpstreamPool struct {
 	cloudCodeOriginOverride string
 	aiCodeOriginOverride    string
 
+	uaMu        sync.RWMutex
+	uaOverride  string
+	uaLearned   string
+	onLearnedUA func(ua string)
+
+	slotMu            sync.Mutex
+	maxStreamsPerAcct int
+	acctInFlight      map[string]int
+	slotNotify        chan struct{}
+	slotWaitOverride  time.Duration
+
 	onAccountsUpdated func([]UpstreamAccountView)
 }
 
@@ -90,14 +101,16 @@ type IsolatedUpstreamPool struct {
 func NewIsolatedUpstreamPool(store *Store, hubLog *HubLogger) *IsolatedUpstreamPool {
 	cli, summary, _ := buildUpstreamHTTPClient("direct", "", 0, "", "", 300*time.Second)
 	return &IsolatedUpstreamPool{
-		store:         store,
-		hubLog:        hubLog,
-		httpClient:    cli,
-		proxySummary:  summary,
-		cooldownUntil: map[string]time.Time{},
-		stickyAccount: map[string]stickyEntry{},
-		tokCache:      map[string]*cachedAccessTok{},
-		oauthFlows:    map[string]*pendingOAuthFlow{},
+		store:             store,
+		hubLog:            hubLog,
+		httpClient:        cli,
+		proxySummary:      summary,
+		cooldownUntil:     map[string]time.Time{},
+		stickyAccount:     map[string]stickyEntry{},
+		tokCache:          map[string]*cachedAccessTok{},
+		oauthFlows:        map[string]*pendingOAuthFlow{},
+		maxStreamsPerAcct: defaultMaxStreamsPerUpstream,
+		acctInFlight:      map[string]int{},
 	}
 }
 
@@ -236,11 +249,14 @@ func (p *IsolatedUpstreamPool) getCachedAccessToken(ctx context.Context, acctID 
 		}
 
 		creds := accounts.DiscoverAllGoogleOAuthCreds(sec.View.ClientID)
+		triedPair := map[string]bool{}
 		rejectedCID := map[string]bool{}
 		for _, c := range creds {
-			if rejectedCID[c.ClientID] {
+			pairKey := c.ClientID + "\x00" + c.ClientSecret
+			if triedPair[pairKey] || rejectedCID[c.ClientID] {
 				continue
 			}
+			triedPair[pairKey] = true
 			form := url.Values{
 				"client_id":     {c.ClientID},
 				"client_secret": {c.ClientSecret},
@@ -249,7 +265,7 @@ func (p *IsolatedUpstreamPool) getCachedAccessToken(ctx context.Context, acctID 
 			}
 			req, _ := http.NewRequestWithContext(opCtx, http.MethodPost, googleOAuthTokenURL, strings.NewReader(form.Encode()))
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			req.Header.Set("User-Agent", canonicalEnterpriseUA())
+			req.Header.Set("User-Agent", p.EffectiveUserAgent())
 			resp, rErr := p.client().Do(req)
 			if rErr != nil {
 				p.hubLog.Error("oauth", "upstream OAuth token refresh failed", map[string]any{"account": sec.View.Email, "proxy": p.ProxySummary(), "error": rErr.Error()})
@@ -271,11 +287,12 @@ func (p *IsolatedUpstreamPool) getCachedAccessToken(ctx context.Context, acctID 
 			}
 			oauthErr := strings.ToLower(strings.TrimSpace(gjson.GetBytes(raw, "error").String()))
 			if oauthErr == "invalid_grant" {
-				p.setCooldown(acctID, "", 15*time.Minute)
-				_ = p.store.UpdateUpstreamTelemetry(opCtx, acctID, sec.View.Tier, sec.View.Plan, sec.View.ProjectID, "auth_failed", "OAuth refresh token revoked (invalid_grant)", sec.View.Quotas, sec.View.Models)
+				cdUntil := time.Now().Add(24 * time.Hour)
+				p.setCooldown(acctID, "", 24*time.Hour)
+				_ = p.store.DisableUpstreamAccountWithStatus(opCtx, acctID, "auth_failed", "OAuth refresh token revoked (invalid_grant)", cdUntil)
 				return "", fmt.Errorf("oauth refresh token revoked (invalid_grant)")
 			}
-			if oauthErr == "unauthorized_client" || oauthErr == "invalid_client" {
+			if oauthErr == "unauthorized_client" {
 				rejectedCID[c.ClientID] = true
 			}
 		}
@@ -342,7 +359,7 @@ func (p *IsolatedUpstreamPool) activeOrderedAccounts(ctx context.Context, prefer
 	}
 	out := make([]UpstreamAccountView, 0, len(all))
 	for _, a := range all {
-		if !a.Enabled {
+		if !a.Enabled || isRestrictedUpstreamLicenseStatus(a.LicenseStatus) {
 			continue
 		}
 		if len(prefSet) > 0 && !prefSet[strings.ToLower(a.Email)] && !prefSet[a.ID] {

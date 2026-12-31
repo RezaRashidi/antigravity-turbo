@@ -45,6 +45,8 @@ func canonicalClientPlatform() string {
 		return "DARWIN_AMD64"
 	case "windows/amd64":
 		return "WINDOWS_AMD64"
+	case "windows/arm64":
+		return "WINDOWS_ARM64"
 	case "linux/arm64":
 		return "LINUX_ARM64"
 	default:
@@ -61,8 +63,6 @@ func copySafeEnterpriseLSHeaders(dst, src http.Header, keys *KeyRing, accountID,
 	}
 	exactSafe := []string{
 		"X-Goog-Request-Reason",
-		"X-Aicode-Request-Id",
-		"X-Aicode-Prompt-Id",
 		"X-Vertex-Ai-Llm-Shared-Request-Type",
 	}
 	for _, hdr := range exactSafe {
@@ -70,8 +70,18 @@ func copySafeEnterpriseLSHeaders(dst, src http.Header, keys *KeyRing, accountID,
 			dst.Set(hdr, v)
 		}
 	}
-	if traj := strings.TrimSpace(src.Get("X-Aicode-Trajectory-Id")); traj != "" && keys != nil {
-		dst.Set("X-Aicode-Trajectory-Id", keys.HMACSessionUUID(accountID, userID, traj))
+	if keys != nil {
+		for _, idHdr := range []string{
+			"X-Aicode-Trajectory-Id",
+			"X-Aicode-Conversation-Id",
+			"X-Aicode-Request-Id",
+			"X-Aicode-Prompt-Id",
+			"X-Cloudaicompanion-Trace-Id",
+		} {
+			if v := strings.TrimSpace(src.Get(idHdr)); v != "" {
+				dst.Set(idHdr, keys.HMACSessionUUID(accountID, userID, v))
+			}
+		}
 	}
 	dst.Set("Accept-Language", "en-US")
 }
@@ -94,8 +104,13 @@ func marshalNoEscapeHTML(v any) ([]byte, error) {
 
 // rewriteCloudCodeBodyForAccount normalizes client identity fields (userAgent, metadata, sessionId),
 // strips client-only/snake_case bypass fields, rewrites project ONLY when schema permits,
-// and injects/clamps maxOutputTokens & thinkingBudget while preserving exact unescaped JSON bytes for Prompt Cache.
+// and injects/clamps maxOutputTokens & thinkingBudget while preserving exact unescaped JSON bytes
+// (including thoughtSignature for Gemini 3/4 & Claude tool-calling) for Prompt Cache parity.
 func rewriteCloudCodeBodyForAccount(rawBody []byte, targetProject string, maxOutputCap int, isGen bool, keys *KeyRing, accountID, userID string, convID ...string) []byte {
+	return rewriteCloudCodeBodyForAccountWithUA(rawBody, targetProject, maxOutputCap, isGen, keys, accountID, userID, canonicalEnterpriseUA(), convID...)
+}
+
+func rewriteCloudCodeBodyForAccountWithUA(rawBody []byte, targetProject string, maxOutputCap int, isGen bool, keys *KeyRing, accountID, userID, effectiveUA string, convID ...string) []byte {
 	if len(rawBody) == 0 {
 		return rawBody
 	}
@@ -105,8 +120,17 @@ func rewriteCloudCodeBodyForAccount(rawBody []byte, targetProject string, maxOut
 	}
 	changed := false
 	tp := strings.TrimSpace(targetProject)
+	uaVal := strings.TrimSpace(effectiveUA)
+	if uaVal == "" {
+		uaVal = canonicalEnterpriseUA()
+	}
 
-	for _, stripKey := range []string{"cascadeId", "cloudaicompanionProject", "cloudaicompanion_project", "user_agent"} {
+	for _, stripKey := range []string{
+		"cascadeId", "cascade_id", "conversationId", "conversation_id",
+		"requestId", "request_id", "user_prompt_id", "trajectoryId",
+		"clientMetadata", "client_metadata",
+		"cloudaicompanionProject", "cloudaicompanion_project", "user_agent",
+	} {
 		if _, ok := top[stripKey]; ok {
 			delete(top, stripKey)
 			changed = true
@@ -120,18 +144,19 @@ func rewriteCloudCodeBodyForAccount(rawBody []byte, targetProject string, maxOut
 		}
 	}
 	if _, hasUA := top["userAgent"]; hasUA {
-		uaQ, _ := marshalNoEscapeHTML(canonicalEnterpriseUA())
+		uaQ, _ := marshalNoEscapeHTML(uaVal)
 		top["userAgent"] = json.RawMessage(uaQ)
 		changed = true
 	}
-	if metaRaw, hasMeta := top["metadata"]; hasMeta && len(metaRaw) > 0 {
-		var meta map[string]any
-		if json.Unmarshal(metaRaw, &meta) == nil && meta != nil {
-			meta["ideType"] = "ANTIGRAVITY"
-			meta["platform"] = canonicalClientPlatform()
-			delete(meta, "duetProject")
-			delete(meta, "duet_project")
-			if mb, err := marshalNoEscapeHTML(meta); err == nil {
+	if metaRaw, hasMeta := top["metadata"]; hasMeta {
+		trimmedMeta := bytes.TrimSpace(metaRaw)
+		if len(trimmedMeta) > 0 && trimmedMeta[0] == '{' {
+			// Replace metadata with ONLY canonical server fields so heterogeneous user OS/ideVersion/pluginVersion/cascadeId never leak.
+			canonMeta := map[string]string{
+				"ideType":  "ANTIGRAVITY",
+				"platform": canonicalClientPlatform(),
+			}
+			if mb, err := marshalNoEscapeHTML(canonMeta); err == nil {
 				top["metadata"] = json.RawMessage(mb)
 				changed = true
 			}
@@ -145,15 +170,18 @@ func rewriteCloudCodeBodyForAccount(rawBody []byte, targetProject string, maxOut
 	if reqRaw, ok := top["request"]; ok && len(reqRaw) > 0 {
 		hasInnerProj := tp != "" && (gjson.GetBytes(reqRaw, "project").Exists() || gjson.GetBytes(reqRaw, "cloudaicompanionProject").Exists() || gjson.GetBytes(reqRaw, "cloudaicompanion_project").Exists())
 		hasInnerSess := keys != nil && (gjson.GetBytes(reqRaw, "sessionId").Exists() || gjson.GetBytes(reqRaw, "session_id").Exists() || cid != "")
+		hasInnerMetaLeak := gjson.GetBytes(reqRaw, "cascadeId").Exists() || gjson.GetBytes(reqRaw, "cascade_id").Exists() || gjson.GetBytes(reqRaw, "metadata").Exists() || gjson.GetBytes(reqRaw, "clientMetadata").Exists() || gjson.GetBytes(reqRaw, "client_metadata").Exists() || gjson.GetBytes(reqRaw, "requestId").Exists() || gjson.GetBytes(reqRaw, "request_id").Exists()
 		hasSnakeBypass := gjson.GetBytes(reqRaw, "generation_config").Exists() || gjson.GetBytes(reqRaw, "thinking_config").Exists() || (isGen && gjson.GetBytes(reqRaw, "model").Exists())
 		needCap := isGen && maxOutputCap > 0
-		if hasInnerProj || hasInnerSess || hasSnakeBypass || needCap {
+		if hasInnerProj || hasInnerSess || hasInnerMetaLeak || hasSnakeBypass || needCap {
 			var inner map[string]json.RawMessage
 			if json.Unmarshal(reqRaw, &inner) == nil && inner != nil {
 				if isGen {
 					delete(inner, "model")
 				}
-				delete(inner, "cloudaicompanion_project")
+				for _, k := range []string{"cloudaicompanion_project", "cascadeId", "cascade_id", "metadata", "clientMetadata", "client_metadata", "requestId", "request_id"} {
+					delete(inner, k)
+				}
 				if hasInnerProj {
 					quoted, _ := marshalNoEscapeHTML(tp)
 					if _, exists := inner["project"]; exists {

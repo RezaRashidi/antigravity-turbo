@@ -8,10 +8,7 @@ function renderAccountsTab(turboState, nodes) {
     const wlDist = policyObj.workloadDistribution && typeof policyObj.workloadDistribution === 'object'
         ? policyObj.workloadDistribution
         : {};
-    const imageDistMode = wlDist.imageMode === 'round_robin' ? 'round_robin' : 'off';
-    const claudeDistMode = (wlDist.claudeMode === 'per_chat' || wlDist.claudeMode === 'per_request')
-        ? wlDist.claudeMode
-        : 'off';
+    const claudeDistMode = wlDist.claudeMode === 'per_chat' ? 'per_chat' : 'off';
     const accList = lastAccState?.accounts || [];
     const activeEmail = lastAccState?.active_default || '';
     const isSharedScope = (typeof lastAccState?.shared_app_ide === 'boolean')
@@ -155,7 +152,7 @@ function renderAccountsTab(turboState, nodes) {
     async function saveWorkloadDist(patch, okMsg) {
         if (wlUpdating) return;
         wlUpdating = true;
-        const nextWl = { imageMode: imageDistMode, claudeMode: claudeDistMode, ...patch };
+        const nextWl = { imageMode: 'off', claudeMode: claudeDistMode, ...patch };
         let r = await postMultiAccount('failover-policy', { workloadDistribution: nextWl });
         if (!r || !r.ok) {
             r = await postTurbo('failover-policy', { workloadDistribution: nextWl });
@@ -174,18 +171,6 @@ function renderAccountsTab(turboState, nodes) {
         showToast(okMsg, 'ok');
         renderModalBody();
     }
-    const imgOffBtn = domEl('button', {
-        className: imageDistMode === 'off' ? 'tb-btn' : 'tb-btn sec',
-        type: 'button',
-        text: 'Default',
-        onclick: () => saveWorkloadDist({ imageMode: 'off' }, 'Image requests now follow active/bound account'),
-    });
-    const imgRrBtn = domEl('button', {
-        className: imageDistMode === 'round_robin' ? 'tb-btn' : 'tb-btn sec',
-        type: 'button',
-        text: 'Round-Robin',
-        onclick: () => saveWorkloadDist({ imageMode: 'round_robin' }, 'Image generation now distributes round-robin across accounts'),
-    });
     const claudeOffBtn = domEl('button', {
         className: claudeDistMode === 'off' ? 'tb-btn' : 'tb-btn sec',
         type: 'button',
@@ -197,12 +182,6 @@ function renderAccountsTab(turboState, nodes) {
         type: 'button',
         text: 'Per Chat',
         onclick: () => saveWorkloadDist({ claudeMode: 'per_chat' }, 'New Claude Sonnet/Opus chats now rotate across accounts'),
-    });
-    const claudeReqBtn = domEl('button', {
-        className: claudeDistMode === 'per_request' ? 'tb-btn' : 'tb-btn sec',
-        type: 'button',
-        text: 'Per Request',
-        onclick: () => saveWorkloadDist({ claudeMode: 'per_request' }, 'Every Claude Sonnet/Opus request now rotates across accounts'),
     });
 
     const primAcc = accList.find((x) => x.is_primary);
@@ -245,20 +224,14 @@ function renderAccountsTab(turboState, nodes) {
         ]),
         domEl('div', { className: 'tb-row', style: 'justify-content:space-between;gap:10px;flex-wrap:wrap;' }, [
             domEl('div', { style: 'min-width:0;flex:1 1 220px;max-width:100%;' }, [
-                domEl('div', { text: 'Workload Distribution (Cross-Account)', style: 'font-weight:600;font-size:13px;' }),
-                domEl('div', { text: 'Spread Image Generation & Claude Sonnet/Opus across eligible Google accounts without affecting chat state.', style: 'font-size:12px;color:var(--tb-muted);' }),
+                domEl('div', { text: 'Workload Distribution (Per-Chat)', style: 'font-weight:600;font-size:13px;' }),
+                domEl('div', { text: 'Assign new Claude Sonnet/Opus chats across eligible Google accounts while keeping each chat pinned to preserve Prompt Cache.', style: 'font-size:12px;color:var(--tb-muted);' }),
             ]),
             domEl('div', { style: 'display:flex;gap:12px;flex-wrap:wrap;align-items:center;' }, [
-                domEl('div', { style: 'display:flex;gap:5px;flex-wrap:wrap;align-items:center;' }, [
-                    domEl('span', { text: 'Image Gen:', style: 'font-size:12px;color:var(--tb-muted);font-weight:600;' }),
-                    imgOffBtn,
-                    imgRrBtn,
-                ]),
                 domEl('div', { style: 'display:flex;gap:5px;flex-wrap:wrap;align-items:center;' }, [
                     domEl('span', { text: 'Claude (Sonnet/Opus):', style: 'font-size:12px;color:var(--tb-muted);font-weight:600;' }),
                     claudeOffBtn,
                     claudeChatBtn,
-                    claudeReqBtn,
                 ]),
             ]),
         ]),

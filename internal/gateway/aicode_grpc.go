@@ -42,8 +42,12 @@ func inferGRPCClientTarget(r *http.Request) string {
 }
 
 func isGRPCHopHeader(k string) bool {
-	switch strings.ToLower(k) {
-	case "connection", "proxy-connection", "keep-alive", "transfer-encoding", "upgrade", "host", "te", "content-length", "trailer":
+	low := strings.ToLower(strings.TrimSpace(k))
+	if strings.HasPrefix(low, "x-agy-") {
+		return true
+	}
+	switch low {
+	case "connection", "proxy-connection", "keep-alive", "transfer-encoding", "upgrade", "host", "te", "content-length", "trailer", "cookie":
 		return true
 	default:
 		return false
@@ -92,10 +96,12 @@ func (d *DaemonServer) handleAiCodeGRPC(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	grpcAcctKey := ""
 	if cand := resolveActiveGoogleAccount(store, clientTarget); cand != nil {
+		grpcAcctKey = cand.Email
 		tok := cand.AccessToken.Raw()
 		if tok == "" || (!cand.Expiry.IsZero() && time.Until(cand.Expiry) < 2*time.Minute) {
-			if fresh, rErr := accounts.RefreshGoogleTokenSingleflight(r.Context(), d.googleRefreshHTTPClient(), cand, false); rErr == nil && fresh != "" {
+			if fresh, rErr := accounts.RefreshGoogleTokenSingleflight(r.Context(), d.googleRefreshHTTPClientFor(cand.Email), cand, false); rErr == nil && fresh != "" {
 				tok = fresh
 			}
 		}
@@ -105,12 +111,16 @@ func (d *DaemonServer) handleAiCodeGRPC(w http.ResponseWriter, r *http.Request) 
 		if upReq.Header.Get("X-Aicode-Account-Track") == "" && accounts.NeedsConsumerAccountTrack(cand) {
 			upReq.Header.Set("X-Aicode-Account-Track", "consumer")
 		}
+		if shouldNamespaceMultiAccountIDs(cand, store) {
+			namespaceSwappedAccountHeaders(upReq.Header, cand.Email)
+		}
 	} else if accounts.IsEnterpriseBridgeToken(extractBearerToken(upReq.Header.Get("Authorization"))) {
 		writeGRPCUnimplemented(w, "aicode gRPC skipped for local onboarding bridge")
 		return
 	}
+	upReq.Header.Set("User-Agent", normalizeAntigravityUA(r.Header.Get("User-Agent")))
 
-	client := d.upstreamHTTPClientMode(targetURL, false, false)
+	client := d.upstreamHTTPClientForAccount(targetURL, grpcAcctKey, false, false)
 	resp, err := client.Do(upReq)
 	if err != nil {
 		_, _ = errlog.Log(errlog.Record{

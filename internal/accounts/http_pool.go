@@ -117,30 +117,72 @@ func ResetProxyTransportPools() {
 	codexDirectTransport.CloseIdleConnections()
 }
 
+func directAccountHTTPClient(acctScope string, timeout time.Duration) *http.Client {
+	if acctScope == "" {
+		return &http.Client{Timeout: timeout, Transport: codexDirectTransport}
+	}
+	poolKey := "direct|" + acctScope
+	transportPoolMu.Lock()
+	if tr, ok := codexTransportPool[poolKey]; ok {
+		transportPoolMu.Unlock()
+		return &http.Client{Timeout: timeout, Transport: tr}
+	}
+	transportPoolMu.Unlock()
+	tr := &http.Transport{
+		Proxy:               nil,
+		MaxIdleConns:        8,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     60 * time.Second,
+	}
+	transportPoolMu.Lock()
+	if existing, ok := codexTransportPool[poolKey]; ok {
+		transportPoolMu.Unlock()
+		return &http.Client{Timeout: timeout, Transport: existing}
+	}
+	if len(codexTransportPool) >= 32 {
+		for _, old := range codexTransportPool {
+			if old != nil {
+				old.CloseIdleConnections()
+			}
+		}
+		clear(codexTransportPool)
+	}
+	codexTransportPool[poolKey] = tr
+	transportPoolMu.Unlock()
+	return &http.Client{Timeout: timeout, Transport: tr}
+}
+
 func codexHTTPClientFromConfig(timeout time.Duration) *http.Client {
+	return googleAccountHTTPClientFromConfig("", timeout)
+}
+
+// googleAccountHTTPClientFromConfig returns an http.Client whose http.Transport is isolated per accountKey
+// so distinct Google OAuth accounts never share one persistent HTTP/2 TCP/TLS socket during OAuth/quota calls.
+func googleAccountHTTPClientFromConfig(accountKey string, timeout time.Duration) *http.Client {
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
+	acctScope := strings.ToLower(strings.TrimSpace(accountKey))
 	mode, proxyStr := readProxyModeAndURL()
 	if mode == "direct" || mode == "tun" {
-		return &http.Client{Timeout: timeout, Transport: codexDirectTransport}
+		return directAccountHTTPClient(acctScope, timeout)
 	}
 	var pFn func(*http.Request) (*url.URL, error)
 	var poolKey string
 	if proxyStr == "" {
 		pFn = netprobe.ResolveProxyFunc()
 		if pFn == nil {
-			return &http.Client{Timeout: timeout, Transport: codexDirectTransport}
+			return directAccountHTTPClient(acctScope, timeout)
 		}
 		sig, _ := netprobe.ResolveProxySignatureAndAddrs(pFn)
-		poolKey = "auto|" + sig
+		poolKey = "auto|" + sig + "|" + acctScope
 	} else {
 		u, perr := url.Parse(proxyStr)
 		if perr != nil || u.Host == "" {
 			return &http.Client{Timeout: timeout, Transport: sharedDefaultTransport}
 		}
 		pFn = http.ProxyURL(u)
-		poolKey = "manual|" + proxyStr
+		poolKey = "manual|" + proxyStr + "|" + acctScope
 	}
 
 	transportPoolMu.Lock()
@@ -151,16 +193,20 @@ func codexHTTPClientFromConfig(timeout time.Duration) *http.Client {
 	transportPoolMu.Unlock()
 
 	tr := &http.Transport{
-		MaxIdleConns:        32,
+		MaxIdleConns:        16,
 		MaxIdleConnsPerHost: 8,
-		IdleConnTimeout:     90 * time.Second,
+		IdleConnTimeout:     60 * time.Second,
 	}
 	if err := netprobe.ConfigureTransportProxy(tr, pFn, netprobe.SafeDialOptions{Timeout: 15 * time.Second}); err != nil {
 		return &http.Client{Timeout: timeout, Transport: sharedDefaultTransport}
 	}
 
 	transportPoolMu.Lock()
-	if len(codexTransportPool) >= 16 {
+	if existing, ok := codexTransportPool[poolKey]; ok {
+		transportPoolMu.Unlock()
+		return &http.Client{Timeout: timeout, Transport: existing}
+	}
+	if len(codexTransportPool) >= 32 {
 		for _, old := range codexTransportPool {
 			if old != nil {
 				old.CloseIdleConnections()
