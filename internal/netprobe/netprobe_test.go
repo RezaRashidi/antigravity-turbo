@@ -206,3 +206,45 @@ func TestIsLoopbackEnvProxyAlive(t *testing.T) {
 		t.Fatalf("expected remote env proxy to stay allowed without local dial")
 	}
 }
+
+func TestVerifyLocalHTTPProxyRejectsNonProxyAPIs(t *testing.T) {
+	// Simulate Mihomo external-controller REST API replying 405 Method Not Allowed to CONNECT.
+	apiLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = apiLn.Close() }()
+	go func() {
+		conn, aErr := apiLn.Accept()
+		if aErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		var buf [256]byte
+		_, _ = conn.Read(buf[:])
+		_, _ = conn.Write([]byte("HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n"))
+	}()
+	if ok, _ := verifyLocalHTTPProxy(apiLn.Addr().String()); ok {
+		t.Fatalf("expected 405 Method Not Allowed server to be rejected as HTTP proxy")
+	}
+
+	// Simulate real HTTP proxy requiring auth (407 Proxy Authentication Required).
+	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = proxyLn.Close() }()
+	go func() {
+		conn, aErr := proxyLn.Accept()
+		if aErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		var buf [256]byte
+		_, _ = conn.Read(buf[:])
+		_, _ = conn.Write([]byte("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n"))
+	}()
+	if ok, auth := verifyLocalHTTPProxy(proxyLn.Addr().String()); !ok || !auth {
+		t.Fatalf("expected 407 HTTP proxy to be accepted with needsAuth=true, got ok=%v auth=%v", ok, auth)
+	}
+}

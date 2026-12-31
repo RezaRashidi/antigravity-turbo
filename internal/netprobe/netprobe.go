@@ -129,6 +129,50 @@ func sniffLocalProxyProtocol(addr, defaultScheme string) (scheme string, needsAu
 	return scheme, false
 }
 
+// verifyLocalHTTPProxy rejects non-proxy HTTP APIs/servers (e.g. Mihomo external-controller,
+// Prometheus, or local web apps on 8080) that immediately reply 405/404/501/3xx to HTTP CONNECT.
+func verifyLocalHTTPProxy(addr string) (ok bool, needsAuth bool) {
+	conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+	if err != nil {
+		return false, false
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(200 * time.Millisecond))
+	if _, err := conn.Write([]byte("CONNECT invalid.invalid:443 HTTP/1.1\r\nHost: invalid.invalid:443\r\n\r\n")); err != nil {
+		return false, false
+	}
+	var buf [128]byte
+	n, rErr := conn.Read(buf[:])
+	if n == 0 {
+		if ne, isNet := rErr.(net.Error); isNet && ne.Timeout() {
+			// Real proxies attempting upstream DNS for invalid.invalid may exceed 200ms; REST APIs reply 405 in <1ms.
+			return true, false
+		}
+		return false, false
+	}
+	line := string(buf[:n])
+	if idx := strings.IndexByte(line, '\n'); idx >= 0 {
+		line = line[:idx]
+	}
+	parts := strings.Fields(strings.TrimSpace(line))
+	if len(parts) < 2 || !strings.HasPrefix(strings.ToUpper(parts[0]), "HTTP/") {
+		return false, false
+	}
+	code, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return false, false
+	}
+	switch code {
+	case http.StatusProxyAuthRequired:
+		return true, true
+	case http.StatusMethodNotAllowed, http.StatusNotFound, http.StatusNotImplemented,
+		http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return false, false
+	default:
+		return true, false
+	}
+}
+
 func probeLocalPorts() []Candidate {
 	results := make([]*Candidate, len(commonLocalPorts))
 	var wg sync.WaitGroup
@@ -145,6 +189,13 @@ func probeLocalPorts() []Candidate {
 			if err == nil {
 				_ = conn.Close()
 				scheme, needsAuth := sniffLocalProxyProtocol(addr, it.Scheme)
+				if scheme == "http" {
+					isProxy, httpAuth := verifyLocalHTTPProxy(addr)
+					if !isProxy {
+						return
+					}
+					needsAuth = needsAuth || httpAuth
+				}
 				lbl := it.Label
 				if needsAuth && !strings.Contains(strings.ToLower(lbl), "auth") {
 					lbl += " [auth]"
