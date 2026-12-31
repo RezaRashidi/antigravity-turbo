@@ -1085,6 +1085,7 @@ function openUpdaterModal() {
         destroyRtlFontAutocompletes();
         stopCodexOAuthPoll();
         stopSelfUpdatePoll();
+        if (typeof stopNetLabPoll === 'function') stopNetLabPoll();
         revokeMediaTestURLs();
         if (errAutoTimer) { clearInterval(errAutoTimer); errAutoTimer = null; errAutoEnabled = false; }
         lastModalPollSig = '';
@@ -1213,6 +1214,7 @@ function startLifecycle() {
             stopFastPoll();
             stopCodexOAuthPoll();
             stopSelfUpdateTimers();
+            if (typeof stopNetLabPoll === 'function') stopNetLabPoll();
             _updaterLifecycleScope.dispose();
         }, { once: true });
     } else {

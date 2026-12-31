@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/egress"
@@ -76,9 +77,10 @@ func TestNetLabChaosProxyBenchmarkAndTuningEndToEnd(t *testing.T) {
 		t.Fatalf("expected Excellent grade on clean local loopback, got %v (full=%v)", rec, cleanRep)
 	}
 
-	// 3. Chaos benchmark simulates latency + WS drop and recovers cleanly.
+	// 3. Chaos benchmark with heavy BlackoutMs finishes quickly (single capped blackout) and recovers WS cleanly.
+	benchStart := time.Now()
 	chaosRep := decodeJSONMap(t, doDaemonReq(t, d.Handler(), http.MethodPost, "/api/turbo/net-lab/run", tok, map[string]any{
-		"samples":           2,
+		"samples":           3,
 		"timeoutSec":        6,
 		"useChaos":          true,
 		"includeH2Compare":  true,
@@ -87,15 +89,24 @@ func TestNetLabChaosProxyBenchmarkAndTuningEndToEnd(t *testing.T) {
 		"streamBytesKB":     16,
 		"testTargetUrl":     up.URL,
 		"chaos": map[string]any{
-			"preset":         "mobile_jitter",
+			"preset":         "blackout_freeze",
 			"latencyMs":      30,
 			"jitterMs":       20,
+			"blackoutMs":     6000,
 			"wsDropEverySec": 10,
 			"autoStopMin":    5,
 		},
 	}, nil))
+	if elapsed := time.Since(benchStart); elapsed > 8*time.Second {
+		t.Fatalf("chaos benchmark with 6s blackout took too long (%v); expected bounded benchmark blackout", elapsed)
+	}
 	if used, _ := chaosRep["usedChaos"].(bool); !used {
 		t.Fatalf("expected usedChaos=true, got %v", chaosRep)
+	}
+	chaosRec, _ := chaosRep["recommendation"].(map[string]any)
+	chaosTun, _ := chaosRec["recommendedTuning"].(map[string]any)
+	if hdrSec, _ := chaosTun["headerTimeoutSec"].(float64); hdrSec < 65 {
+		t.Fatalf("expected blackout analyzer to recommend headerTimeoutSec>=65, got %v", chaosTun)
 	}
 	wsMap, _ := chaosRep["websocket"].(map[string]any)
 	if drops, _ := wsMap["simulatedDrops"].(float64); drops < 1 {

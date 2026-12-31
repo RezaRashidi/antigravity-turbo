@@ -53,6 +53,7 @@ type chaosProxyInstance struct {
 	upstreamProxy string
 	upstreamLabel string
 	allowLoopback bool
+	benchmarkMode bool
 	startedAt     time.Time
 	expiresAt     time.Time
 	stopTimer     *time.Timer
@@ -87,6 +88,10 @@ func activeChaosRouterProxyURL() string {
 }
 
 func startChaosProxyInstance(cfg ChaosConfig, upstreamProxy, upstreamLabel string, allowLoopback bool) (*chaosProxyInstance, error) {
+	return startChaosProxyInstanceWithMode(cfg, upstreamProxy, upstreamLabel, allowLoopback, false)
+}
+
+func startChaosProxyInstanceWithMode(cfg ChaosConfig, upstreamProxy, upstreamLabel string, allowLoopback, benchmarkMode bool) (*chaosProxyInstance, error) {
 	cfg = sanitizeChaosConfig(cfg)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -104,6 +109,7 @@ func startChaosProxyInstance(cfg ChaosConfig, upstreamProxy, upstreamLabel strin
 		upstreamProxy: strings.TrimSpace(upstreamProxy),
 		upstreamLabel: upstreamLabel,
 		allowLoopback: allowLoopback,
+		benchmarkMode: benchmarkMode,
 		startedAt:     now,
 		expiresAt:     exp,
 	}
@@ -352,8 +358,17 @@ func (c *chaosProxyInstance) handlePlainHTTP(w http.ResponseWriter, r *http.Requ
 			}
 			if !didBlackout && cfg.BlackoutMs > 0 && sent >= 2048 {
 				didBlackout = true
-				c.blackouts.Add(1)
-				if !sleepContext(r.Context(), time.Duration(cfg.BlackoutMs)*time.Millisecond) {
+				boMs := cfg.BlackoutMs
+				fire := !c.benchmarkMode
+				if c.benchmarkMode {
+					fire = c.blackouts.CompareAndSwap(0, 1)
+					if boMs > 1500 {
+						boMs = 1500
+					}
+				} else {
+					c.blackouts.Add(1)
+				}
+				if fire && !sleepContext(r.Context(), time.Duration(boMs)*time.Millisecond) {
 					return
 				}
 			}
@@ -401,8 +416,17 @@ func (c *chaosProxyInstance) pipeWithImpairment(dst, src net.Conn, cfg ChaosConf
 			}
 			if isDownstream && !didBlackout && cfg.BlackoutMs > 0 && moved >= 3072 {
 				didBlackout = true
-				c.blackouts.Add(1)
-				if !sleepContext(c.ctx, time.Duration(cfg.BlackoutMs)*time.Millisecond) {
+				boMs := cfg.BlackoutMs
+				fire := !c.benchmarkMode
+				if c.benchmarkMode {
+					fire = c.blackouts.CompareAndSwap(0, 1)
+					if boMs > 1500 {
+						boMs = 1500
+					}
+				} else {
+					c.blackouts.Add(1)
+				}
+				if fire && !sleepContext(c.ctx, time.Duration(boMs)*time.Millisecond) {
 					return
 				}
 			}

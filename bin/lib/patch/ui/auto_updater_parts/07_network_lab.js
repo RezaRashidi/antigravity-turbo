@@ -1,4 +1,4 @@
-// Network Lab: Safe Local Chaos Proxy Simulator, Stress Tester & Auto-Tuner UI (Pure-DOM, Zero innerHTML)
+// Network Lab: Guided Network Stress Tester, Safe Loopback Chaos Simulator & Auto-Tuner (Pure-DOM, Zero innerHTML)
 
 let netLabState = null;
 let netLabLoading = false;
@@ -6,6 +6,12 @@ let netLabLoadedOnce = false;
 let netLabBenchBusy = false;
 let netLabChaosBusy = false;
 let netLabTuningBusy = false;
+let netLabPollTimer = null;
+let netLabStageInfo = { step: 0, total: 3, stage: '' };
+
+let netLabChaosDrawerOpen = false;
+let netLabOptsDrawerOpen = false;
+let netLabTuningDrawerOpen = false;
 
 let netLabChaosDraft = {
     preset: 'iran_weak_vpn',
@@ -21,9 +27,9 @@ let netLabChaosDraft = {
 };
 
 let netLabBenchDraft = {
-    samples: 5,
+    samples: 4,
     timeoutSec: 10,
-    streamBytesKB: 48,
+    streamBytesKB: 32,
     useChaos: false,
     includeH2Compare: true,
     includeStreamTest: true,
@@ -31,6 +37,95 @@ let netLabBenchDraft = {
 };
 
 let netLabTuningDraft = null;
+
+const NETLAB_FALLBACK_PRESETS = [
+    {
+        id: 'mobile_jitter',
+        label: 'Mobile 4G Jitter',
+        description: 'Moderate latency with fluctuating mobile spikes and occasional drops.',
+        config: { preset: 'mobile_jitter', latencyMs: 350, jitterMs: 550, bandwidthKBps: 120, dropPreHeaderPct: 8, dropMidStreamPct: 5, blackoutMs: 0, wsDropEverySec: 25, autoStopMin: 10 },
+    },
+    {
+        id: 'iran_weak_vpn',
+        label: 'Weak VPN / Throttled',
+        description: 'High latency, heavy jitter, tight bandwidth cap, and frequent VPN drops.',
+        config: { preset: 'iran_weak_vpn', latencyMs: 700, jitterMs: 1100, bandwidthKBps: 45, dropPreHeaderPct: 18, dropMidStreamPct: 12, blackoutMs: 2500, wsDropEverySec: 15, autoStopMin: 10 },
+    },
+    {
+        id: 'flapping_vpn',
+        label: 'Flapping VPN / Handoff',
+        description: 'Frequent early TCP resets (35%) and rapid WebSocket disconnects.',
+        config: { preset: 'flapping_vpn', latencyMs: 250, jitterMs: 450, bandwidthKBps: 0, dropPreHeaderPct: 35, dropMidStreamPct: 15, blackoutMs: 0, wsDropEverySec: 10, autoStopMin: 10 },
+    },
+    {
+        id: 'blackout_freeze',
+        label: 'VPN Freeze / Blackout',
+        description: 'Silent half-open 6s stalls where traffic freezes without closing the socket.',
+        config: { preset: 'blackout_freeze', latencyMs: 400, jitterMs: 800, bandwidthKBps: 0, dropPreHeaderPct: 10, dropMidStreamPct: 0, blackoutMs: 6000, wsDropEverySec: 18, autoStopMin: 10 },
+    },
+    {
+        id: 'midstream_drop',
+        label: 'Mid-Stream SSE Drop',
+        description: 'Connects cleanly, then aborts 45% of active AI streams mid-response.',
+        config: { preset: 'midstream_drop', latencyMs: 180, jitterMs: 220, bandwidthKBps: 80, dropPreHeaderPct: 0, dropMidStreamPct: 45, blackoutMs: 0, wsDropEverySec: 0, autoStopMin: 10 },
+    },
+];
+
+function stopNetLabPoll() {
+    if (netLabPollTimer) {
+        clearInterval(netLabPollTimer);
+        netLabPollTimer = null;
+    }
+}
+
+function updateNetLabProgressSlot() {
+    const slot = document.getElementById('suite-netlab-progress-slot');
+    if (!slot) return;
+    if (!netLabBenchBusy) {
+        slot.replaceChildren();
+        return;
+    }
+    const total = Math.max(1, Number(netLabStageInfo.total || 3));
+    const step = Math.max(1, Math.min(total, Number(netLabStageInfo.step || 1)));
+    const pct = step >= total ? 92 : Math.round((step / total) * 85);
+    const stageTxt = netLabStageInfo.stage || 'Running network stress probes...';
+    slot.replaceChildren(domEl('div', {
+        style: 'padding:10px 12px;border-radius:10px;background:var(--tb-sub);border:1px solid var(--tb-border);display:flex;flex-direction:column;gap:7px;',
+    }, [
+        domEl('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;' }, [
+            domEl('span', { text: stageTxt, style: 'font-size:12px;font-weight:600;color:var(--tb-fg);' }),
+            domEl('span', { className: 'tb-badge sel', text: `Stage ${step} / ${total}` }),
+        ]),
+        domEl('div', { style: 'height:6px;border-radius:9999px;background:var(--tb-track);overflow:hidden;' }, [
+            domEl('div', { style: `height:100%;width:${pct}%;background:var(--tb-primary);border-radius:9999px;transition:width .25s ease;` }),
+        ]),
+    ]));
+}
+
+function startNetLabProgressPoll() {
+    stopNetLabPoll();
+    netLabPollTimer = setInterval(async () => {
+        if (!netLabBenchBusy) {
+            stopNetLabPoll();
+            return;
+        }
+        try {
+            const res = await agyFetch(getRouterBase() + '/api/turbo/net-lab/state');
+            if (!res.ok) return;
+            const data = await res.json();
+            if (data?.ok) {
+                if (data.benchStage) {
+                    netLabStageInfo = {
+                        step: Number(data.benchStep || 1),
+                        total: Number(data.benchStepsTotal || 3),
+                        stage: String(data.benchStage || ''),
+                    };
+                    updateNetLabProgressSlot();
+                }
+            }
+        } catch (_) {}
+    }, 650);
+}
 
 async function fetchNetLabState(forceRender) {
     if (netLabLoading) return;
@@ -44,6 +139,7 @@ async function fetchNetLabState(forceRender) {
                 netLabLoadedOnce = true;
                 if (data.chaos?.running && data.chaos?.config) {
                     netLabChaosDraft = Object.assign({}, netLabChaosDraft, data.chaos.config);
+                    if (data.chaos.applyToRouter) netLabChaosDrawerOpen = true;
                 }
                 if (!netLabTuningDraft && data.tuning) {
                     netLabTuningDraft = Object.assign({ resilientNetwork: Boolean(data.resilientNetwork) }, data.tuning);
@@ -55,13 +151,38 @@ async function fetchNetLabState(forceRender) {
     if (forceRender) renderModalBody();
 }
 
-function makeLabNumField(label, value, min, max, step, onChange, unit) {
+function makeLabSwitch(checked, disabled, ariaLabel, onToggle) {
+    const sw = domEl('button', {
+        className: 'tb-switch',
+        type: 'button',
+        disabled: Boolean(disabled),
+        attrs: { role: 'switch', 'aria-checked': checked ? 'true' : 'false', 'aria-label': ariaLabel || '' },
+    }, [domEl('span', { className: 'tb-switch-knob' })]);
+    sw.addEventListener('click', () => {
+        const next = sw.getAttribute('aria-checked') !== 'true';
+        sw.setAttribute('aria-checked', next ? 'true' : 'false');
+        onToggle(next);
+    });
+    return sw;
+}
+
+function makeLabToggleRow(title, desc, checked, disabled, onToggle) {
+    return domEl('div', { className: 'tb-div-row', style: 'padding:8px 0;' }, [
+        domEl('div', { style: 'display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 200px;' }, [
+            domEl('div', { text: title, style: 'font-size:12.5px;font-weight:600;color:var(--tb-fg);' }),
+            desc ? domEl('div', { text: desc, style: 'font-size:11.5px;color:var(--tb-muted);line-height:1.38;' }) : null,
+        ]),
+        makeLabSwitch(checked, disabled, title, onToggle),
+    ]);
+}
+
+function makeLabNumField(label, value, min, max, step, onChange, unit, desc) {
     const inp = domEl('input', {
         className: 'tb-input',
         type: 'number',
         value: String(value ?? 0),
         style: 'width:100%;min-width:0;padding:5px 8px;font-size:12px;',
-        attrs: { min: String(min), max: String(max), step: String(step || 1) },
+        attrs: { min: String(min), max: String(max), step: String(step || 1), 'aria-label': label },
     });
     inp.addEventListener('change', () => {
         let v = Number(inp.value);
@@ -70,49 +191,113 @@ function makeLabNumField(label, value, min, max, step, onChange, unit) {
         inp.value = String(v);
         onChange(v);
     });
-    return domEl('label', { style: 'display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--tb-muted);min-width:0;' }, [
-        domEl('span', { text: unit ? `${label} (${unit})` : label, style: 'font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;' }),
-        inp,
-    ]);
-}
-
-function makeLabCheck(label, checked, onChange) {
-    const box = domEl('input', { type: 'checkbox', attrs: checked ? { checked: 'checked' } : {} });
-    box.checked = Boolean(checked);
-    box.addEventListener('change', () => onChange(Boolean(box.checked)));
-    return domEl('label', { style: 'display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;user-select:none;' }, [
-        box,
-        domEl('span', { text: label }),
-    ]);
-}
-
-function makeLabMetricTile(label, value, sub, tone) {
-    const color = tone === 'ok' ? '#10b981' : (tone === 'warn' ? '#f59e0b' : (tone === 'err' ? '#ef4444' : 'var(--tb-fg)'));
-    return domEl('div', {
-        style: 'padding:8px 10px;border-radius:8px;border:1px solid var(--tb-border);background:var(--tb-card);display:flex;flex-direction:column;gap:2px;min-width:0;',
+    return domEl('label', {
+        style: 'padding:8px 10px;border-radius:10px;background:var(--tb-sub);border:1px solid var(--tb-border);display:flex;flex-direction:column;gap:5px;min-width:0;',
     }, [
-        domEl('div', { text: label, style: 'font-size:10.5px;color:var(--tb-muted);font-weight:600;text-transform:uppercase;letter-spacing:0.02em;' }),
-        domEl('div', { text: value, style: `font-size:14px;font-weight:700;color:${color};font-variant-numeric:tabular-nums;` }),
-        sub ? domEl('div', { text: sub, style: 'font-size:10.5px;color:var(--tb-muted);' }) : null,
+        domEl('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:6px;' }, [
+            domEl('span', { text: label, style: 'font-size:11.5px;font-weight:600;color:var(--tb-fg);' }),
+            unit ? domEl('span', { text: unit, style: 'font-size:10.5px;color:var(--tb-muted);font-weight:500;' }) : null,
+        ]),
+        inp,
+        desc ? domEl('span', { text: desc, style: 'font-size:10.5px;color:var(--tb-muted);line-height:1.35;' }) : null,
     ]);
+}
+
+function makeLabDrawerHeader(title, subtitle, badges, isOpen, onToggle) {
+    const btn = domEl('button', {
+        type: 'button',
+        style: 'width:100%;text-align:left;padding:9px 11px;border-radius:10px;background:var(--tb-sub);border:1px solid var(--tb-border);cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;color:var(--tb-fg);',
+        attrs: { 'aria-expanded': isOpen ? 'true' : 'false' },
+    }, [
+        domEl('div', { style: 'display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 180px;' }, [
+            domEl('span', { text: isOpen ? '▾' : '▸', style: 'font-size:12px;color:var(--tb-muted);width:12px;text-align:center;flex-shrink:0;' }),
+            domEl('div', { style: 'display:flex;flex-direction:column;gap:1px;min-width:0;' }, [
+                domEl('span', { text: title, style: 'font-size:12.5px;font-weight:600;' }),
+                subtitle ? domEl('span', { text: subtitle, style: 'font-size:11px;color:var(--tb-muted);line-height:1.3;' }) : null,
+            ]),
+        ]),
+        badges && badges.length > 0
+            ? domEl('div', { style: 'display:flex;gap:5px;flex-wrap:wrap;align-items:center;' }, badges)
+            : null,
+    ]);
+    btn.addEventListener('click', onToggle);
+    return btn;
+}
+
+function makeLabMetricTile(label, value, sub, desc, tone) {
+    const color = tone === 'ok' ? 'var(--tb-green)' : (tone === 'warn' ? 'var(--tb-amber)' : (tone === 'err' ? 'var(--tb-red)' : 'var(--tb-fg)'));
+    const dotColor = tone === 'ok' ? 'var(--tb-green)' : (tone === 'warn' ? 'var(--tb-amber)' : (tone === 'err' ? 'var(--tb-red)' : 'var(--tb-muted)'));
+    return domEl('div', {
+        style: 'padding:10px 11px;border-radius:10px;border:1px solid var(--tb-border);background:var(--tb-sub);display:flex;flex-direction:column;gap:4px;min-width:0;',
+    }, [
+        domEl('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:6px;' }, [
+            domEl('span', { text: label, style: 'font-size:11px;color:var(--tb-muted);font-weight:600;text-transform:uppercase;letter-spacing:0.03em;' }),
+            domEl('span', { style: `width:7px;height:7px;border-radius:50%;background:${dotColor};flex-shrink:0;` }),
+        ]),
+        domEl('div', { text: value, style: `font-size:16px;font-weight:700;color:${color};font-variant-numeric:tabular-nums;line-height:1.2;` }),
+        sub ? domEl('div', { text: sub, style: 'font-size:11px;color:var(--tb-fg);opacity:0.86;font-variant-numeric:tabular-nums;' }) : null,
+        desc ? domEl('div', { text: desc, style: 'font-size:10.5px;color:var(--tb-muted);line-height:1.35;margin-top:1px;' }) : null,
+    ]);
+}
+
+function formatChaosPresetChips(cfg) {
+    const chips = [];
+    if (cfg?.latencyMs > 0) chips.push(`${cfg.latencyMs}ms`);
+    if (cfg?.jitterMs > 0) chips.push(`±${cfg.jitterMs}ms jitter`);
+    if (cfg?.bandwidthKBps > 0) chips.push(`${cfg.bandwidthKBps} KB/s`);
+    const pre = Number(cfg?.dropPreHeaderPct || 0);
+    const mid = Number(cfg?.dropMidStreamPct || 0);
+    if (pre > 0 || mid > 0) chips.push(`${pre}%/${mid}% drop`);
+    if (cfg?.blackoutMs > 0) chips.push(`${(cfg.blackoutMs / 1000).toFixed(1).replace(/\.0$/, '')}s freeze`);
+    return chips.length ? chips : ['0ms baseline'];
+}
+
+function buildTuningDiffRows(curResilient, curTuning, rec) {
+    const rt = rec?.recommendedTuning || {};
+    const ct = curTuning || {};
+    return [
+        ['Poor-Network', curResilient ? 'ON' : 'OFF', rec?.resilientNetwork ? 'ON' : 'OFF'],
+        ['Prefer HTTP/1.1', ct.preferHTTP1 ? 'ON' : 'OFF', rt.preferHTTP1 ? 'ON' : 'OFF'],
+        ['Dial/TLS', `${ct.dialTimeoutSec || 15}s`, `${rt.dialTimeoutSec || 15}s`],
+        ['Header', `${ct.headerTimeoutSec || 30}s`, `${rt.headerTimeoutSec || 30}s`],
+        ['H2 Ping', `${ct.h2PingSec || 12}s`, `${rt.h2PingSec || 12}s`],
+        ['Retries', `${ct.maxRetries || 2}x`, `${rt.maxRetries || 2}x`],
+        ['SSE Keepalive', `${ct.sseKeepaliveSec || 18}s`, `${rt.sseKeepaliveSec || 18}s`],
+        ['WS Grace', `${ct.wsGraceSec || 18}s`, `${rt.wsGraceSec || 18}s`],
+    ];
 }
 
 function renderNetLabResultBlock(rep, curResilient, curTuning) {
-    if (!rep || !rep.ok) return null;
+    if (!rep || !rep.ok) {
+        return domEl('div', {
+            style: 'padding:12px 14px;border-radius:10px;background:var(--tb-sub);border:1px dashed var(--tb-border);display:flex;flex-direction:column;gap:6px;',
+        }, [
+            domEl('div', { text: 'What this test measures & recommends', style: 'font-size:12px;font-weight:600;color:var(--tb-fg);' }),
+            domEl('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;font-size:11.5px;color:var(--tb-muted);line-height:1.4;' }, [
+                domEl('div', { text: '1. Handshake & Protocol: Measures TCP, TLS, and HTTP/2 vs HTTP/1.1 TTFB + jitter against Google CloudCode.' }),
+                domEl('div', { text: '2. Stream & Socket Survival: Tests chunked SSE bandwidth, mid-stream drop retries, and WebSocket reconnect speed.' }),
+                domEl('div', { text: '3. Auto-Recommendation: Scores your link (0–100) and generates optimal timeouts & retry settings you can apply in 1 click.' }),
+            ]),
+        ]);
+    }
+
     const rec = rep.recommendation || {};
-    const score = Number(rec.score || 0);
+    const score = Math.max(0, Math.min(100, Number(rec.score || 0)));
     const grade = String(rec.grade || 'Unknown');
-    const gradeColor = score >= 85 ? '#10b981' : (score >= 68 ? '#3b82f6' : (score >= 45 ? '#f59e0b' : '#ef4444'));
+    const gradeVar = score >= 85 ? 'var(--tb-green)' : (score >= 68 ? 'var(--tb-accent)' : (score >= 45 ? 'var(--tb-amber)' : 'var(--tb-red)'));
+    const gradeBadgeCls = score >= 85 ? 'tb-badge ok' : (score >= 68 ? 'tb-badge sel' : (score >= 45 ? 'tb-badge warn' : 'tb-badge err'));
+    const diffs = buildTuningDiffRows(curResilient, curTuning, rec);
+    const changedCount = diffs.filter(([, curV, recV]) => curV !== recV).length;
 
-    const wrap = domEl('div', { style: 'display:flex;flex-direction:column;gap:10px;margin-top:6px;' });
+    const wrap = domEl('div', { style: 'display:flex;flex-direction:column;gap:12px;margin-top:4px;' });
 
-    // Grade hero banner
+    // Hero Score Card + 1-Click Apply
     const applyRecBtn = domEl('button', {
-        className: 'tb-btn',
+        className: changedCount > 0 ? 'tb-btn' : 'tb-btn sec',
         type: 'button',
-        text: netLabTuningBusy ? 'Applying...' : 'Apply Recommended Settings',
+        text: netLabTuningBusy ? 'Applying...' : (changedCount > 0 ? `Apply Recommended Settings (${changedCount})` : 'Settings Already Optimal'),
+        disabled: netLabTuningBusy,
     });
-    applyRecBtn.disabled = netLabTuningBusy;
     applyRecBtn.addEventListener('click', async () => {
         netLabTuningBusy = true;
         renderModalBody();
@@ -135,69 +320,116 @@ function renderNetLabResultBlock(rep, curResilient, curTuning) {
         }
     });
 
+    const durSec = ((Number(rep.durationMs || 0)) / 1000).toFixed(1);
     wrap.appendChild(domEl('div', {
-        style: `padding:10px 12px;border-radius:10px;border:1px solid ${gradeColor};background:var(--tb-bg);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;`,
+        style: `padding:12px 14px;border-radius:12px;border:1px solid var(--tb-border);background:var(--tb-sub);display:flex;flex-direction:column;gap:9px;`,
     }, [
-        domEl('div', { style: 'display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 220px;' }, [
-            domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;' }, [
-                domEl('span', { text: `${grade} (${score}/100)`, style: `font-weight:800;font-size:14px;color:${gradeColor};` }),
-                domEl('span', { className: 'tb-badge', text: rep.routeLabel || 'Active Route' }),
-                domEl('span', { text: `${rep.durationMs || 0}ms`, style: 'font-size:11px;color:var(--tb-muted);' }),
+        domEl('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;' }, [
+            domEl('div', { style: 'display:flex;flex-direction:column;gap:4px;min-width:0;flex:1 1 240px;' }, [
+                domEl('div', { style: 'display:flex;align-items:center;gap:7px;flex-wrap:wrap;' }, [
+                    domEl('span', { text: `${score}/100`, style: `font-size:18px;font-weight:800;color:${gradeVar};font-variant-numeric:tabular-nums;` }),
+                    domEl('span', { className: gradeBadgeCls, text: grade }),
+                    domEl('span', { className: 'tb-badge', text: rep.routeLabel || 'Active Route' }),
+                    domEl('span', { text: `Completed in ${durSec}s`, style: 'font-size:11px;color:var(--tb-muted);' }),
+                ]),
+                domEl('div', { text: rec.headline || '', style: 'font-size:12.5px;font-weight:600;color:var(--tb-fg);line-height:1.35;' }),
             ]),
-            domEl('div', { text: rec.headline || '', style: 'font-size:12px;font-weight:600;' }),
+            applyRecBtn,
         ]),
-        applyRecBtn,
+        domEl('div', { style: 'height:7px;border-radius:9999px;background:var(--tb-track);overflow:hidden;' }, [
+            domEl('div', { style: `height:100%;width:${Math.max(4, score)}%;background:${gradeVar};border-radius:9999px;` }),
+        ]),
     ]));
 
-    // Metrics grid
+    // 6 Explained Metrics Grid
     const h2 = rep.http2 || {};
     const h1 = rep.http1 || {};
     const st = rep.stream || {};
     const ws = rep.websocket || {};
-    const h2Tone = (h2.successRatePct || 0) >= 95 ? 'ok' : ((h2.successRatePct || 0) >= 70 ? 'warn' : 'err');
-    const h1Tone = (h1.successRatePct || 0) >= 95 ? 'ok' : ((h1.successRatePct || 0) >= 70 ? 'warn' : 'err');
+    const h2Tone = (h2.successRatePct || 0) >= 95 && (h2.ttfb?.p50Ms || 0) < 600 ? 'ok' : ((h2.successRatePct || 0) >= 70 ? 'warn' : 'err');
+    const h1Tone = (h1.successRatePct || 0) >= 95 && (h1.ttfb?.p50Ms || 0) < 600 ? 'ok' : ((h1.successRatePct || 0) >= 70 ? 'warn' : 'err');
+    const tcpTone = (h2.tcp?.p50Ms || 0) <= 150 ? 'ok' : ((h2.tcp?.p50Ms || 0) <= 400 ? 'warn' : 'err');
+    const tlsTone = (h2.tls?.p50Ms || 0) <= 250 ? 'ok' : ((h2.tls?.p50Ms || 0) <= 650 ? 'warn' : 'err');
     const stTone = (st.midStreamDrops || 0) === 0 ? 'ok' : ((st.completed || 0) === (st.attempted || 0) ? 'warn' : 'err');
+    const wsTone = !ws.reconnectOk ? 'err' : ((ws.pingJitterMs || 0) > 150 || (ws.reconnectMs || 0) > 500 ? 'warn' : 'ok');
 
-    wrap.appendChild(domEl('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:8px;' }, [
-        makeLabMetricTile('TCP Connect', `${h2.tcp?.p50Ms ?? 0}ms`, `p95 ${h2.tcp?.p95Ms ?? 0}ms · max ${h2.tcp?.maxMs ?? 0}ms`),
-        makeLabMetricTile('TLS Handshake', `${h2.tls?.p50Ms ?? 0}ms`, `max ${h2.tls?.maxMs ?? 0}ms`),
-        makeLabMetricTile('HTTP/2 TTFB', `${h2.ttfb?.p50Ms ?? 0}ms`, `ok ${h2.successRatePct ?? 0}% · jitter ${h2.ttfb?.jitterMs ?? 0}ms`, h2Tone),
-        h1.samples > 0 ? makeLabMetricTile('HTTP/1.1 TTFB', `${h1.ttfb?.p50Ms ?? 0}ms`, `ok ${h1.successRatePct ?? 0}% · jitter ${h1.ttfb?.jitterMs ?? 0}ms`, h1Tone) : null,
-        st.attempted > 0 ? makeLabMetricTile('SSE Stream', `${st.bandwidthKBps ?? 0} KB/s`, `ok ${st.completed}/${st.attempted} · drops ${st.midStreamDrops} (rec ${st.retryRecovered})`, stTone) : null,
-        ws.tested ? makeLabMetricTile('WebSocket', `${ws.handshakeMs ?? 0}ms`, ws.simulatedDrops > 0 ? `reconn ${ws.reconnectMs}ms · ping ${ws.pingP50Ms}ms` : `ping ${ws.pingP50Ms}ms · jitter ${ws.pingJitterMs}ms`, ws.reconnectOk ? 'ok' : 'err') : null,
+    wrap.appendChild(domEl('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:8px;' }, [
+        makeLabMetricTile(
+            'TCP Connect',
+            `${h2.tcp?.p50Ms ?? 0} ms`,
+            `p95 ${h2.tcp?.p95Ms ?? 0}ms · max ${h2.tcp?.maxMs ?? 0}ms`,
+            'Socket connect time (<150ms good; 0–1ms via local proxy hop).',
+            tcpTone,
+        ),
+        makeLabMetricTile(
+            'TLS Handshake',
+            `${h2.tls?.p50Ms ?? 0} ms`,
+            `p95 ${h2.tls?.p95Ms ?? 0}ms · max ${h2.tls?.maxMs ?? 0}ms`,
+            'HTTPS encryption setup to Google (<250ms good; >600ms raises TLS timeout).',
+            tlsTone,
+        ),
+        makeLabMetricTile(
+            'HTTP/2 TTFB',
+            `${h2.ttfb?.p50Ms ?? 0} ms`,
+            `ok ${h2.successRatePct ?? 0}% · p95 ${h2.ttfb?.p95Ms ?? 0}ms · jitter ${h2.ttfb?.jitterMs ?? 0}ms`,
+            'First response byte over HTTP/2 — primary protocol used by AI chats.',
+            h2Tone,
+        ),
+        h1.samples > 0 ? makeLabMetricTile(
+            'HTTP/1.1 TTFB',
+            `${h1.ttfb?.p50Ms ?? 0} ms`,
+            `ok ${h1.successRatePct ?? 0}% · p95 ${h1.ttfb?.p95Ms ?? 0}ms · jitter ${h1.ttfb?.jitterMs ?? 0}ms`,
+            'Fallback check: if faster or steadier than HTTP/2, Prefer HTTP/1.1 is suggested.',
+            h1Tone,
+        ) : null,
+        st.attempted > 0 ? makeLabMetricTile(
+            'SSE Stream',
+            `${st.bandwidthKBps ?? 0} KB/s`,
+            `ok ${st.completed}/${st.attempted} · drops ${st.midStreamDrops} (recovered ${st.retryRecovered})`,
+            'Chunked AI stream throughput & automatic retry survival after drops.',
+            stTone,
+        ) : null,
+        ws.tested ? makeLabMetricTile(
+            'WebSocket',
+            ws.simulatedDrops > 0 ? `${ws.reconnectMs ?? 0} ms reconn` : `${ws.pingP50Ms ?? 0} ms ping`,
+            `handshake ${ws.handshakeMs ?? 0}ms · ping ${ws.pingP50Ms ?? 0}ms · jitter ${ws.pingJitterMs ?? 0}ms`,
+            'Realtime UI & voice socket stability + reconnect speed after disconnect.',
+            wsTone,
+        ) : null,
     ].filter(Boolean)));
 
-    // Analysis findings
+    // Diagnosis Findings Box
     if (Array.isArray(rec.findings) && rec.findings.length > 0) {
-        const ul = domEl('ul', { style: 'margin:0;padding-left:18px;font-size:12px;line-height:1.55;display:flex;flex-direction:column;gap:3px;' });
+        const ul = domEl('ul', { style: 'margin:0;padding-left:18px;font-size:12px;line-height:1.5;display:flex;flex-direction:column;gap:4px;color:var(--tb-fg);' });
         for (const f of rec.findings) {
             ul.appendChild(domEl('li', { text: f }));
         }
-        wrap.appendChild(ul);
+        wrap.appendChild(domEl('div', {
+            style: 'padding:10px 12px;border-radius:10px;background:var(--tb-sub);border:1px solid var(--tb-border);display:flex;flex-direction:column;gap:6px;',
+        }, [
+            domEl('div', { text: 'Auto-Diagnosis — Why these settings were chosen', style: 'font-size:11.5px;font-weight:700;color:var(--tb-muted);text-transform:uppercase;letter-spacing:0.03em;' }),
+            ul,
+        ]));
     }
 
-    // Current vs Recommended diff pills
-    const rt = rec.recommendedTuning || {};
-    const ct = curTuning || {};
-    const diffs = [
-        ['Poor-Network', curResilient ? 'ON' : 'OFF', rec.resilientNetwork ? 'ON' : 'OFF'],
-        ['Prefer HTTP/1.1', ct.preferHTTP1 ? 'ON' : 'OFF', rt.preferHTTP1 ? 'ON' : 'OFF'],
-        ['Dial/TLS', `${ct.dialTimeoutSec || 15}s`, `${rt.dialTimeoutSec || 15}s`],
-        ['Header', `${ct.headerTimeoutSec || 30}s`, `${rt.headerTimeoutSec || 30}s`],
-        ['H2 Ping', `${ct.h2PingSec || 12}s`, `${rt.h2PingSec || 12}s`],
-        ['Retries', `${ct.maxRetries || 2}x`, `${rt.maxRetries || 2}x`],
-        ['SSE Keepalive', `${ct.sseKeepaliveSec || 18}s`, `${rt.sseKeepaliveSec || 18}s`],
-        ['WS Grace', `${ct.wsGraceSec || 18}s`, `${rt.wsGraceSec || 18}s`],
-    ];
+    // Current vs Recommended Comparison Pills
     const diffRow = domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;' });
     for (const [k, curV, recV] of diffs) {
         const changed = curV !== recV;
         diffRow.appendChild(domEl('span', {
-            className: changed ? 'tb-badge warn' : 'tb-badge',
+            className: changed ? 'tb-badge warn' : 'tb-badge ok',
             text: changed ? `${k}: ${curV} → ${recV}` : `${k}: ${recV}`,
         }));
     }
-    wrap.appendChild(diffRow);
+    wrap.appendChild(domEl('div', { style: 'display:flex;flex-direction:column;gap:5px;' }, [
+        domEl('div', {
+            text: changedCount > 0
+                ? `Recommended changes (${changedCount} updated, highlighted in amber):`
+                : 'Active tuning already matches all recommended values:',
+            style: 'font-size:11.5px;color:var(--tb-muted);font-weight:500;',
+        }),
+        diffRow,
+    ]));
     return wrap;
 }
 
@@ -206,7 +438,10 @@ function renderNetworkLabSection(nodes, proxyCfg) {
         void fetchNetLabState(true);
     }
     const chaosSt = netLabState?.chaos || { running: false };
-    const presets = Array.isArray(netLabState?.presets) ? netLabState.presets : [];
+    const allPresets = (Array.isArray(netLabState?.presets) && netLabState.presets.length > 0)
+        ? netLabState.presets
+        : NETLAB_FALLBACK_PRESETS;
+    const chaosPresets = allPresets.filter((p) => p.id !== 'normal');
     const curRes = netLabState ? Boolean(netLabState.resilientNetwork) : Boolean(proxyCfg?.resilientNetwork);
     const curTun = netLabTuningDraft || netLabState?.tuning || {
         resilientNetwork: curRes,
@@ -224,225 +459,354 @@ function renderNetworkLabSection(nodes, proxyCfg) {
         netLabTuningDraft = Object.assign({ resilientNetwork: curRes }, curTun);
     }
 
-    // 1. Safe Local Chaos Simulator Card (No sudo, Antigravity-only)
-    const chaosCard = domEl('div', { className: 'tb-card' });
-    chaosCard.appendChild(domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' }, [
-        domEl('div', {}, [
-            domEl('div', { text: 'Bad-Internet Chaos Simulator (No sudo · Safe Loopback)', style: 'font-weight:700;font-size:13.5px;' }),
-            domEl('div', { text: 'Simulates high latency, jitter, bandwidth cap, VPN stalls, and pre-header / mid-stream drops on 127.0.0.1 only without touching OS networking.', style: 'font-size:11.5px;color:var(--tb-muted);' }),
+    // 1. PRIMARY CARD: Guided Network Stress Tester & Auto-Analyzer
+    const mainCard = domEl('div', { className: 'tb-card', attrs: { 'data-netlab-card': '1' } });
+    mainCard.appendChild(domEl('div', { style: 'display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;' }, [
+        domEl('div', { style: 'display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 240px;' }, [
+            domEl('div', { text: 'Network Stress Tester & Auto-Analyzer', style: 'font-weight:700;font-size:14px;' }),
+            domEl('div', {
+                text: 'Test your live connection or simulate bad VPN conditions safely on 127.0.0.1 (no sudo, no OS changes), then auto-tune Antigravity in one click.',
+                style: 'font-size:12px;color:var(--tb-muted);line-height:1.4;',
+            }),
         ]),
-        domEl('span', {
-            className: chaosSt.running ? (chaosSt.applyToRouter ? 'tb-badge err' : 'tb-badge warn') : 'tb-badge',
-            text: chaosSt.running
-                ? (chaosSt.applyToRouter ? `LIVE ON ANTIGRAVITY (${chaosSt.remainingSec || 0}s left)` : `RUNNING (${chaosSt.listenUrl || '127.0.0.1'})`)
-                : 'IDLE',
-        }),
+        chaosSt.running
+            ? domEl('span', {
+                className: chaosSt.applyToRouter ? 'tb-badge err' : 'tb-badge warn',
+                text: chaosSt.applyToRouter ? `LIVE CHAOS (${chaosSt.remainingSec || 0}s left)` : 'CHAOS READY',
+            })
+            : domEl('span', { className: 'tb-badge ok', text: 'Safe Loopback Lab' }),
     ]));
 
-    if (presets.length > 0) {
-        const pRow = domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' });
-        for (const p of presets) {
-            const active = netLabChaosDraft.preset === p.id;
-            const pb = domEl('button', {
-                className: active ? 'tb-btn' : 'tb-btn sec',
+    // Step 1: Route Mode Segmented Switch (Real Network vs Chaos Simulator)
+    const realModeBtn = domEl('button', {
+        className: `tb-seg-btn${!netLabBenchDraft.useChaos ? ' active' : ''}`,
+        type: 'button',
+        text: 'Real Network / Active VPN',
+        attrs: { 'data-netlab-mode': 'real' },
+    });
+    const chaosModeBtn = domEl('button', {
+        className: `tb-seg-btn${netLabBenchDraft.useChaos ? ' active' : ''}`,
+        type: 'button',
+        text: 'Simulate Bad Internet (Chaos Lab)',
+        attrs: { 'data-netlab-mode': 'chaos' },
+    });
+    realModeBtn.addEventListener('click', () => {
+        if (!netLabBenchDraft.useChaos) return;
+        netLabBenchDraft.useChaos = false;
+        renderModalBody();
+    });
+    chaosModeBtn.addEventListener('click', () => {
+        if (netLabBenchDraft.useChaos) return;
+        netLabBenchDraft.useChaos = true;
+        if (netLabChaosDraft.preset === 'normal') {
+            const defP = chaosPresets.find((p) => p.id === 'iran_weak_vpn') || chaosPresets[0];
+            if (defP) netLabChaosDraft = Object.assign({}, netLabChaosDraft, defP.config, { preset: defP.id });
+        }
+        renderModalBody();
+    });
+
+    mainCard.appendChild(domEl('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:2px;' }, [
+        domEl('span', { text: '1. Choose what to test', style: 'font-size:12px;font-weight:600;color:var(--tb-fg);' }),
+        domEl('div', { className: 'tb-seg' }, [realModeBtn, chaosModeBtn]),
+    ]));
+
+    mainCard.appendChild(domEl('div', {
+        className: netLabBenchDraft.useChaos ? 'tb-note' : 'tb-note ok',
+        text: netLabBenchDraft.useChaos
+            ? 'Chaos Lab routes only this benchmark through an isolated 127.0.0.1 proxy to test how Antigravity survives bad VPNs — your other apps and proxy.json stay untouched.'
+            : 'Measures your real active route (Direct / System / Custom Proxy) directly against Google CloudCode with zero added delay.',
+    }));
+
+    // Chaos Scenario Preset Grid + Collapsible Fine-Tune & Live Drawer
+    if (netLabBenchDraft.useChaos) {
+        const presetGrid = domEl('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:8px;' });
+        for (const p of chaosPresets) {
+            const selected = netLabChaosDraft.preset === p.id;
+            const chips = formatChaosPresetChips(p.config);
+            const cardBtn = domEl('button', {
+                className: `tb-radio-card${selected ? ' selected' : ''}`,
                 type: 'button',
-                text: p.label,
-                attrs: { title: p.description || '' },
-            });
-            pb.addEventListener('click', () => {
+                attrs: { 'data-chaos-preset': p.id },
+            }, [
+                domEl('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;' }, [
+                    domEl('span', { text: p.label, style: 'font-size:12.5px;font-weight:600;' }),
+                    selected ? domEl('span', { className: 'tb-badge sel', text: 'Selected' }) : null,
+                ]),
+                domEl('div', { text: p.description || '', style: 'font-size:11px;color:var(--tb-muted);line-height:1.35;' }),
+                domEl('div', { style: 'display:flex;gap:4px;flex-wrap:wrap;margin-top:3px;' }, chips.map((c) => domEl('span', { className: 'tb-badge', text: c }))),
+            ]);
+            cardBtn.addEventListener('click', () => {
                 netLabChaosDraft = Object.assign({}, netLabChaosDraft, p.config, { preset: p.id, applyToRouter: netLabChaosDraft.applyToRouter });
-                netLabBenchDraft.useChaos = p.id !== 'normal';
+                netLabBenchDraft.useChaos = true;
                 renderModalBody();
             });
-            pRow.appendChild(pb);
+            presetGrid.appendChild(cardBtn);
         }
-        chaosCard.appendChild(pRow);
+        mainCard.appendChild(presetGrid);
+
+        // Collapsible Chaos Parameter Customization & Live Antigravity Mode
+        const chaosSummaryBadges = formatChaosPresetChips(netLabChaosDraft).slice(0, 3).map((c) => domEl('span', { className: 'tb-badge', text: c }));
+        if (chaosSt.running) {
+            chaosSummaryBadges.unshift(domEl('span', {
+                className: chaosSt.applyToRouter ? 'tb-badge err' : 'tb-badge warn',
+                text: chaosSt.applyToRouter ? `Live ${chaosSt.remainingSec || 0}s` : 'Proxy ON',
+            }));
+        }
+        mainCard.appendChild(makeLabDrawerHeader(
+            'Customize Chaos Parameters & Live Chat Mode',
+            'Fine-tune exact latency, jitter, packet drops, or apply live to Antigravity chats with auto-stop.',
+            chaosSummaryBadges,
+            netLabChaosDrawerOpen,
+            () => { netLabChaosDrawerOpen = !netLabChaosDrawerOpen; renderModalBody(); },
+        ));
+
+        if (netLabChaosDrawerOpen) {
+            const chaosCustomWrap = domEl('div', { style: 'display:flex;flex-direction:column;gap:10px;padding:2px 0 4px;' });
+            chaosCustomWrap.appendChild(domEl('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:8px;' }, [
+                makeLabNumField('Latency', netLabChaosDraft.latencyMs, 0, 5000, 50, (v) => { netLabChaosDraft.latencyMs = v; netLabChaosDraft.preset = 'custom'; }, 'ms', 'Fixed delay added to every connection (e.g. 500–900ms on distant VPNs).'),
+                makeLabNumField('Jitter', netLabChaosDraft.jitterMs, 0, 3000, 50, (v) => { netLabChaosDraft.jitterMs = v; netLabChaosDraft.preset = 'custom'; }, 'ms', 'Random latency swing; high jitter causes stalls and ping timeouts.'),
+                makeLabNumField('Bandwidth Cap', netLabChaosDraft.bandwidthKBps, 0, 4096, 16, (v) => { netLabChaosDraft.bandwidthKBps = v; netLabChaosDraft.preset = 'custom'; }, 'KB/s (0=off)', 'Download speed throttle; try 30–60 KB/s for congested links.'),
+                makeLabNumField('Pre-Header Drop', netLabChaosDraft.dropPreHeaderPct, 0, 90, 5, (v) => { netLabChaosDraft.dropPreHeaderPct = v; netLabChaosDraft.preset = 'custom'; }, '%', 'Chance of early TCP reset before headers — tests auto-retry recovery.'),
+                makeLabNumField('Mid-Stream Drop', netLabChaosDraft.dropMidStreamPct, 0, 90, 5, (v) => { netLabChaosDraft.dropMidStreamPct = v; netLabChaosDraft.preset = 'custom'; }, '%', 'Chance of aborting an active SSE stream mid-response.'),
+                makeLabNumField('Blackout Stall', netLabChaosDraft.blackoutMs, 0, 20000, 500, (v) => { netLabChaosDraft.blackoutMs = v; netLabChaosDraft.preset = 'custom'; }, 'ms', 'Silent half-open freeze where no data flows — tests Header & WS grace.'),
+                makeLabNumField('WS Drop Interval', netLabChaosDraft.wsDropEverySec, 0, 120, 5, (v) => { netLabChaosDraft.wsDropEverySec = v; netLabChaosDraft.preset = 'custom'; }, 'sec', 'Forces WebSocket drops during probe to verify fast reconnect.'),
+                makeLabNumField('Auto-Stop Timer', netLabChaosDraft.autoStopMin, 1, 15, 1, (v) => { netLabChaosDraft.autoStopMin = v; }, 'min', 'Safety cutoff: live Chaos Proxy automatically turns off after this time.'),
+            ]));
+
+            const startChaosBtn = domEl('button', { className: 'tb-btn', type: 'button', text: chaosSt.running ? 'Update Live Chaos Proxy' : 'Start Live Chaos Proxy', disabled: netLabChaosBusy });
+            startChaosBtn.addEventListener('click', async () => {
+                netLabChaosBusy = true;
+                renderModalBody();
+                try {
+                    const r = await postTurbo('net-lab/chaos', { action: 'start', config: netLabChaosDraft });
+                    if (r?.ok) {
+                        if (netLabState) netLabState.chaos = r.chaos;
+                        showToast(r.chaos?.applyToRouter
+                            ? `Live Chaos ON (${r.chaos.listenUrl}) — auto-restores in ${netLabChaosDraft.autoStopMin}m`
+                            : `Chaos proxy listening on ${r.chaos?.listenUrl || '127.0.0.1'} (benchmark-only)`, 'ok');
+                        await fetchNetLabState(false);
+                    } else {
+                        showToast(r?.error || 'Failed to start Chaos proxy', 'err');
+                    }
+                } finally {
+                    netLabChaosBusy = false;
+                    renderModalBody();
+                }
+            });
+
+            const stopChaosBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Stop & Restore Normal', disabled: netLabChaosBusy || !chaosSt.running });
+            stopChaosBtn.addEventListener('click', async () => {
+                netLabChaosBusy = true;
+                renderModalBody();
+                try {
+                    const r = await postTurbo('net-lab/chaos', { action: 'stop' });
+                    if (r?.ok) {
+                        if (netLabState) netLabState.chaos = r.chaos;
+                        showToast('Chaos simulator stopped — normal route restored', 'ok');
+                        await fetchNetLabState(false);
+                    }
+                } finally {
+                    netLabChaosBusy = false;
+                    renderModalBody();
+                }
+            });
+
+            const liveBox = domEl('div', { style: 'padding:10px 12px;border-radius:10px;background:var(--tb-sub);border:1px solid var(--tb-border);display:flex;flex-direction:column;gap:8px;' }, [
+                makeLabToggleRow(
+                    'Apply live to real Antigravity chats temporarily',
+                    'Routes real chat traffic through 127.0.0.1 Chaos Proxy in memory only (never modifies proxy.json; auto-stops when timer expires).',
+                    Boolean(netLabChaosDraft.applyToRouter),
+                    netLabChaosBusy,
+                    (v) => { netLabChaosDraft.applyToRouter = v; },
+                ),
+                domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;' }, [startChaosBtn, stopChaosBtn]),
+            ]);
+
+            if (chaosSt.running) {
+                liveBox.appendChild(domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [
+                    domEl('span', { className: 'tb-badge', text: `Proxy: ${chaosSt.listenUrl}` }),
+                    domEl('span', { className: 'tb-badge', text: `Conns: ${chaosSt.totalConns || 0}` }),
+                    domEl('span', { className: 'tb-badge warn', text: `Pre-drops: ${chaosSt.droppedPre || 0}` }),
+                    domEl('span', { className: 'tb-badge warn', text: `Mid-drops: ${chaosSt.droppedMid || 0}` }),
+                    domEl('span', { className: 'tb-badge', text: `Blackouts: ${chaosSt.blackouts || 0}` }),
+                ]));
+            }
+            chaosCustomWrap.appendChild(liveBox);
+            mainCard.appendChild(chaosCustomWrap);
+        }
     }
 
-    chaosCard.appendChild(domEl('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;' }, [
-        makeLabNumField('Latency', netLabChaosDraft.latencyMs, 0, 5000, 50, (v) => { netLabChaosDraft.latencyMs = v; netLabChaosDraft.preset = 'custom'; }, 'ms'),
-        makeLabNumField('Jitter', netLabChaosDraft.jitterMs, 0, 3000, 50, (v) => { netLabChaosDraft.jitterMs = v; netLabChaosDraft.preset = 'custom'; }, 'ms'),
-        makeLabNumField('Bandwidth Cap', netLabChaosDraft.bandwidthKBps, 0, 4096, 16, (v) => { netLabChaosDraft.bandwidthKBps = v; netLabChaosDraft.preset = 'custom'; }, 'KB/s, 0=off'),
-        makeLabNumField('Pre-Header Drop', netLabChaosDraft.dropPreHeaderPct, 0, 90, 5, (v) => { netLabChaosDraft.dropPreHeaderPct = v; netLabChaosDraft.preset = 'custom'; }, '%'),
-        makeLabNumField('Mid-Stream Drop', netLabChaosDraft.dropMidStreamPct, 0, 90, 5, (v) => { netLabChaosDraft.dropMidStreamPct = v; netLabChaosDraft.preset = 'custom'; }, '%'),
-        makeLabNumField('Blackout Stall', netLabChaosDraft.blackoutMs, 0, 20000, 500, (v) => { netLabChaosDraft.blackoutMs = v; netLabChaosDraft.preset = 'custom'; }, 'ms'),
-        makeLabNumField('WS Drop Every', netLabChaosDraft.wsDropEverySec, 0, 120, 5, (v) => { netLabChaosDraft.wsDropEverySec = v; netLabChaosDraft.preset = 'custom'; }, 'sec'),
-        makeLabNumField('Auto-Stop', netLabChaosDraft.autoStopMin, 1, 15, 1, (v) => { netLabChaosDraft.autoStopMin = v; }, 'min'),
-    ]));
+    // Collapsible Test Options Drawer
+    const optsBadges = [
+        domEl('span', { className: 'tb-badge', text: `${netLabBenchDraft.samples} samples` }),
+        domEl('span', { className: 'tb-badge', text: `${netLabBenchDraft.timeoutSec}s timeout` }),
+    ];
+    if (netLabBenchDraft.includeH2Compare) optsBadges.push(domEl('span', { className: 'tb-badge', text: 'H2 vs H1' }));
+    if (netLabBenchDraft.includeStreamTest) optsBadges.push(domEl('span', { className: 'tb-badge', text: `SSE ${netLabBenchDraft.streamBytesKB}KB` }));
+    if (netLabBenchDraft.includeWSProbe) optsBadges.push(domEl('span', { className: 'tb-badge', text: 'WS Probe' }));
 
-    const applyRouterChk = makeLabCheck('Apply live to Antigravity chats temporarily (auto-restores on Stop / timeout)', netLabChaosDraft.applyToRouter, (v) => {
-        netLabChaosDraft.applyToRouter = v;
-    });
+    mainCard.appendChild(makeLabDrawerHeader(
+        'Test Options',
+        'Adjust probe sample count, timeout, SSE payload size, and active stages.',
+        optsBadges,
+        netLabOptsDrawerOpen,
+        () => { netLabOptsDrawerOpen = !netLabOptsDrawerOpen; renderModalBody(); },
+    ));
 
-    const startChaosBtn = domEl('button', { className: 'tb-btn', type: 'button', text: chaosSt.running ? 'Update Chaos Proxy' : 'Start Chaos Proxy' });
-    startChaosBtn.disabled = netLabChaosBusy;
-    startChaosBtn.addEventListener('click', async () => {
-        netLabChaosBusy = true;
-        renderModalBody();
-        try {
-            const r = await postTurbo('net-lab/chaos', { action: 'start', config: netLabChaosDraft });
-            if (r?.ok) {
-                if (netLabState) netLabState.chaos = r.chaos;
-                showToast(r.chaos?.applyToRouter
-                    ? `Chaos proxy LIVE on Antigravity (${r.chaos.listenUrl}) — auto-stops in ${netLabChaosDraft.autoStopMin}m`
-                    : `Chaos proxy started on ${r.chaos?.listenUrl || '127.0.0.1'} (benchmark-safe)`, 'ok');
-                await fetchNetLabState(false);
-            } else {
-                showToast(r?.error || 'Failed to start Chaos proxy', 'err');
-            }
-        } finally {
-            netLabChaosBusy = false;
-            renderModalBody();
-        }
-    });
-
-    const stopChaosBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Stop & Restore Normal' });
-    stopChaosBtn.disabled = netLabChaosBusy || !chaosSt.running;
-    stopChaosBtn.addEventListener('click', async () => {
-        netLabChaosBusy = true;
-        renderModalBody();
-        try {
-            const r = await postTurbo('net-lab/chaos', { action: 'stop' });
-            if (r?.ok) {
-                if (netLabState) netLabState.chaos = r.chaos;
-                showToast('Chaos simulator stopped — normal proxy route restored', 'ok');
-                await fetchNetLabState(false);
-            }
-        } finally {
-            netLabChaosBusy = false;
-            renderModalBody();
-        }
-    });
-
-    chaosCard.appendChild(domEl('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;' }, [
-        applyRouterChk,
-        domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [startChaosBtn, stopChaosBtn]),
-    ]));
-
-    if (chaosSt.running) {
-        chaosCard.appendChild(domEl('div', { style: 'font-size:11.5px;color:var(--tb-muted);display:flex;gap:12px;flex-wrap:wrap;' }, [
-            domEl('span', { text: `Proxy: ${chaosSt.listenUrl}` }),
-            domEl('span', { text: `Upstream: ${chaosSt.upstreamLabel || 'auto'}` }),
-            domEl('span', { text: `Conns: ${chaosSt.totalConns || 0}` }),
-            domEl('span', { text: `Pre-drops: ${chaosSt.droppedPre || 0}` }),
-            domEl('span', { text: `Mid-drops: ${chaosSt.droppedMid || 0}` }),
-            domEl('span', { text: `Blackouts: ${chaosSt.blackouts || 0}` }),
+    if (netLabOptsDrawerOpen) {
+        mainCard.appendChild(domEl('div', { style: 'display:flex;flex-direction:column;gap:8px;padding:2px 0 4px;' }, [
+            domEl('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;' }, [
+                makeLabNumField('Samples per Protocol', netLabBenchDraft.samples, 2, 12, 1, (v) => { netLabBenchDraft.samples = v; }, 'probes', 'More samples improve p95 & jitter accuracy; 4–5 is fast and reliable.'),
+                makeLabNumField('Per-Sample Timeout', netLabBenchDraft.timeoutSec, 2, 25, 1, (v) => { netLabBenchDraft.timeoutSec = v; }, 'sec', 'Max wait per HTTP probe before counting it as a failed drop.'),
+                makeLabNumField('SSE Payload Size', netLabBenchDraft.streamBytesKB, 8, 256, 8, (v) => { netLabBenchDraft.streamBytesKB = v; }, 'KB', 'Data size streamed per SSE endurance attempt (32–64 KB is typical).'),
+            ]),
+            domEl('div', { style: 'padding:4px 10px;border-radius:10px;background:var(--tb-sub);border:1px solid var(--tb-border);' }, [
+                makeLabToggleRow('Compare HTTP/2 vs HTTP/1.1', 'Checks whether your VPN/DPI drops HTTP/2 streams more often than HTTP/1.1.', Boolean(netLabBenchDraft.includeH2Compare), false, (v) => { netLabBenchDraft.includeH2Compare = v; }),
+                makeLabToggleRow('SSE Stream Endurance Test', 'Streams chunked AI-style SSE data to measure throughput and drop recovery.', Boolean(netLabBenchDraft.includeStreamTest), false, (v) => { netLabBenchDraft.includeStreamTest = v; }),
+                makeLabToggleRow('WebSocket Reconnect Probe', 'Measures WebSocket handshake, ping jitter, and reconnect recovery speed.', Boolean(netLabBenchDraft.includeWSProbe), false, (v) => { netLabBenchDraft.includeWSProbe = v; }),
+            ]),
         ]));
     }
-    nodes.push(chaosCard);
 
-    // 2. Full Network Stress Tester & Auto-Analyzer Card
-    const benchCard = domEl('div', { className: 'tb-card' });
-    benchCard.appendChild(domEl('div', { text: 'Network Stress Tester & Auto-Analyzer', style: 'font-weight:700;font-size:13.5px;' }));
-    benchCard.appendChild(domEl('div', { text: 'Measures TCP, TLS, HTTP/2 vs HTTP/1.1 TTFB, jitter, packet drops, SSE streaming endurance, and WebSocket reconnect speed — then recommends exact optimal settings.', style: 'font-size:11.5px;color:var(--tb-muted);' }));
-
-    benchCard.appendChild(domEl('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;' }, [
-        makeLabNumField('Samples', netLabBenchDraft.samples, 2, 12, 1, (v) => { netLabBenchDraft.samples = v; }),
-        makeLabNumField('Timeout', netLabBenchDraft.timeoutSec, 2, 25, 1, (v) => { netLabBenchDraft.timeoutSec = v; }, 'sec'),
-        makeLabNumField('Stream Size', netLabBenchDraft.streamBytesKB, 8, 256, 8, (v) => { netLabBenchDraft.streamBytesKB = v; }, 'KB'),
-    ]));
-
-    benchCard.appendChild(domEl('div', { style: 'display:flex;gap:14px;flex-wrap:wrap;align-items:center;' }, [
-        makeLabCheck('Run through Chaos Simulator settings above', netLabBenchDraft.useChaos, (v) => { netLabBenchDraft.useChaos = v; }),
-        makeLabCheck('Compare HTTP/2 vs HTTP/1.1', netLabBenchDraft.includeH2Compare, (v) => { netLabBenchDraft.includeH2Compare = v; }),
-        makeLabCheck('SSE Stream Endurance', netLabBenchDraft.includeStreamTest, (v) => { netLabBenchDraft.includeStreamTest = v; }),
-        makeLabCheck('WebSocket Reconnect Probe', netLabBenchDraft.includeWSProbe, (v) => { netLabBenchDraft.includeWSProbe = v; }),
-    ]));
-
+    // Step 2: Primary Action Bar + Live Progress Slot
     const runBenchBtn = domEl('button', {
         className: 'tb-btn',
         type: 'button',
-        text: netLabBenchBusy ? 'Running Multi-Stage Benchmark...' : 'Run Network Stress Test & Analyze',
+        text: netLabBenchBusy
+            ? 'Running Network Analysis...'
+            : (netLabBenchDraft.useChaos ? 'Run Chaos Stress Test & Analyze' : 'Run Network Test & Analyze'),
+        disabled: netLabBenchBusy,
+        style: 'padding:8px 16px;font-size:12.5px;font-weight:600;',
+        attrs: { 'data-netlab-run': '1' },
     });
-    runBenchBtn.disabled = netLabBenchBusy;
     runBenchBtn.addEventListener('click', async () => {
         netLabBenchBusy = true;
+        netLabStageInfo = { step: 1, total: 3, stage: 'Probing TCP, TLS, HTTP/2 & HTTP/1.1 latency...' };
         renderModalBody();
+        updateNetLabProgressSlot();
+        startNetLabProgressPoll();
         try {
             const payload = Object.assign({}, netLabBenchDraft, { chaos: netLabChaosDraft });
             const r = await postTurbo('net-lab/run', payload);
             if (r?.ok) {
                 if (!netLabState) netLabState = { ok: true };
                 netLabState.lastResult = r;
-                showToast(`Network analysis complete: ${r.recommendation?.grade || 'Done'} (${r.recommendation?.score ?? 0}/100)`, 'ok');
+                showToast(`Analysis complete: ${r.recommendation?.grade || 'Done'} (${r.recommendation?.score ?? 0}/100)`, 'ok');
             } else {
-                showToast(r?.error || 'Network benchmark failed', 'err');
+                showToast(r?.error || 'Network test failed', 'err');
             }
         } finally {
+            stopNetLabPoll();
             netLabBenchBusy = false;
             renderModalBody();
         }
     });
-    benchCard.appendChild(domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [runBenchBtn]));
 
-    const resBlock = renderNetLabResultBlock(netLabState?.lastResult, curRes, netLabState?.tuning || curTun);
-    if (resBlock) benchCard.appendChild(resBlock);
-    nodes.push(benchCard);
-
-    // 3. Advanced Resilience Tuning Card (All knobs editable & live-applied)
-    const tunCard = domEl('div', { className: 'tb-card' });
-    tunCard.appendChild(domEl('div', { text: 'Advanced Resilience Tuning (All Parameters)', style: 'font-weight:700;font-size:13.5px;' }));
-    tunCard.appendChild(domEl('div', { text: 'Fine-tune every timeout, retry budget, HTTP/2 vs HTTP/1.1 mode, SSE keepalive, and WebSocket reconnect grace window.', style: 'font-size:11.5px;color:var(--tb-muted);' }));
-
-    tunCard.appendChild(domEl('div', { style: 'display:flex;gap:16px;flex-wrap:wrap;align-items:center;' }, [
-        makeLabCheck('Poor-Network Mode', Boolean(netLabTuningDraft.resilientNetwork), (v) => { netLabTuningDraft.resilientNetwork = v; }),
-        makeLabCheck('Prefer HTTP/1.1 (avoid HTTP/2 RST_STREAM on flaky proxies)', Boolean(netLabTuningDraft.preferHTTP1), (v) => { netLabTuningDraft.preferHTTP1 = v; }),
+    mainCard.appendChild(domEl('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:2px;' }, [
+        domEl('span', { text: '2. Run test & review recommendation', style: 'font-size:12px;font-weight:600;color:var(--tb-fg);' }),
+        runBenchBtn,
     ]));
 
-    tunCard.appendChild(domEl('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px;' }, [
-        makeLabNumField('Dial Timeout', netLabTuningDraft.dialTimeoutSec, 5, 45, 1, (v) => { netLabTuningDraft.dialTimeoutSec = v; }, 's'),
-        makeLabNumField('TLS Handshake', netLabTuningDraft.tlsTimeoutSec, 5, 45, 1, (v) => { netLabTuningDraft.tlsTimeoutSec = v; }, 's'),
-        makeLabNumField('Header Timeout', netLabTuningDraft.headerTimeoutSec, 10, 120, 5, (v) => { netLabTuningDraft.headerTimeoutSec = v; }, 's'),
-        makeLabNumField('H2 Read Idle', netLabTuningDraft.h2IdleSec, 10, 60, 5, (v) => { netLabTuningDraft.h2IdleSec = v; }, 's'),
-        makeLabNumField('H2 Ping Timeout', netLabTuningDraft.h2PingSec, 5, 30, 1, (v) => { netLabTuningDraft.h2PingSec = v; }, 's'),
-        makeLabNumField('Max Retries', netLabTuningDraft.maxRetries, 1, 5, 1, (v) => { netLabTuningDraft.maxRetries = v; }, 'x'),
-        makeLabNumField('SSE Keepalive', netLabTuningDraft.sseKeepaliveSec, 5, 45, 1, (v) => { netLabTuningDraft.sseKeepaliveSec = v; }, 's'),
-        makeLabNumField('WS Grace Window', netLabTuningDraft.wsGraceSec, 5, 120, 5, (v) => { netLabTuningDraft.wsGraceSec = v; }, 's'),
-    ]));
+    const progSlot = domEl('div', { id: 'suite-netlab-progress-slot' });
+    mainCard.appendChild(progSlot);
+    if (netLabBenchBusy) {
+        setTimeout(updateNetLabProgressSlot, 0);
+    }
 
-    const saveTunBtn = domEl('button', { className: 'tb-btn', type: 'button', text: netLabTuningBusy ? 'Saving...' : 'Save Tuning' });
-    saveTunBtn.disabled = netLabTuningBusy;
-    saveTunBtn.addEventListener('click', async () => {
-        netLabTuningBusy = true;
-        renderModalBody();
-        try {
-            const r = await postTurbo('net-lab/tuning', {
-                resilientNetwork: Boolean(netLabTuningDraft.resilientNetwork),
-                tuning: netLabTuningDraft,
-            });
-            if (r?.ok) {
-                netLabTuningDraft = Object.assign({ resilientNetwork: Boolean(r.resilientNetwork) }, r.tuning || {});
-                showToast('Saved custom network resilience tuning', 'ok');
-                await fetchNetLabState(false);
-                await fetchCheck(false);
-            } else {
-                showToast(r?.error || 'Failed to save tuning', 'err');
-            }
-        } finally {
-            netLabTuningBusy = false;
+    // Step 3: Results Dashboard or Guide
+    mainCard.appendChild(renderNetLabResultBlock(netLabState?.lastResult, curRes, netLabState?.tuning || curTun));
+    nodes.push(mainCard);
+
+    // 2. SECONDARY COLLAPSIBLE CARD: Advanced Resilience Tuning (Manual Override)
+    const tunCard = domEl('div', { className: 'tb-card', attrs: { 'data-netlab-tuning-card': '1' } });
+    const tunBadges = [
+        domEl('span', { className: netLabTuningDraft.resilientNetwork ? 'tb-badge sel' : 'tb-badge', text: `Poor-Net: ${netLabTuningDraft.resilientNetwork ? 'ON' : 'OFF'}` }),
+        domEl('span', { className: netLabTuningDraft.preferHTTP1 ? 'tb-badge warn' : 'tb-badge', text: `HTTP/1.1: ${netLabTuningDraft.preferHTTP1 ? 'ON' : 'OFF'}` }),
+        domEl('span', { className: 'tb-badge', text: `Retries: ${netLabTuningDraft.maxRetries || 2}x` }),
+        domEl('span', { className: 'tb-badge', text: `WS Grace: ${netLabTuningDraft.wsGraceSec || 18}s` }),
+    ];
+
+    tunCard.appendChild(makeLabDrawerHeader(
+        'Advanced Resilience Tuning (Manual Override)',
+        'Manually edit every timeout, retry budget, HTTP/2 ping, SSE keepalive, and WebSocket grace window.',
+        tunBadges,
+        netLabTuningDrawerOpen,
+        () => { netLabTuningDrawerOpen = !netLabTuningDrawerOpen; renderModalBody(); },
+    ));
+
+    if (netLabTuningDrawerOpen) {
+        const tunWrap = domEl('div', { style: 'display:flex;flex-direction:column;gap:10px;padding-top:4px;' });
+        tunWrap.appendChild(domEl('div', { style: 'padding:4px 10px;border-radius:10px;background:var(--tb-sub);border:1px solid var(--tb-border);' }, [
+            makeLabToggleRow(
+                'Poor-Network Mode',
+                'Raises default timeouts, pre-header retries, and WebSocket patience for weak or filtered VPN links.',
+                Boolean(netLabTuningDraft.resilientNetwork),
+                netLabTuningBusy,
+                (v) => { netLabTuningDraft.resilientNetwork = v; },
+            ),
+            makeLabToggleRow(
+                'Prefer HTTP/1.1 over HTTP/2',
+                'Disables HTTP/2 multiplexing to avoid RST_STREAM resets on restrictive proxies or DPI filters.',
+                Boolean(netLabTuningDraft.preferHTTP1),
+                netLabTuningBusy,
+                (v) => { netLabTuningDraft.preferHTTP1 = v; },
+            ),
+        ]));
+
+        tunWrap.appendChild(domEl('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:8px;' }, [
+            makeLabNumField('Dial Timeout', netLabTuningDraft.dialTimeoutSec, 5, 45, 1, (v) => { netLabTuningDraft.dialTimeoutSec = v; }, 'sec', 'Max wait to open TCP/proxy socket before failing over.'),
+            makeLabNumField('TLS Handshake', netLabTuningDraft.tlsTimeoutSec, 5, 45, 1, (v) => { netLabTuningDraft.tlsTimeoutSec = v; }, 'sec', 'Max wait for HTTPS TLS negotiation across slow VPN hops.'),
+            makeLabNumField('Header Timeout', netLabTuningDraft.headerTimeoutSec, 10, 120, 5, (v) => { netLabTuningDraft.headerTimeoutSec = v; }, 'sec', 'Max wait for AI response headers before declaring a stall.'),
+            makeLabNumField('H2 Read Idle', netLabTuningDraft.h2IdleSec, 10, 60, 5, (v) => { netLabTuningDraft.h2IdleSec = v; }, 'sec', 'Idle time before HTTP/2 sends a health ping to catch dead sockets.'),
+            makeLabNumField('H2 Ping Timeout', netLabTuningDraft.h2PingSec, 5, 30, 1, (v) => { netLabTuningDraft.h2PingSec = v; }, 'sec', 'How long to wait for an HTTP/2 ping reply before recycling.'),
+            makeLabNumField('Max Retries', netLabTuningDraft.maxRetries, 1, 5, 1, (v) => { netLabTuningDraft.maxRetries = v; }, 'attempts', 'Pre-first-byte retry budget when requests drop early.'),
+            makeLabNumField('SSE Keepalive', netLabTuningDraft.sseKeepaliveSec, 5, 45, 1, (v) => { netLabTuningDraft.sseKeepaliveSec = v; }, 'sec', 'Heartbeat cadence keeping chunked streams alive through NAT/proxies.'),
+            makeLabNumField('WS Grace Window', netLabTuningDraft.wsGraceSec, 5, 120, 5, (v) => { netLabTuningDraft.wsGraceSec = v; }, 'sec', 'Reconnect patience before surfacing an offline error to the UI.'),
+        ]));
+
+        const saveTunBtn = domEl('button', { className: 'tb-btn', type: 'button', text: netLabTuningBusy ? 'Saving...' : 'Save Custom Tuning', disabled: netLabTuningBusy });
+        saveTunBtn.addEventListener('click', async () => {
+            netLabTuningBusy = true;
             renderModalBody();
-        }
-    });
-
-    const resetTunBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Reset Defaults' });
-    resetTunBtn.disabled = netLabTuningBusy;
-    resetTunBtn.addEventListener('click', async () => {
-        netLabTuningBusy = true;
-        renderModalBody();
-        try {
-            const r = await postTurbo('net-lab/tuning', { reset: true });
-            if (r?.ok) {
-                netLabTuningDraft = Object.assign({ resilientNetwork: false }, r.tuning || {});
-                showToast('Reset network resilience tuning to defaults', 'ok');
-                await fetchNetLabState(false);
-                await fetchCheck(false);
+            try {
+                const r = await postTurbo('net-lab/tuning', {
+                    resilientNetwork: Boolean(netLabTuningDraft.resilientNetwork),
+                    tuning: netLabTuningDraft,
+                });
+                if (r?.ok) {
+                    netLabTuningDraft = Object.assign({ resilientNetwork: Boolean(r.resilientNetwork) }, r.tuning || {});
+                    showToast('Saved custom network resilience tuning', 'ok');
+                    await fetchNetLabState(false);
+                    await fetchCheck(false);
+                } else {
+                    showToast(r?.error || 'Failed to save tuning', 'err');
+                }
+            } finally {
+                netLabTuningBusy = false;
+                renderModalBody();
             }
-        } finally {
-            netLabTuningBusy = false;
-            renderModalBody();
-        }
-    });
+        });
 
-    tunCard.appendChild(domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [saveTunBtn, resetTunBtn]));
+        const resetTunBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Reset Defaults', disabled: netLabTuningBusy });
+        resetTunBtn.addEventListener('click', async () => {
+            netLabTuningBusy = true;
+            renderModalBody();
+            try {
+                const r = await postTurbo('net-lab/tuning', { reset: true });
+                if (r?.ok) {
+                    netLabTuningDraft = Object.assign({ resilientNetwork: false }, r.tuning || {});
+                    showToast('Reset network resilience tuning to defaults', 'ok');
+                    await fetchNetLabState(false);
+                    await fetchCheck(false);
+                }
+            } finally {
+                netLabTuningBusy = false;
+                renderModalBody();
+            }
+        });
+
+        tunWrap.appendChild(domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [saveTunBtn, resetTunBtn]));
+        tunCard.appendChild(tunWrap);
+    }
     nodes.push(tunCard);
 }

@@ -47,7 +47,7 @@ func (d *DaemonServer) runNetworkLabBenchmark(ctx context.Context, req NetLabBen
 	proxyForTest := baseProxy
 	var tempChaos *chaosProxyInstance
 	if req.UseChaos {
-		if ch, err := startChaosProxyInstance(req.Chaos, baseProxy, routeLabel, allowLoopback); err == nil {
+		if ch, err := startChaosProxyInstanceWithMode(req.Chaos, baseProxy, routeLabel, allowLoopback, true); err == nil {
 			tempChaos = ch
 			defer tempChaos.stop()
 			proxyForTest = ch.listenURL
@@ -58,6 +58,7 @@ func (d *DaemonServer) runNetworkLabBenchmark(ctx context.Context, req NetLabBen
 		routeLabel = "Live Chaos Proxy -> " + routeLabel
 	}
 
+	setNetLabStage(1, 3, "Probing TCP, TLS, HTTP/2 & HTTP/1.1 latency...")
 	rep := d.discoverForStatusPoll()
 	diag := netprobe.DiagnoseConnectivity(ctx, netprobe.DiagInput{
 		Mode:            mode,
@@ -68,11 +69,21 @@ func (d *DaemonServer) runNetworkLabBenchmark(ctx context.Context, req NetLabBen
 	})
 
 	timeout := time.Duration(req.TimeoutSec) * time.Second
-	h2Summary := probeHTTPProtocolSamples(ctx, targetURL, proxyForTest, req.Samples, timeout, allowLoopback, insecureTLS, false)
-	var h1Summary NetLabProtoSummary
+	var h2Summary, h1Summary NetLabProtoSummary
+	var protoWG sync.WaitGroup
+	protoWG.Add(1)
+	go func() {
+		defer protoWG.Done()
+		h2Summary = probeHTTPProtocolSamples(ctx, targetURL, proxyForTest, req.Samples, timeout, allowLoopback, insecureTLS, false)
+	}()
 	if req.IncludeH2Compare {
-		h1Summary = probeHTTPProtocolSamples(ctx, targetURL, proxyForTest, req.Samples, timeout, allowLoopback, insecureTLS, true)
+		protoWG.Add(1)
+		go func() {
+			defer protoWG.Done()
+			h1Summary = probeHTTPProtocolSamples(ctx, targetURL, proxyForTest, req.Samples, timeout, allowLoopback, insecureTLS, true)
+		}()
 	}
+	protoWG.Wait()
 	if h2Summary.Succeeded > 0 || h1Summary.Succeeded > 0 {
 		diag.State = netprobe.DiagOK
 		diag.LANUp = true
@@ -80,16 +91,27 @@ func (d *DaemonServer) runNetworkLabBenchmark(ctx context.Context, req NetLabBen
 		diag.Summary = "Connected"
 	}
 
+	setNetLabStage(2, 3, "Testing SSE stream endurance & WebSocket reconnect...")
 	var streamSummary NetLabStreamSummary
-	if req.IncludeStreamTest {
-		streamSummary = runSustainedStreamProbe(ctx, req, proxyForTest, allowLoopback, insecureTLS)
-	}
-
 	var wsSummary NetLabWSSummary
-	if req.IncludeWSProbe {
-		wsSummary = runLoopbackWSResilienceProbe(ctx, req)
+	var endWG sync.WaitGroup
+	if req.IncludeStreamTest {
+		endWG.Add(1)
+		go func() {
+			defer endWG.Done()
+			streamSummary = runSustainedStreamProbe(ctx, req, proxyForTest, allowLoopback, insecureTLS)
+		}()
 	}
+	if req.IncludeWSProbe {
+		endWG.Add(1)
+		go func() {
+			defer endWG.Done()
+			wsSummary = runLoopbackWSResilienceProbe(ctx, req)
+		}()
+	}
+	endWG.Wait()
 
+	setNetLabStage(3, 3, "Analyzing metrics & computing optimal tuning...")
 	rec := analyzeNetLabReport(diag, h2Summary, h1Summary, streamSummary, wsSummary, req)
 	return NetLabReport{
 		OK:             true,
@@ -113,79 +135,100 @@ func probeHTTPProtocolSamples(ctx context.Context, targetURL, proxyURL string, s
 	tlsVals := make([]int, 0, samples)
 	ttfbVals := make([]int, 0, samples)
 	seenErr := map[string]bool{}
+	var mu sync.Mutex
 
+	// Run up to 2 probes concurrently so high-latency Chaos benchmarks stay snappy
+	// without overwhelming weak VPN tunnels.
+	sem := make(chan struct{}, 2)
+	var wg sync.WaitGroup
 	for i := 0; i < samples; i++ {
 		if ctx.Err() != nil {
 			break
 		}
-		// Use a fresh client per sample so TCP & TLS handshake latencies are genuinely measured.
-		cli, err := egress.NewHTTPClientWithOptions(egress.ClientOptions{
-			AccountKey:    fmt.Sprintf("netlab-%t-%d-%d", disableH2, i, time.Now().UnixNano()),
-			ProxyURL:      proxyURL,
-			AutoProxy:     strings.EqualFold(proxyURL, "auto") || proxyURL == "",
-			Timeout:       timeout,
-			AllowLoopback: allowLoopback,
-			InsecureTLS:   insecureTLS,
-			DisableHTTP2:  disableH2,
-		})
-		if err != nil {
-			out.PreHeaderDrops++
-			continue
-		}
-		if tr, ok := cli.Transport.(*http.Transport); ok && tr != nil {
-			defer tr.CloseIdleConnections()
-		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				return
+			}
+			// Use a fresh client per sample so TCP & TLS handshake latencies are genuinely measured.
+			cli, err := egress.NewHTTPClientWithOptions(egress.ClientOptions{
+				AccountKey:    fmt.Sprintf("netlab-%t-%d-%d", disableH2, idx, time.Now().UnixNano()),
+				ProxyURL:      proxyURL,
+				AutoProxy:     strings.EqualFold(proxyURL, "auto") || proxyURL == "",
+				Timeout:       timeout,
+				AllowLoopback: allowLoopback,
+				InsecureTLS:   insecureTLS,
+				DisableHTTP2:  disableH2,
+			})
+			if err != nil {
+				mu.Lock()
+				out.PreHeaderDrops++
+				mu.Unlock()
+				return
+			}
+			if tr, ok := cli.Transport.(*http.Transport); ok && tr != nil {
+				defer tr.CloseIdleConnections()
+			}
 
-		var tcpStart, tlsStart, reqStart time.Time
-		var tcpMs, tlsMs, ttfbMs int
-		trace := &httptrace.ClientTrace{
-			ConnectStart: func(_, _ string) { tcpStart = time.Now() },
-			ConnectDone: func(_, _ string, e error) {
-				if e == nil && !tcpStart.IsZero() {
-					tcpMs = int(time.Since(tcpStart).Milliseconds())
+			var tcpStart, tlsStart, reqStart time.Time
+			var tcpMs, tlsMs, ttfbMs int
+			trace := &httptrace.ClientTrace{
+				ConnectStart: func(_, _ string) { tcpStart = time.Now() },
+				ConnectDone: func(_, _ string, e error) {
+					if e == nil && !tcpStart.IsZero() {
+						tcpMs = int(time.Since(tcpStart).Milliseconds())
+					}
+				},
+				TLSHandshakeStart: func() { tlsStart = time.Now() },
+				TLSHandshakeDone: func(_ tls.ConnectionState, e error) {
+					if e == nil && !tlsStart.IsZero() {
+						tlsMs = int(time.Since(tlsStart).Milliseconds())
+					}
+				},
+				GotFirstResponseByte: func() {
+					if !reqStart.IsZero() {
+						ttfbMs = int(time.Since(reqStart).Milliseconds())
+					}
+				},
+			}
+			sCtx, cancel := context.WithTimeout(httptrace.WithClientTrace(ctx, trace), timeout)
+			req, _ := http.NewRequestWithContext(sCtx, http.MethodGet, targetURL, nil)
+			req.Header.Set("Cache-Control", "no-cache")
+			reqStart = time.Now()
+			resp, doErr := cli.Do(req)
+			if doErr != nil {
+				cancel()
+				msg := strings.TrimSpace(doErr.Error())
+				if len(msg) > 110 {
+					msg = msg[:110]
 				}
-			},
-			TLSHandshakeStart: func() { tlsStart = time.Now() },
-			TLSHandshakeDone: func(_ tls.ConnectionState, e error) {
-				if e == nil && !tlsStart.IsZero() {
-					tlsMs = int(time.Since(tlsStart).Milliseconds())
+				mu.Lock()
+				out.PreHeaderDrops++
+				if !seenErr[msg] && len(out.Errors) < 4 {
+					seenErr[msg] = true
+					out.Errors = append(out.Errors, msg)
 				}
-			},
-			GotFirstResponseByte: func() {
-				if !reqStart.IsZero() {
-					ttfbMs = int(time.Since(reqStart).Milliseconds())
-				}
-			},
-		}
-		sCtx, cancel := context.WithTimeout(httptrace.WithClientTrace(ctx, trace), timeout)
-		req, _ := http.NewRequestWithContext(sCtx, http.MethodGet, targetURL, nil)
-		req.Header.Set("Cache-Control", "no-cache")
-		reqStart = time.Now()
-		resp, doErr := cli.Do(req)
-		if doErr != nil {
+				mu.Unlock()
+				return
+			}
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
 			cancel()
-			out.PreHeaderDrops++
-			msg := strings.TrimSpace(doErr.Error())
-			if len(msg) > 110 {
-				msg = msg[:110]
+			if ttfbMs <= 0 {
+				ttfbMs = int(time.Since(reqStart).Milliseconds())
 			}
-			if !seenErr[msg] && len(out.Errors) < 4 {
-				seenErr[msg] = true
-				out.Errors = append(out.Errors, msg)
-			}
-			continue
-		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		_ = resp.Body.Close()
-		cancel()
-		if ttfbMs <= 0 {
-			ttfbMs = int(time.Since(reqStart).Milliseconds())
-		}
-		out.Succeeded++
-		tcpVals = append(tcpVals, tcpMs)
-		tlsVals = append(tlsVals, tlsMs)
-		ttfbVals = append(ttfbVals, ttfbMs)
+			mu.Lock()
+			out.Succeeded++
+			tcpVals = append(tcpVals, tcpMs)
+			tlsVals = append(tlsVals, tlsMs)
+			ttfbVals = append(ttfbVals, ttfbMs)
+			mu.Unlock()
+		}(i)
 	}
+	wg.Wait()
 
 	if samples > 0 {
 		out.SuccessRatePct = int(math.Round(float64(out.Succeeded) * 100 / float64(samples)))
@@ -230,7 +273,7 @@ func runSustainedStreamProbe(ctx context.Context, req NetLabBenchRequest, proxyU
 	// Chain local SSE producer through a dedicated loopback Chaos Proxy when chaos is requested.
 	streamProxy := ""
 	if req.UseChaos {
-		if ch, err := startChaosProxyInstance(req.Chaos, "direct", "loopback-sse", true); err == nil {
+		if ch, err := startChaosProxyInstanceWithMode(req.Chaos, "direct", "loopback-sse", true, true); err == nil {
 			defer ch.stop()
 			streamProxy = ch.listenURL
 		}
@@ -238,7 +281,7 @@ func runSustainedStreamProbe(ctx context.Context, req NetLabBenchRequest, proxyU
 		globalChaosMu.RLock()
 		cfgCopy := globalChaosInst.cfg
 		globalChaosMu.RUnlock()
-		if ch, err := startChaosProxyInstance(cfgCopy, "direct", "loopback-sse", true); err == nil {
+		if ch, err := startChaosProxyInstanceWithMode(cfgCopy, "direct", "loopback-sse", true, true); err == nil {
 			defer ch.stop()
 			streamProxy = ch.listenURL
 		}

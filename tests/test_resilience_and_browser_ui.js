@@ -86,12 +86,174 @@ test('server_browser_panel and share_app_hook enforce pure-DOM rendering and str
     assert.match(hook, /u\.protocol === 'http:' \|\| u\.protocol === 'https:'/);
 });
 
-test('network lab panel is pure-DOM, wired into Network tab, and covers chaos + stress bench + auto-tuning', () => {
+test('network lab panel is pure-DOM, renders guided UX with descriptions, runs benchmark and applies recommendations', async () => {
     const lab = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_parts/07_network_lab.js'), 'utf8');
     assert.ok(!lab.includes('.innerHTML'), '07_network_lab.js must remain Pure-DOM with zero innerHTML');
-    for (const token of ['net-lab/state', 'net-lab/chaos', 'net-lab/run', 'net-lab/tuning', 'Apply Recommended Settings', 'renderNetworkLabSection']) {
+    for (const token of ['net-lab/state', 'net-lab/chaos', 'net-lab/run', 'net-lab/tuning', 'Apply Recommended Settings', 'renderNetworkLabSection', 'stopNetLabPoll']) {
         assert.ok(lab.includes(token), `missing ${token} in 07_network_lab.js`);
     }
     const sysTab = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_parts/06_system_tabs_and_modal.js'), 'utf8');
     assert.match(sysTab, /renderNetworkLabSection\(nodes, cfg\)/);
+    assert.match(sysTab, /stopNetLabPoll/);
+
+    // Execute 07_network_lab.js in a minimal Pure-DOM harness to verify interactive UX + descriptions.
+    function makeNode(tag) {
+        const node = {
+            tagName: String(tag || 'DIV').toUpperCase(),
+            id: '',
+            className: '',
+            textContent: '',
+            type: '',
+            value: '',
+            disabled: false,
+            style: { cssText: '' },
+            attrs: {},
+            children: [],
+            listeners: {},
+            setAttribute(k, v) { this.attrs[k] = String(v); },
+            getAttribute(k) { return this.attrs[k] ?? null; },
+            appendChild(ch) { if (ch) this.children.push(ch); return ch; },
+            replaceChildren(...items) { this.children = items.filter(Boolean); },
+            addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
+            async click() { for (const fn of (this.listeners.click || [])) await fn({ target: this }); },
+        };
+        return node;
+    }
+    function collectText(el) {
+        if (!el) return '';
+        if (typeof el === 'string') return el;
+        return [el.textContent || '', ...(el.children || []).map(collectText)].filter(Boolean).join(' ');
+    }
+    function findNode(root, pred) {
+        if (!root || typeof root === 'string') return null;
+        if (pred(root)) return root;
+        for (const ch of (root.children || [])) {
+            const hit = findNode(ch, pred);
+            if (hit) return hit;
+        }
+        return null;
+    }
+
+    const posted = [];
+    const toasts = [];
+    let currentNodes = [];
+    const statePayload = {
+        ok: true,
+        resilientNetwork: false,
+        tuning: { dialTimeoutSec: 15, tlsTimeoutSec: 15, headerTimeoutSec: 30, h2IdleSec: 20, h2PingSec: 12, maxRetries: 2, wsGraceSec: 18, sseKeepaliveSec: 18, preferHTTP1: false },
+        chaos: { running: false },
+        presets: [
+            { id: 'normal', label: 'Clean Passthrough', description: 'Baseline', config: { preset: 'normal' } },
+            { id: 'iran_weak_vpn', label: 'Weak VPN / Throttled', description: 'Congested VPN simulation', config: { preset: 'iran_weak_vpn', latencyMs: 700, jitterMs: 1100, bandwidthKBps: 45, dropPreHeaderPct: 18, dropMidStreamPct: 12, blackoutMs: 2500, wsDropEverySec: 15, autoStopMin: 10 } },
+        ],
+    };
+    const mockReport = {
+        ok: true,
+        durationMs: 4200,
+        routeLabel: 'Chaos[iran_weak_vpn] -> Auto',
+        usedChaos: true,
+        http2: { samples: 4, succeeded: 4, successRatePct: 100, tcp: { p50Ms: 1, p95Ms: 1, maxMs: 2 }, tls: { p50Ms: 130, p95Ms: 140, maxMs: 145 }, ttfb: { p50Ms: 1200, p95Ms: 1900, jitterMs: 310 } },
+        http1: { samples: 4, succeeded: 4, successRatePct: 100, ttfb: { p50Ms: 1150, p95Ms: 1800, jitterMs: 280 } },
+        stream: { attempted: 3, completed: 3, midStreamDrops: 1, retryRecovered: 1, bandwidthKBps: 42.5 },
+        websocket: { tested: true, handshakeMs: 1, pingP50Ms: 320, pingJitterMs: 35, reconnectOk: true, reconnectMs: 8, simulatedDrops: 1 },
+        recommendation: {
+            score: 58,
+            grade: 'Unstable',
+            headline: 'Unstable/high-jitter link — enable Poor-Network Mode',
+            findings: ['High jitter (310ms) — widen HTTP/2 Ping & WebSocket reconnect grace window.'],
+            resilientNetwork: true,
+            recommendedTuning: { dialTimeoutSec: 28, tlsTimeoutSec: 28, headerTimeoutSec: 60, h2IdleSec: 35, h2PingSec: 18, maxRetries: 4, wsGraceSec: 55, sseKeepaliveSec: 12, preferHTTP1: false },
+        },
+    };
+
+    const ctx = vm.createContext({
+        console,
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        document: {
+            createElement: (t) => makeNode(t),
+            createTextNode: (t) => String(t),
+            getElementById: (id) => findNode({ children: currentNodes }, (n) => n.id === id),
+        },
+        domEl(tag, opts, children) {
+            const n = makeNode(tag);
+            if (opts) {
+                if (opts.id) n.id = opts.id;
+                if (opts.className) n.className = opts.className;
+                if (opts.style) n.style.cssText = opts.style;
+                if (opts.text !== undefined) n.textContent = String(opts.text);
+                if (opts.type) n.type = opts.type;
+                if (opts.value !== undefined) n.value = String(opts.value);
+                if (opts.disabled !== undefined) n.disabled = Boolean(opts.disabled);
+                if (opts.attrs) for (const [k, v] of Object.entries(opts.attrs)) n.setAttribute(k, v);
+            }
+            if (Array.isArray(children)) for (const c of children) if (c) n.appendChild(c);
+            return n;
+        },
+        getRouterBase: () => 'http://127.0.0.1:41999',
+        agyFetch: async () => ({ ok: true, json: async () => statePayload }),
+        postTurbo: async (ep, body) => {
+            posted.push({ ep, body });
+            if (ep === 'net-lab/run') return mockReport;
+            if (ep === 'net-lab/tuning') return { ok: true, resilientNetwork: Boolean(body.resilientNetwork), tuning: body.tuning };
+            return { ok: true };
+        },
+        fetchCheck: async () => {},
+        showToast: (msg, kind) => { toasts.push({ msg, kind }); },
+        renderModalBody: () => {
+            currentNodes = [];
+            ctx.renderNetworkLabSection(currentNodes, { resilientNetwork: false });
+        },
+    });
+    vm.runInContext(lab, ctx);
+
+    await ctx.fetchNetLabState(false);
+    ctx.renderModalBody();
+    const initialTxt = collectText({ children: currentNodes });
+    assert.match(initialTxt, /What this test measures & recommends/);
+    assert.match(initialTxt, /Real Network \/ Active VPN/);
+
+    // Switch to Chaos Lab mode -> presets appear with descriptions & chips.
+    const chaosModeBtn = findNode({ attrs: {}, children: currentNodes }, (n) => n.attrs?.['data-netlab-mode'] === 'chaos');
+    assert.ok(chaosModeBtn, 'missing Chaos Lab mode switch button');
+    await chaosModeBtn.click();
+    const chaosTxt = collectText({ children: currentNodes });
+    assert.match(chaosTxt, /Weak VPN \/ Throttled/);
+    assert.match(chaosTxt, /Congested VPN simulation/);
+
+    // Expand Chaos customization drawer and Advanced Resilience Tuning drawer -> verify helper descriptions render.
+    const chaosDrawerBtn = findNode({ attrs: {}, children: currentNodes }, (n) => n.tagName === 'BUTTON' && collectText(n).includes('Customize Chaos Parameters'));
+    assert.ok(chaosDrawerBtn, 'missing Chaos customization drawer button');
+    await chaosDrawerBtn.click();
+    const tuningDrawerBtn = findNode({ attrs: {}, children: currentNodes }, (n) => n.tagName === 'BUTTON' && collectText(n).includes('Advanced Resilience Tuning'));
+    assert.ok(tuningDrawerBtn, 'missing Advanced Resilience Tuning drawer button');
+    await tuningDrawerBtn.click();
+    const expandedTxt = collectText({ children: currentNodes });
+    assert.match(expandedTxt, /Fixed delay added to every connection/);
+    assert.match(expandedTxt, /Max wait for AI response headers/);
+    assert.match(expandedTxt, /Disables HTTP\/2 multiplexing/);
+
+    // Run Chaos Stress Test & verify score, metric descriptions, findings, and 1-click Apply.
+    const runBtn = findNode({ attrs: {}, children: currentNodes }, (n) => n.attrs?.['data-netlab-run'] === '1');
+    assert.ok(runBtn, 'missing Run Network Test button');
+    await runBtn.click();
+    assert.equal(posted[0].ep, 'net-lab/run');
+    assert.equal(posted[0].body.useChaos, true);
+
+    const resultTxt = collectText({ children: currentNodes });
+    assert.match(resultTxt, /58\/100/);
+    assert.match(resultTxt, /Unstable/);
+    assert.match(resultTxt, /Socket connect time/);
+    assert.match(resultTxt, /Auto-Diagnosis/);
+    assert.match(resultTxt, /Apply Recommended Settings/);
+
+    const applyBtn = findNode({ attrs: {}, children: currentNodes }, (n) => n.tagName === 'BUTTON' && n.textContent.includes('Apply Recommended Settings'));
+    assert.ok(applyBtn, 'missing Apply Recommended Settings button');
+    await applyBtn.click();
+    assert.equal(posted[1].ep, 'net-lab/tuning');
+    assert.equal(posted[1].body.resilientNetwork, true);
+    assert.equal(posted[1].body.tuning.maxRetries, 4);
+    ctx.stopNetLabPoll();
 });

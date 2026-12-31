@@ -17,11 +17,22 @@ import (
 )
 
 var (
-	netLabRunMu   sync.Mutex
-	netLabRunning bool
-	netLabLastMu  sync.RWMutex
-	netLabLastRes *NetLabReport
+	netLabRunMu      sync.Mutex
+	netLabRunning    bool
+	netLabStage      string
+	netLabStep       int
+	netLabStepsTotal int
+	netLabLastMu     sync.RWMutex
+	netLabLastRes    *NetLabReport
 )
+
+func setNetLabStage(step, total int, stage string) {
+	netLabRunMu.Lock()
+	netLabStep = step
+	netLabStepsTotal = total
+	netLabStage = stage
+	netLabRunMu.Unlock()
+}
 
 func (d *DaemonServer) registerNetLabRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/turbo/net-lab/state", d.handleNetLabState)
@@ -66,6 +77,9 @@ func (d *DaemonServer) handleNetLabState(w http.ResponseWriter, r *http.Request)
 	netLabLastMu.RUnlock()
 	netLabRunMu.Lock()
 	running := netLabRunning
+	stage := netLabStage
+	step := netLabStep
+	total := netLabStepsTotal
 	netLabRunMu.Unlock()
 	writeJSONDaemon(w, http.StatusOK, map[string]any{
 		"ok":               true,
@@ -74,6 +88,9 @@ func (d *DaemonServer) handleNetLabState(w http.ResponseWriter, r *http.Request)
 		"chaos":            getGlobalChaosStatus(),
 		"presets":          defaultChaosPresets(),
 		"benchRunning":     running,
+		"benchStage":       stage,
+		"benchStep":        step,
+		"benchStepsTotal":  total,
 		"lastResult":       last,
 	})
 }
@@ -205,14 +222,20 @@ func (d *DaemonServer) handleNetLabRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	netLabRunning = true
+	netLabStep = 1
+	netLabStepsTotal = 3
+	netLabStage = "Initializing network stress test..."
 	netLabRunMu.Unlock()
 	defer func() {
 		netLabRunMu.Lock()
 		netLabRunning = false
+		netLabStep = 0
+		netLabStepsTotal = 0
+		netLabStage = ""
 		netLabRunMu.Unlock()
 	}()
 
-	bCtx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	bCtx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	report := d.runNetworkLabBenchmark(bCtx, req)
 

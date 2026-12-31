@@ -155,7 +155,7 @@ func TestBuildEnterpriseHTTPClientPoolingAndStreamingTimeout(t *testing.T) {
 		t.Fatalf("unexpected enterprise transport timeouts: idle=%v tls=%v expect=%v respHdr=%v",
 			tr.IdleConnTimeout, tr.TLSHandshakeTimeout, tr.ExpectContinueTimeout, tr.ResponseHeaderTimeout)
 	}
-	if tr.TLSNextProto["h2"] == nil {
+	if tr.TLSNextProto["h2"] == nil && (tr.Protocols == nil || !tr.Protocols.HTTP2()) {
 		t.Fatalf("expected http2.ConfigureTransports to wire h2 when pin is empty")
 	}
 
