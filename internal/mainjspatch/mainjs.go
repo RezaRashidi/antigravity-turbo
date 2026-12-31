@@ -167,21 +167,35 @@ func PatchContextTarget(source string) (string, int) {
 }
 
 // PatchServerWebviewBrowser keeps built-in Electron WebView browser enabled for Server Mode web clients
-// whenever a live Electron WCV bridge is connected on the server (globalThis.__AGY_WCV_BRIDGE_READY__).
+// whenever a live Electron WCV bridge is connected on the server (globalThis.__AGY_WCV_BRIDGE_READY__)
+// and forwards the live Electron Hub windowId as senderWindowId so Language Server binds the conversation
+// to the server's Browser actuator automatically.
 func PatchServerWebviewBrowser(source string) (string, int) {
-	if strings.Contains(source, "__AGY_WCV_BRIDGE_READY__") {
-		return source, 0
-	}
-	re := regexp.MustCompile(`antigravityBrowser:(` + ident + `)===!1\?(` + ident + `)\((` + ident + `\.AntigravityBrowserToolConfigSchema),\{enableBrowserSubagentWebview:!1\}\):void 0`)
 	count := 0
-	out := re.ReplaceAllStringFunc(source, func(m string) string {
-		sub := re.FindStringSubmatch(m)
-		if len(sub) != 4 {
-			return m
-		}
-		count++
-		return fmt.Sprintf(`antigravityBrowser:(%s===!1&&!globalThis.__AGY_WCV_BRIDGE_READY__)?%s(%s,{enableBrowserSubagentWebview:!1}):void 0`, sub[1], sub[2], sub[3])
-	})
+	out := source
+	if !strings.Contains(out, "__AGY_WCV_BRIDGE_READY__") {
+		re := regexp.MustCompile(`antigravityBrowser:(` + ident + `)===!1\?(` + ident + `)\((` + ident + `\.AntigravityBrowserToolConfigSchema),\{enableBrowserSubagentWebview:!1\}\):void 0`)
+		out = re.ReplaceAllStringFunc(out, func(m string) string {
+			sub := re.FindStringSubmatch(m)
+			if len(sub) != 4 {
+				return m
+			}
+			count++
+			return fmt.Sprintf(`antigravityBrowser:(%s===!1&&!globalThis.__AGY_WCV_BRIDGE_READY__)?%s(%s,{enableBrowserSubagentWebview:!1}):void 0`, sub[1], sub[2], sub[3])
+		})
+	}
+	if !strings.Contains(out, "__AGY_HUB_WINDOW_ID__") {
+		winRe := regexp.MustCompile(`return (` + ident + `)\}var (` + ident + `)=\["builtinBrowserHost","electronNative","electronAPI"\];function (` + ident + `)\(\)\{if\(typeof window!=="undefined"\)\{if\((` + ident + `)\)return (` + ident + `);`)
+		out = winRe.ReplaceAllStringFunc(out, func(m string) string {
+			sub := winRe.FindStringSubmatch(m)
+			if len(sub) != 6 || sub[1] != sub[4] || sub[1] != sub[5] {
+				return m
+			}
+			count++
+			vVar, arrVar, gFn := sub[1], sub[2], sub[3]
+			return fmt.Sprintf(`globalThis.__AGY_LOCAL_HUB_WINDOW_ID__=%s;return %s}var %s=["builtinBrowserHost","electronNative","electronAPI"];function %s(){if(typeof window!=="undefined"){if(globalThis.__AGY_WCV_BRIDGE_READY__&&globalThis.__AGY_HUB_WINDOW_ID__)return globalThis.__AGY_HUB_WINDOW_ID__;if(%s)return %s;`, vVar, vVar, arrVar, gFn, vVar, vVar)
+		})
+	}
 	return out, count
 }
 

@@ -51,6 +51,7 @@ func (d *DaemonServer) registerTurboRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/turbo/host-exit", d.handleTurboHostExit)
 	mux.HandleFunc("/api/turbo/ui-bridge", d.handleTurboUIBridge)
 	mux.HandleFunc("/api/turbo/ui-bridge/events", d.handleTurboUIBridgeEvents)
+	d.registerNetLabRoutes(mux)
 }
 
 func readRTLConfigJSON() map[string]any {

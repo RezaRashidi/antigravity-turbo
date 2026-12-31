@@ -145,7 +145,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 					abortReason = err.Error()
 					return false, true, err
 				}
-				if netRetries < maxNetworkRetries(resilientNet) && isRetryableNetworkErr(r.Context(), err) {
+				if netRetries < effectiveMaxNetworkRetries() && isRetryableNetworkErr(r.Context(), err) {
 					d.resetAllProxyState()
 					disableHTTP2 = true
 					if waitNetworkRetry(r.Context(), networkRetryDelay(netRetries, resilientNet)) {
@@ -350,7 +350,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			}
 			stopKA := func() {}
 			if isSSE {
-				stopKA = startSSEKeepalive(reqCtx, w, fl, &writeMu, &wroteHeaders, &lastWriteUnixMs, 18*time.Second)
+				stopKA = startSSEKeepalive(reqCtx, w, fl, &writeMu, &wroteHeaders, &lastWriteUnixMs, effectiveSSEKeepalive())
 			}
 			defer stopKA()
 
@@ -426,8 +426,18 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 						finishStream(abortReason)
 						return false, true, readErr
 					}
+					if netRetries < effectiveMaxNetworkRetries() && isRetryableNetworkErr(r.Context(), readErr) {
+						d.resetAllProxyState()
+						disableHTTP2 = true
+						if waitNetworkRetry(r.Context(), networkRetryDelay(netRetries, resilientNet)) {
+							netRetries++
+							return true, false, nil
+						}
+					}
 					logGatewayDialOrProxyError(r.Context(), r.URL.Path, acctEmail, meta.Model, meta.CascadeID, readErr)
-					d.pool.MarkCooldown(strings.ToLower(acctEmail), 15*time.Second)
+					if !d.isOfflineDiagState() {
+						d.pool.MarkCooldown(strings.ToLower(acctEmail), 15*time.Second)
+					}
 					finishStream(abortReason)
 					return false, false, readErr
 				}

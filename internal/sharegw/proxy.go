@@ -327,8 +327,9 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 					}
 					inject := buildGuestHTMLInjection(entry, isSrvSess, isRemote, bootTok)
 					if isSrvSess {
-						if _, wcvReady := s.resolveWCVBridge(); wcvReady {
-							inject = "<script>window.__AGY_WCV_BRIDGE_READY__=true;</script>\n" + inject
+						if wcvInfo, wcvReady := s.resolveWCVBridge(); wcvReady {
+							hubWinJS, _ := json.Marshal(wcvInfo.HubWindowID)
+							inject = "<script>window.__AGY_WCV_BRIDGE_READY__=true;window.__AGY_HUB_WINDOW_ID__=" + string(hubWinJS) + ";</script>\n" + inject
 						}
 					}
 					if strings.Contains(txt, "</head>") {

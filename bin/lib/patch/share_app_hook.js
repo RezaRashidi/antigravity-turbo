@@ -384,18 +384,33 @@ function ensureWcvLoopbackBridge() {
     if (typeof server.unref === 'function') server.unref();
 }
 
+async function readElectronHubWindowId() {
+    try {
+        const win = getMainElectronWindow();
+        if (!win || !win.webContents || win.webContents.isDestroyed()) return '';
+        const id = await win.webContents.executeJavaScript('String(window.__AGY_LOCAL_HUB_WINDOW_ID__ || "")').catch(() => '');
+        return typeof id === 'string' ? id.trim().slice(0, 128) : '';
+    } catch (_) {
+        return '';
+    }
+}
+
 function pushWcvBridgeToRouter() {
     if (!_wcvBridgeState || !_wcvBridgeState.port || !_wcvBridgeState.token) return;
     if (process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT) return;
     const routerPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
-    try {
-        const cli = require('./agy_turbo_client.js');
-        void cli.daemonFetch('/api/share/register-wcv', {
-            port: _wcvBridgeState.port,
-            token: _wcvBridgeState.token,
-            pid: process.pid,
-        }, routerPort).catch(() => {});
-    } catch (_) {}
+    void readElectronHubWindowId().then((hubWindowId) => {
+        if (hubWindowId) _wcvBridgeState.hubWindowId = hubWindowId;
+        try {
+            const cli = require('./agy_turbo_client.js');
+            void cli.daemonFetch('/api/share/register-wcv', {
+                port: _wcvBridgeState.port,
+                token: _wcvBridgeState.token,
+                pid: process.pid,
+                hubWindowId: _wcvBridgeState.hubWindowId || '',
+            }, routerPort).catch(() => {});
+        } catch (_) {}
+    });
 }
 function readActiveAuthBootLs() {
     try {
@@ -431,7 +446,7 @@ function schedulePushLsAuthToRouter() {
     ensureWcvLoopbackBridge();
     pushLsAuthToRouter();
     pushWcvBridgeToRouter();
-    for (const ms of [1200, 3500, 7500]) {
+    for (const ms of [1200, 3500, 7500, 15000]) {
         const t = setTimeout(() => { pushLsAuthToRouter(); pushWcvBridgeToRouter(); }, ms);
         if (t && typeof t.unref === 'function') t.unref();
     }

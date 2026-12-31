@@ -39,6 +39,55 @@ func newTransportPool(allowInsecureTestTLS bool) *transportPool {
 	}
 }
 
+// NetworkTuning overrides transport timeouts, retry budgets, and protocol preferences.
+type NetworkTuning struct {
+	DialTimeoutSec   int  `json:"dialTimeoutSec,omitempty"`
+	TLSTimeoutSec    int  `json:"tlsTimeoutSec,omitempty"`
+	HeaderTimeoutSec int  `json:"headerTimeoutSec,omitempty"`
+	H2IdleSec        int  `json:"h2IdleSec,omitempty"`
+	H2PingSec        int  `json:"h2PingSec,omitempty"`
+	MaxRetries       int  `json:"maxRetries,omitempty"`
+	WSGraceSec       int  `json:"wsGraceSec,omitempty"`
+	SSEKeepaliveSec  int  `json:"sseKeepaliveSec,omitempty"`
+	PreferHTTP1      bool `json:"preferHTTP1,omitempty"`
+}
+
+// Normalized fills zero fields with profile defaults and clamps every knob to safe bounds.
+func (t NetworkTuning) Normalized(resilient bool) NetworkTuning {
+	clampOr := func(v, def, lo, hi int) int {
+		if v <= 0 {
+			return def
+		}
+		if v < lo {
+			return lo
+		}
+		if v > hi {
+			return hi
+		}
+		return v
+	}
+	defDial, defTLS, defHdr, defIdle, defPing, defRet, defWS := 15, 15, 30, 20, 12, 2, 18
+	if resilient {
+		defDial, defTLS, defHdr, defIdle, defPing, defRet, defWS = 25, 25, 55, 30, 15, 3, 45
+	}
+	return NetworkTuning{
+		DialTimeoutSec:   clampOr(t.DialTimeoutSec, defDial, 5, 45),
+		TLSTimeoutSec:    clampOr(t.TLSTimeoutSec, defTLS, 5, 45),
+		HeaderTimeoutSec: clampOr(t.HeaderTimeoutSec, defHdr, 10, 120),
+		H2IdleSec:        clampOr(t.H2IdleSec, defIdle, 10, 60),
+		H2PingSec:        clampOr(t.H2PingSec, defPing, 5, 30),
+		MaxRetries:       clampOr(t.MaxRetries, defRet, 1, 5),
+		WSGraceSec:       clampOr(t.WSGraceSec, defWS, 5, 120),
+		SSEKeepaliveSec:  clampOr(t.SSEKeepaliveSec, 18, 5, 45),
+		PreferHTTP1:      t.PreferHTTP1,
+	}
+}
+
+// Key returns a compact cache-key representation of effective transport knobs.
+func (t NetworkTuning) Key() string {
+	return fmt.Sprintf("%d-%d-%d-%d-%d-%t", t.DialTimeoutSec, t.TLSTimeoutSec, t.HeaderTimeoutSec, t.H2IdleSec, t.H2PingSec, t.PreferHTTP1)
+}
+
 // ClientOptions configures pooled egress HTTP client transport behavior.
 type ClientOptions struct {
 	AccountKey       string
@@ -49,18 +98,19 @@ type ClientOptions struct {
 	InsecureTLS      bool
 	DisableHTTP2     bool
 	ResilientNetwork bool
+	Tuning           NetworkTuning
 }
 
 func (p *transportPool) get(accountKey, proxyRaw string) (*http.Transport, error) {
-	return p.getWithOpts(accountKey, proxyRaw, false, p.allowInsecureTestTLS, p.allowInsecureTestTLS, false, false)
+	return p.getWithOpts(accountKey, proxyRaw, false, p.allowInsecureTestTLS, p.allowInsecureTestTLS, false, false, NetworkTuning{})
 }
 
 func (p *transportPool) getForTarget(accountKey, proxyRaw string, isLoopbackTarget bool) (*http.Transport, error) {
 	allowInsecure := p.allowInsecureTestTLS && isLoopbackTarget
-	return p.getWithOpts(accountKey, proxyRaw, false, p.allowInsecureTestTLS, allowInsecure, false, false)
+	return p.getWithOpts(accountKey, proxyRaw, false, p.allowInsecureTestTLS, allowInsecure, false, false, NetworkTuning{})
 }
 
-func (p *transportPool) getWithOpts(accountKey, proxyRaw string, autoProxy, allowLoopback, insecureTLS, disableHTTP2, resilient bool) (*http.Transport, error) {
+func (p *transportPool) getWithOpts(accountKey, proxyRaw string, autoProxy, allowLoopback, insecureTLS, disableHTTP2, resilient bool, tuning NetworkTuning) (*http.Transport, error) {
 	acct := strings.ToLower(strings.TrimSpace(accountKey))
 	if acct == "" {
 		acct = "default"
@@ -77,7 +127,9 @@ func (p *transportPool) getWithOpts(accountKey, proxyRaw string, autoProxy, allo
 		autoPFn = netprobe.ResolveProxyFunc()
 		autoSig, _ = netprobe.ResolveProxySignatureAndAddrs(autoPFn)
 	}
-	poolKey := fmt.Sprintf("%s|%s|%t|%s|%t|%t|%t|%t", acct, px, useAuto, autoSig, allowLoopback, insecureTLS, disableHTTP2, resilient)
+	effTuning := tuning.Normalized(resilient)
+	effDisableH2 := disableHTTP2 || effTuning.PreferHTTP1
+	poolKey := fmt.Sprintf("%s|%s|%t|%s|%t|%t|%t|%t|%s", acct, px, useAuto, autoSig, allowLoopback, insecureTLS, effDisableH2, resilient, effTuning.Key())
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -87,7 +139,7 @@ func (p *transportPool) getWithOpts(accountKey, proxyRaw string, autoProxy, allo
 		return ent.transport, nil
 	}
 
-	tr, err := buildTransportWithResolved(px, useAuto, autoPFn, allowLoopback, insecureTLS, disableHTTP2, resilient)
+	tr, err := buildTransportWithResolved(px, useAuto, autoPFn, allowLoopback, insecureTLS, effDisableH2, resilient, effTuning)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +230,7 @@ func NewHTTPClientWithOptions(opts ClientOptions) (*http.Client, error) {
 	if acctKey == "" {
 		acctKey = "client"
 	}
-	tr, err := clientTransportPool.getWithOpts(acctKey, opts.ProxyURL, opts.AutoProxy, opts.AllowLoopback, opts.InsecureTLS, opts.DisableHTTP2, opts.ResilientNetwork)
+	tr, err := clientTransportPool.getWithOpts(acctKey, opts.ProxyURL, opts.AutoProxy, opts.AllowLoopback, opts.InsecureTLS, opts.DisableHTTP2, opts.ResilientNetwork, opts.Tuning)
 	if err != nil {
 		return nil, err
 	}
@@ -201,22 +253,16 @@ func buildTransportOpts(proxyRaw string, allowLoopback, insecureTLS, disableHTTP
 	if useAuto {
 		autoPFn = netprobe.ResolveProxyFunc()
 	}
-	return buildTransportWithResolved(px, useAuto, autoPFn, allowLoopback, insecureTLS, disableHTTP2, false)
+	return buildTransportWithResolved(px, useAuto, autoPFn, allowLoopback, insecureTLS, disableHTTP2, false, NetworkTuning{}.Normalized(false))
 }
 
-func buildTransportWithResolved(proxyRaw string, useAuto bool, autoPFn func(*http.Request) (*url.URL, error), allowLoopback, insecureTLS, disableHTTP2, resilient bool) (*http.Transport, error) {
-	dialTimeout := 15 * time.Second
-	tlsTimeout := 15 * time.Second
-	hdrTimeout := 30 * time.Second
-	h2Idle := 20 * time.Second
-	h2Ping := 12 * time.Second
-	if resilient {
-		dialTimeout = 25 * time.Second
-		tlsTimeout = 25 * time.Second
-		hdrTimeout = 55 * time.Second
-		h2Idle = 30 * time.Second
-		h2Ping = 15 * time.Second
-	}
+func buildTransportWithResolved(proxyRaw string, useAuto bool, autoPFn func(*http.Request) (*url.URL, error), allowLoopback, insecureTLS, disableHTTP2, resilient bool, tuning NetworkTuning) (*http.Transport, error) {
+	eff := tuning.Normalized(resilient)
+	dialTimeout := time.Duration(eff.DialTimeoutSec) * time.Second
+	tlsTimeout := time.Duration(eff.TLSTimeoutSec) * time.Second
+	hdrTimeout := time.Duration(eff.HeaderTimeoutSec) * time.Second
+	h2Idle := time.Duration(eff.H2IdleSec) * time.Second
+	h2Ping := time.Duration(eff.H2PingSec) * time.Second
 	dialOpts := netprobe.SafeDialOptions{
 		AllowLoopback: allowLoopback,
 		Timeout:       dialTimeout,
@@ -273,7 +319,7 @@ func buildTransportWithResolved(proxyRaw string, useAuto bool, autoPFn func(*htt
 		tr.DialContext = netprobe.NewSafeDialContext(netprobe.SafeDialOptions{
 			AllowLoopback:     allowLoopback,
 			AllowedProxyAddrs: []string{net.JoinHostPort(u.Hostname(), proxyPort)},
-			Timeout:           15 * time.Second,
+			Timeout:           dialTimeout,
 		})
 		return tr, nil
 	}

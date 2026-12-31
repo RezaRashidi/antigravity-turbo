@@ -84,7 +84,11 @@
         window.__AGY_WS_RESILIENCE_INSTALLED__ = true;
 
         const isTargetWS = (urlStr) => /\/connect-websocket(?:[/?#]|$)|\/voice\/ws(?:[/?#]|$)/i.test(String(urlStr || ''));
-        const getGraceMs = () => (globalThis.__SUITE_RESILIENT_NETWORK ? 45000 : 18000);
+        const getGraceMs = () => {
+            const custom = Number(globalThis.__SUITE_WS_GRACE_MS || 0);
+            if (custom >= 5000 && custom <= 120000) return custom;
+            return globalThis.__SUITE_RESILIENT_NETWORK ? 45000 : 18000;
+        };
 
         // Protect occ's 4s no-cors priming fetch on /connect-websocket from aborting WS redials on high-jitter links.
         if (typeof window.fetch === 'function' && !window.__AGY_WS_PRIMING_PATCHED__) {
@@ -553,6 +557,8 @@
                     lastProxyPollAt = Date.now();
                     if (lastProxyHealth && lastProxyHealth.config) {
                         globalThis.__SUITE_RESILIENT_NETWORK = Boolean(lastProxyHealth.config.resilientNetwork);
+                        const wgs = Number(lastProxyHealth.config.tuning?.wsGraceSec || 0);
+                        globalThis.__SUITE_WS_GRACE_MS = (wgs >= 5 && wgs <= 120) ? (wgs * 1000) : 0;
                     }
                     return lastProxyHealth;
                 }

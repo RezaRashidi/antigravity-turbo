@@ -96,6 +96,22 @@ func maxNetworkRetries(resilient bool) int {
 	return 2
 }
 
+func effectiveMaxNetworkRetries() int {
+	res, tun := readCachedNetworkTuning()
+	if tun.MaxRetries > 0 {
+		return tun.MaxRetries
+	}
+	return maxNetworkRetries(res)
+}
+
+func effectiveSSEKeepalive() time.Duration {
+	_, tun := readCachedNetworkTuning()
+	if tun.SSEKeepaliveSec >= 5 && tun.SSEKeepaliveSec <= 45 {
+		return time.Duration(tun.SSEKeepaliveSec) * time.Second
+	}
+	return 18 * time.Second
+}
+
 func networkRetryDelay(attempt int, resilient bool) time.Duration {
 	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
 		return 0

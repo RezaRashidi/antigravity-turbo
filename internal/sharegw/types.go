@@ -254,10 +254,11 @@ type LSAuthInfo struct {
 
 // WCVBridgeInfo holds registered Electron main-process WebContentsView bridge details (Server Mode only).
 type WCVBridgeInfo struct {
-	Port      int    `json:"port"`
-	Token     string `json:"token"`
-	PID       int    `json:"pid"`
-	UpdatedAt int64  `json:"updatedAt"`
+	Port        int    `json:"port"`
+	Token       string `json:"token"`
+	PID         int    `json:"pid"`
+	HubWindowID string `json:"hubWindowId,omitempty"`
+	UpdatedAt   int64  `json:"updatedAt"`
 }
 
 // AuthSession describes a validated Share or Server Mode HTTP/WebSocket session.

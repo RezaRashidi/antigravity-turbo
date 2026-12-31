@@ -170,7 +170,7 @@ func (d *DaemonServer) handleEnterpriseHubClientProxy(
 	}
 
 	resilientNet := isResilientNetworkEnabled()
-	maxTries := maxNetworkRetries(resilientNet)
+	maxTries := effectiveMaxNetworkRetries()
 	var resp *http.Response
 	for tryIdx := 0; tryIdx <= maxTries; tryIdx++ {
 		if tryIdx > 0 {

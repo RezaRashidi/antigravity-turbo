@@ -64,14 +64,19 @@ q!=="signedOut"&&q!=="validatingLogin"&&q!=="loginError"&&Lyb(a,{trigger:"valida
 }
 
 func TestPatchServerWebviewBrowser(t *testing.T) {
-	raw := `toolConfig:Bc(N.CascadeToolConfigSchema,{antigravityBrowser:g===!1?Bc(N.AntigravityBrowserToolConfigSchema,{enableBrowserSubagentWebview:!1}):void 0})`
+	raw := `function EQb(){return DQb}var FQb=["builtinBrowserHost","electronNative","electronAPI"];function GQb(){if(typeof window!=="undefined"){if(DQb)return DQb;}}function HQb(){return Bc(N.CascadeToolConfigSchema,{antigravityBrowser:g===!1?Bc(N.AntigravityBrowserToolConfigSchema,{enableBrowserSubagentWebview:!1}):void 0})}`
 	out, cnt := PatchServerWebviewBrowser(raw)
-	if cnt != 1 {
-		t.Fatalf("expected 1 match, got %d (%s)", cnt, out)
+	if cnt != 2 {
+		t.Fatalf("expected 2 matches (HQb + EQb/GQb), got %d (%s)", cnt, out)
 	}
-	want := `antigravityBrowser:(g===!1&&!globalThis.__AGY_WCV_BRIDGE_READY__)?Bc(N.AntigravityBrowserToolConfigSchema,{enableBrowserSubagentWebview:!1}):void 0`
-	if !strings.Contains(out, want) {
-		t.Fatalf("unexpected patched output: %s", out)
+	for _, want := range []string{
+		`antigravityBrowser:(g===!1&&!globalThis.__AGY_WCV_BRIDGE_READY__)?Bc(N.AntigravityBrowserToolConfigSchema,{enableBrowserSubagentWebview:!1}):void 0`,
+		`globalThis.__AGY_LOCAL_HUB_WINDOW_ID__=DQb;return DQb}`,
+		`if(globalThis.__AGY_WCV_BRIDGE_READY__&&globalThis.__AGY_HUB_WINDOW_ID__)return globalThis.__AGY_HUB_WINDOW_ID__;`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in patched output: %s", want, out)
+		}
 	}
 	if out2, cnt2 := PatchServerWebviewBrowser(out); cnt2 != 0 || out2 != out {
 		t.Fatalf("expected idempotent PatchServerWebviewBrowser, got cnt=%d", cnt2)

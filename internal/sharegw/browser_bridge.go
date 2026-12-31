@@ -33,9 +33,10 @@ var wcvLoopbackClient = &http.Client{
 // ParseRegisterWCV parses Electron main-process WebContentsView bridge registration JSON safely.
 func ParseRegisterWCV(r io.Reader) (WCVBridgeInfo, error) {
 	var body struct {
-		Port  int    `json:"port"`
-		Token string `json:"token"`
-		PID   int    `json:"pid"`
+		Port        int    `json:"port"`
+		Token       string `json:"token"`
+		PID         int    `json:"pid"`
+		HubWindowID string `json:"hubWindowId"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r, 8<<10)).Decode(&body); err != nil {
 		return WCVBridgeInfo{}, err
@@ -44,7 +45,11 @@ func ParseRegisterWCV(r io.Reader) (WCVBridgeInfo, error) {
 	if body.Port < 1024 || body.Port > 65535 || len(tok) < 16 {
 		return WCVBridgeInfo{}, fmt.Errorf("valid loopback port and bridge token required")
 	}
-	return WCVBridgeInfo{Port: body.Port, Token: tok, PID: body.PID, UpdatedAt: time.Now().UnixMilli()}, nil
+	hubWin := strings.TrimSpace(body.HubWindowID)
+	if len(hubWin) > 128 {
+		hubWin = ""
+	}
+	return WCVBridgeInfo{Port: body.Port, Token: tok, PID: body.PID, HubWindowID: hubWin, UpdatedAt: time.Now().UnixMilli()}, nil
 }
 
 // RegisterWCV binds the live Electron main-process WebContentsView bridge for Server Mode streaming.
@@ -190,6 +195,7 @@ func (s *Server) handleBrowserStatusAPI(w http.ResponseWriter, r *http.Request) 
 		"ok":              true,
 		"electronBrowser": electronCfg,
 		"connected":       connected,
+		"hubWindowId":     info.HubWindowID,
 		"tabs":            tabs,
 	})
 }

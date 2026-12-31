@@ -721,6 +721,10 @@ function renderNetworkTab(turboState, nodes) {
     }
     nodes.push(card);
 
+    if (typeof renderNetworkLabSection === 'function') {
+        renderNetworkLabSection(nodes, cfg);
+    }
+
     // Network & AI Speed Benchmark Card
     const latBtn = domEl('button', { className: 'tb-btn', type: 'button', text: 'Latency Bench (Proxy vs Direct)' });
     latBtn.addEventListener('click', async () => {

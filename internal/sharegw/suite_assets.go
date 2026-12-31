@@ -342,6 +342,7 @@ func (s *Server) ServeSuiteAsset(w http.ResponseWriter, r *http.Request, entry S
 				"04_custom_models_tab.js",
 				"05_providers_and_patches_tabs.js",
 				"06_system_tabs_and_modal.js",
+				"07_network_lab.js",
 			})
 			return []byte(rawUI), true
 		})

@@ -24,6 +24,7 @@ type proxyConfigCache struct {
 	enabled   bool
 	url       string
 	resilient bool
+	tuning    egress.NetworkTuning
 }
 
 var cachedProxyCfg proxyConfigCache
@@ -37,16 +38,26 @@ func invalidateProxyConfigCache() {
 }
 
 func readCachedProxyConfig() (mode string, enabled bool, rawURL string) {
-	m, en, u, _ := readCachedProxyConfigFull()
+	m, en, u, _, _ := readCachedProxyConfigWithTuning()
 	return m, en, u
 }
 
 func isResilientNetworkEnabled() bool {
-	_, _, _, r := readCachedProxyConfigFull()
+	_, _, _, r, _ := readCachedProxyConfigWithTuning()
 	return r
 }
 
+func readCachedNetworkTuning() (bool, egress.NetworkTuning) {
+	_, _, _, r, t := readCachedProxyConfigWithTuning()
+	return r, t.Normalized(r)
+}
+
 func readCachedProxyConfigFull() (mode string, enabled bool, rawURL string, resilient bool) {
+	m, en, u, r, _ := readCachedProxyConfigWithTuning()
+	return m, en, u, r
+}
+
+func readCachedProxyConfigWithTuning() (mode string, enabled bool, rawURL string, resilient bool, tuning egress.NetworkTuning) {
 	fp := paths.ProxyConfigPath()
 	fi, statErr := os.Stat(fp)
 	if statErr != nil {
@@ -66,20 +77,22 @@ func readCachedProxyConfigFull() (mode string, enabled bool, rawURL string, resi
 
 	cachedProxyCfg.mu.Lock()
 	if cachedProxyCfg.path == fp && cachedProxyCfg.exists == exists && cachedProxyCfg.mtime == mtime && cachedProxyCfg.size == size {
-		m, en, u, res := cachedProxyCfg.mode, cachedProxyCfg.enabled, cachedProxyCfg.url, cachedProxyCfg.resilient
+		m, en, u, res, tun := cachedProxyCfg.mode, cachedProxyCfg.enabled, cachedProxyCfg.url, cachedProxyCfg.resilient, cachedProxyCfg.tuning
 		cachedProxyCfg.mu.Unlock()
-		return m, en, u, res
+		return m, en, u, res, tun
 	}
 	cachedProxyCfg.mu.Unlock()
 
 	m, en, u, res := "auto", true, "", false
+	var tun egress.NetworkTuning
 	if exists {
 		if raw, err := os.ReadFile(fp); err == nil {
 			var cfg struct {
-				Enabled          *bool  `json:"enabled"`
-				Mode             string `json:"mode"`
-				URL              string `json:"url"`
-				ResilientNetwork bool   `json:"resilientNetwork"`
+				Enabled          *bool                 `json:"enabled"`
+				Mode             string                `json:"mode"`
+				URL              string                `json:"url"`
+				ResilientNetwork bool                  `json:"resilientNetwork"`
+				Tuning           *egress.NetworkTuning `json:"tuning"`
 			}
 			if json.Unmarshal(raw, &cfg) == nil {
 				if cfg.Mode != "" {
@@ -92,6 +105,9 @@ func readCachedProxyConfigFull() (mode string, enabled bool, rawURL string, resi
 				}
 				u = strings.TrimSpace(cfg.URL)
 				res = cfg.ResilientNetwork
+				if cfg.Tuning != nil {
+					tun = *cfg.Tuning
+				}
 			}
 		}
 	}
@@ -105,19 +121,34 @@ func readCachedProxyConfigFull() (mode string, enabled bool, rawURL string, resi
 	cachedProxyCfg.enabled = en
 	cachedProxyCfg.url = u
 	cachedProxyCfg.resilient = res
+	cachedProxyCfg.tuning = tun
 	cachedProxyCfg.mu.Unlock()
-	return m, en, u, res
+	return m, en, u, res, tun
 }
 
 func readActiveProxyClientOptions(allowUnauth bool) egress.ClientOptions {
-	mode, enabled, rawURL, resilient := readCachedProxyConfigFull()
+	mode, enabled, rawURL, resilient, tuning := readCachedProxyConfigWithTuning()
+	effTuning := tuning.Normalized(resilient)
+	if chaosURL := activeChaosRouterProxyURL(); chaosURL != "" {
+		return egress.ClientOptions{
+			ProxyURL:         chaosURL,
+			AutoProxy:        false,
+			AllowLoopback:    true,
+			InsecureTLS:      allowUnauth,
+			DisableHTTP2:     effTuning.PreferHTTP1,
+			ResilientNetwork: resilient,
+			Tuning:           effTuning,
+		}
+	}
 	if !enabled || mode == "direct" || mode == "tun" {
 		return egress.ClientOptions{
 			ProxyURL:         "direct",
 			AutoProxy:        false,
 			AllowLoopback:    true,
 			InsecureTLS:      allowUnauth,
+			DisableHTTP2:     effTuning.PreferHTTP1,
 			ResilientNetwork: resilient,
+			Tuning:           effTuning,
 		}
 	}
 	if rawURL != "" {
@@ -126,7 +157,9 @@ func readActiveProxyClientOptions(allowUnauth bool) egress.ClientOptions {
 			AutoProxy:        false,
 			AllowLoopback:    true,
 			InsecureTLS:      allowUnauth,
+			DisableHTTP2:     effTuning.PreferHTTP1,
 			ResilientNetwork: resilient,
+			Tuning:           effTuning,
 		}
 	}
 	return egress.ClientOptions{
@@ -134,7 +167,9 @@ func readActiveProxyClientOptions(allowUnauth bool) egress.ClientOptions {
 		AutoProxy:        true,
 		AllowLoopback:    true,
 		InsecureTLS:      allowUnauth,
+		DisableHTTP2:     effTuning.PreferHTTP1,
 		ResilientNetwork: resilient,
+		Tuning:           effTuning,
 	}
 }
 

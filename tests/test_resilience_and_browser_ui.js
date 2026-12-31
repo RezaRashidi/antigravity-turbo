@@ -85,3 +85,13 @@ test('server_browser_panel and share_app_hook enforce pure-DOM rendering and str
     assert.match(hook, /\/api\/share\/register-wcv/);
     assert.match(hook, /u\.protocol === 'http:' \|\| u\.protocol === 'https:'/);
 });
+
+test('network lab panel is pure-DOM, wired into Network tab, and covers chaos + stress bench + auto-tuning', () => {
+    const lab = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_parts/07_network_lab.js'), 'utf8');
+    assert.ok(!lab.includes('.innerHTML'), '07_network_lab.js must remain Pure-DOM with zero innerHTML');
+    for (const token of ['net-lab/state', 'net-lab/chaos', 'net-lab/run', 'net-lab/tuning', 'Apply Recommended Settings', 'renderNetworkLabSection']) {
+        assert.ok(lab.includes(token), `missing ${token} in 07_network_lab.js`);
+    }
+    const sysTab = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_parts/06_system_tabs_and_modal.js'), 'utf8');
+    assert.match(sysTab, /renderNetworkLabSection\(nodes, cfg\)/);
+});

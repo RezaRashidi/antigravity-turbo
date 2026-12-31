@@ -443,6 +443,7 @@ func (d *DaemonServer) handleProxyConfig(w http.ResponseWriter, r *http.Request)
 		"password":         nextPass,
 		"url":              nextURL,
 		"resilientNetwork": resNet,
+		"tuning":           existing["tuning"],
 	}
 	raw, _ := json.MarshalIndent(cfg, "", "  ")
 	if err := safefs.WriteFileAtomic(fp, append(raw, '\n'), 0o600); err != nil {
