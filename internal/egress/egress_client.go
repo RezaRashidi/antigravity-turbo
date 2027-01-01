@@ -280,15 +280,15 @@ func buildTransportWithResolved(proxyRaw string, useAuto bool, autoPFn func(*htt
 		ExpectContinueTimeout: 1 * time.Second,
 		DisableCompression:    true,
 	}
+	if insecureTLS {
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
 	if disableHTTP2 {
 		tr.TLSNextProto = map[string]func(authority string, c *tls.Conn) http.RoundTripper{}
 	} else if h2t, err := http2.ConfigureTransports(tr); err == nil && h2t != nil {
 		// Tolerate high-jitter pings while still detecting dead half-open HTTP/2 sockets after sleep/wake or VPN drops.
 		h2t.ReadIdleTimeout = h2Idle
 		h2t.PingTimeout = h2Ping
-	}
-	if insecureTLS {
-		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	}
 
 	if strings.EqualFold(proxyRaw, "direct") || strings.EqualFold(proxyRaw, "tun") {
