@@ -409,7 +409,15 @@ func buildServerNotificationJS() string {
       mo.observe(document.body, { childList: true, subtree: true });
     }
     renderQuickUI();
-    void loadSettings();
+    scheduleDeferredPushBoot(loadSettings);
+  }
+
+  function scheduleDeferredPushBoot(fn) {
+    if (typeof window.requestIdleCallback === 'function') {
+      setTimeout(function(){ window.requestIdleCallback(function(){ void fn(); }, { timeout: 1200 }); }, 1600);
+    } else {
+      setTimeout(function(){ void fn(); }, 1800);
+    }
   }
 
   ensureSW();
@@ -442,7 +450,7 @@ func buildServerNotificationJS() string {
     Object.defineProperty(WrappedNotif, 'permission', { get: function(){ return NativeNotif.permission; } });
     WrappedNotif.requestPermission = NativeNotif.requestPermission;
     try { window.Notification = WrappedNotif; } catch (_) {}
-    if (NativeNotif.permission === 'granted') void syncPushSubscription();
+    if (NativeNotif.permission === 'granted') scheduleDeferredPushBoot(syncPushSubscription);
   }
   clearUnreadBadge();
   window.addEventListener('focus', function(){ suppressSoundUntil = Date.now() + 2500; clearUnreadBadge(); });

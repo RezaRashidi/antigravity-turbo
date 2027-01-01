@@ -23,6 +23,7 @@ var (
 	lsSchemeMu    sync.Mutex
 	lsSchemeCache = map[int]string{}
 	reHasExt      = regexp.MustCompile(`\.[a-zA-Z0-9]{2,6}$`)
+	reBodyOpenTag = regexp.MustCompile(`(?i)<body\b[^>]*>`)
 	lsProxyBufs   = &proxyBufferPool{
 		pool: sync.Pool{
 			New: func() any {
@@ -222,6 +223,9 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 	}
 
 	upPath, upQuery, isSPA := rewriteShareUpstreamPath(r, ls.CSRFToken)
+	if isGetOrHead && !isWS && !isRPC && s.tryServeCachedLSStaticAsset(w, r, ls, upPath, upQuery) {
+		return
+	}
 	s.mu.RLock()
 	cfg := s.cfg
 	s.mu.RUnlock()
@@ -330,17 +334,38 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 					if (isSrvSess || (entry != nil && entry.Scope == "full")) && strings.EqualFold(origReq.Method, http.MethodGet) && !reHTMLCsrf.MatchString(txt) {
 						bootTok = s.mintLSBootstrapToken(origReq.Context(), curLS)
 					}
-					inject := buildGuestHTMLInjection(entry, isSrvSess, isRemote, bootTok)
+					var wcvInfo WCVBridgeInfo
+					var wcvReady bool
 					if isSrvSess {
-						if wcvInfo, wcvReady := s.ensureWCVHubWindowID(origReq.Context()); wcvReady {
-							hubWinJS, _ := json.Marshal(wcvInfo.HubWindowID)
-							inject = "<script>window.__AGY_WCV_BRIDGE_READY__=true;window.__AGY_HUB_WINDOW_ID__=" + string(hubWinJS) + ";</script>\n" + inject
+						wcvInfo, wcvReady = s.ensureWCVHubWindowID(origReq.Context())
+					}
+					includeBrowserPanel := isSrvSess && (cfg.ElectronBrowser || wcvReady)
+					inject := buildGuestHTMLInjectionWithOpts(entry, isSrvSess, isRemote, bootTok, includeBrowserPanel)
+					if isSrvSess && wcvReady {
+						hubWinJS, _ := json.Marshal(wcvInfo.HubWindowID)
+						inject = "<script>window.__AGY_WCV_BRIDGE_READY__=true;window.__AGY_HUB_WINDOW_ID__=" + string(hubWinJS) + ";</script>\n" + inject
+					}
+					if isSrvSess {
+						upRes.Header.Set("Cache-Control", "no-store")
+						mainVerTag := mainJSSuiteVersion()
+						if mm := reMainJSSrc.FindStringSubmatch(txt); len(mm) == 2 {
+							mainVerTag = strings.TrimPrefix(mm[1], "/main.js?v=")
 						}
+						ebTag := "eb0"
+						if includeBrowserPanel {
+							ebTag = "eb1"
+						}
+						upRes.Header.Set("X-Agy-Shell-Ver", mainVerTag+"-"+suiteAssetBundleVersion()+"-"+ebTag)
 					}
 					if strings.Contains(txt, "</head>") {
 						txt = strings.Replace(txt, "</head>", inject+"\n</head>", 1)
 					} else {
 						txt = inject + "\n" + txt
+					}
+					if isSrvSess {
+						if loc := reBodyOpenTag.FindStringIndex(txt); loc != nil {
+							txt = txt[:loc[1]] + buildInlineBootSkeletonHTML() + txt[loc[1]:]
+						}
 					}
 					payload = []byte(txt)
 				} else if needsList {

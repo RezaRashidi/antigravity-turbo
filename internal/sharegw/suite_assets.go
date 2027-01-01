@@ -1,7 +1,6 @@
 package sharegw
 
 import (
-	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
@@ -21,6 +20,7 @@ type cachedSuiteAsset struct {
 	key  string
 	etag string
 	raw  []byte
+	br   []byte
 	gz   []byte
 }
 
@@ -40,32 +40,16 @@ func serveCachedSuiteBytes(w http.ResponseWriter, r *http.Request, cacheName, ca
 		}
 		sum := sha256.Sum256(raw)
 		etag := `"` + hex.EncodeToString(sum[:12]) + `"`
-		var gzBuf bytes.Buffer
-		if gw, err := gzip.NewWriterLevel(&gzBuf, gzip.BestCompression); err == nil {
-			_, _ = gw.Write(raw)
-			_ = gw.Close()
+		var brBytes, gzBytes []byte
+		if !strings.HasPrefix(strings.ToLower(contentType), "font/") {
+			brBytes, gzBytes = compressBrAndGz(raw, 9, gzip.BestCompression)
 		}
-		ent = cachedSuiteAsset{key: cacheKey, etag: etag, raw: raw, gz: gzBuf.Bytes()}
+		ent = cachedSuiteAsset{key: cacheKey, etag: etag, raw: raw, br: brBytes, gz: gzBytes}
 		suiteAssetCacheMu.Lock()
 		suiteAssetCache[cacheName] = ent
 		suiteAssetCacheMu.Unlock()
 	}
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", cacheControl)
-	w.Header().Set("ETag", ent.etag)
-	w.Header().Set("Vary", "Accept-Encoding")
-	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && strings.Contains(inm, ent.etag) {
-		w.WriteHeader(http.StatusNotModified)
-		return true
-	}
-	if len(ent.gz) > 0 && len(ent.gz) < len(ent.raw) && strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
-		w.Header().Set("Content-Encoding", "gzip")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(ent.gz)
-		return true
-	}
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(ent.raw)
+	servePrecompressedBytes(w, r, contentType, cacheControl, ent.etag, ent.raw, ent.br, ent.gz)
 	return true
 }
 
@@ -134,6 +118,10 @@ func readExperimentsPayloadJSON() (map[string]any, string) {
 }
 
 func readEmbeddedJoinedParts(embedDir string, order []string) string {
+	return readEmbeddedJoinedPartsOpts(embedDir, order, true)
+}
+
+func readEmbeddedJoinedPartsOpts(embedDir string, order []string, includeCore bool) string {
 	entries, err := suiteassets.PatchFS.ReadDir(embedDir)
 	if err != nil {
 		return ""
@@ -164,9 +152,11 @@ func readEmbeddedJoinedParts(embedDir string, order []string) string {
 		return ""
 	}
 	var sb strings.Builder
-	if core, err := suiteassets.PatchFS.ReadFile("bin/lib/patch/ui/runtime_core.bundle.js"); err == nil && len(core) > 0 {
-		sb.Write(core)
-		sb.WriteString("\n")
+	if includeCore {
+		if core, err := suiteassets.PatchFS.ReadFile("bin/lib/patch/ui/runtime_core.bundle.js"); err == nil && len(core) > 0 {
+			sb.Write(core)
+			sb.WriteString("\n")
+		}
 	}
 	spec := embeddedBundleSpecs[embedDir]
 	sb.WriteString(spec.wrapHeader)
@@ -323,7 +313,7 @@ func (s *Server) ServeSuiteAsset(w http.ResponseWriter, r *http.Request, entry S
 				}
 			}
 			sb.WriteString(readEmbeddedJoinedParts("bin/lib/patch/ui/multi_account_parts", []string{"01_state_and_widgets.js", "02_selector_render.js", "03_events_and_lifecycle.js"}))
-			if rawShare, ok := s.ReadShareUIJS(); ok {
+			if rawShare := readEmbeddedJoinedPartsOpts("bin/lib/patch/ui/share_parts", []string{"00_qr_svg.js", "01_core_utils.js", "02_modal_lists_history.js", "03_modal_form.js", "04_modal_shell.js"}, false); rawShare != "" {
 				sb.WriteString("\n;\n" + rawShare)
 			}
 			return []byte(sb.String()), true

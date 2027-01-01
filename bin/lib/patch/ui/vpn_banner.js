@@ -651,7 +651,8 @@
     window.__antigravityScanProxy = triggerProxyScan;
     window.__antigravityPollProxyStatus = pollOnce;
 
-    const bootTid = setTimeout(() => { void pollOnce(); }, 600);
+    const bootDelayMs = (typeof window !== 'undefined' && window.__AGY_SHARE_GATEWAY_CONFIG__?.isServerSession) ? 2200 : 600;
+    const bootTid = setTimeout(() => { void pollOnce(); }, bootDelayMs);
     pollTimer = setInterval(() => {
         if (modalOpen) return;
         void pollOnce();

@@ -147,6 +147,8 @@ type Server struct {
 	lsAuth            LSAuthInfo
 	wcvBridge         WCVBridgeInfo
 	wcvRegConvos      map[string]int64
+	wcvProbeMissUntil int64
+	staticCache       *lsStaticCache
 	limiter           *RateLimiter
 	userLimiter       *RateLimiter
 	upgrader          websocket.Upgrader

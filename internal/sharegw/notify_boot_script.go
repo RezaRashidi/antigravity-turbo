@@ -1,32 +1,75 @@
 package sharegw
 
-// buildBootSplashJS injects a lightweight official Antigravity icon overlay while #root hydrates cleanly.
+// buildInlineBootSkeletonHTML returns a zero-flash, theme-aware native app skeleton
+// injected directly inside <body> so mobile First Paint happens at 0ms before main.js parses.
+func buildInlineBootSkeletonHTML() string {
+	ver := pwaIconVersion()
+	return `<style id="agy-boot-splash-css">` +
+		`#agy-boot-splash{position:fixed;inset:0;z-index:2147483000;display:flex;flex-direction:column;justify-content:space-between;background:#121317;color:#e4e4e7;padding:max(12px,env(safe-area-inset-top,12px)) 16px max(16px,env(safe-area-inset-bottom,16px));box-sizing:border-box;transition:opacity 150ms ease;pointer-events:none;font-family:system-ui,-apple-system,sans-serif}` +
+		`@media (prefers-color-scheme:light){#agy-boot-splash:not([data-theme="dark"]){background:#ffffff;color:#18181b}}` +
+		`#agy-boot-splash[data-theme="light"]{background:#ffffff;color:#18181b}` +
+		`#agy-boot-splash .agy-sk-bar{display:flex;align-items:center;justify-content:space-between;height:36px}` +
+		`#agy-boot-splash .agy-sk-pill{height:12px;border-radius:999px;background:currentColor;opacity:.09;animation:agySkPulse 1.35s ease-in-out infinite}` +
+		`#agy-boot-splash .agy-sk-mid{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;flex:1}` +
+		`#agy-boot-splash .agy-sk-logo{width:52px;height:52px;border-radius:13px;object-fit:contain}` +
+		`#agy-boot-splash .agy-sk-lines{width:min(320px,82vw);display:flex;flex-direction:column;gap:9px}` +
+		`#agy-boot-splash .agy-sk-comp{width:min(560px,100%);height:48px;margin:0 auto;border-radius:16px;background:currentColor;opacity:.07;animation:agySkPulse 1.35s ease-in-out infinite}` +
+		`@keyframes agySkPulse{0%,100%{opacity:.06}50%{opacity:.14}}` +
+		`@media (prefers-reduced-motion:reduce){#agy-boot-splash,#agy-boot-splash .agy-sk-pill,#agy-boot-splash .agy-sk-comp{animation:none!important;transition:none!important}}` +
+		`</style>` +
+		`<div id="agy-boot-splash" aria-hidden="true">` +
+		`<div class="agy-sk-bar"><span class="agy-sk-pill" style="width:76px;height:26px;border-radius:8px"></span><span class="agy-sk-pill" style="width:28px;height:28px;border-radius:9px"></span></div>` +
+		`<div class="agy-sk-mid"><img class="agy-sk-logo" src="/_suite/favicon.png?v=` + ver + `" alt="" width="52" height="52"/><div class="agy-sk-lines"><span class="agy-sk-pill" style="width:72%"></span><span class="agy-sk-pill" style="width:100%"></span><span class="agy-sk-pill" style="width:56%"></span></div></div>` +
+		`<div class="agy-sk-comp"></div>` +
+		`</div>`
+}
+
+// buildBootSplashJS coordinates fade-out of the inline boot skeleton once #root mounts cleanly.
 func buildBootSplashJS() string {
 	ver := pwaIconVersion()
 	return `
 (function(){
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
-  function mountSplash() {
+  function syncTheme(ov) {
+    try {
+      var pref = localStorage.getItem('agy_turbo_theme') || localStorage.getItem('theme') || '';
+      if (pref === 'light' || pref === 'dark') ov.setAttribute('data-theme', pref);
+    } catch(_) {}
+  }
+  function attachSplash() {
     var root = document.getElementById('root');
-    if (root && root.childElementCount > 0) return;
-    if (document.getElementById('agy-boot-splash') || !document.body) return;
-    var ov = document.createElement('div');
-    ov.id = 'agy-boot-splash';
-    ov.style.cssText = 'position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:#121317;transition:opacity 180ms ease;pointer-events:none;';
-    var img = document.createElement('img');
-    img.src = '/_suite/favicon.png?v=` + ver + `';
-    img.alt = 'Antigravity';
-    img.width = 64;
-    img.height = 64;
-    img.style.cssText = 'width:64px;height:64px;object-fit:contain;border-radius:14px;';
-    ov.appendChild(img);
-    document.body.appendChild(ov);
+    var ov = document.getElementById('agy-boot-splash');
+    if (root && root.childElementCount > 0) {
+      if (ov) { try { ov.remove(); } catch(_) {} }
+      var st0 = document.getElementById('agy-boot-splash-css');
+      if (st0) { try { st0.remove(); } catch(_) {} }
+      return;
+    }
+    if (!ov && document.body) {
+      ov = document.createElement('div');
+      ov.id = 'agy-boot-splash';
+      ov.style.cssText = 'position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:#121317;transition:opacity 150ms ease;pointer-events:none;';
+      var img = document.createElement('img');
+      img.src = '/_suite/favicon.png?v=` + ver + `';
+      img.alt = 'Antigravity';
+      img.width = 52;
+      img.height = 52;
+      img.style.cssText = 'width:52px;height:52px;object-fit:contain;border-radius:13px;';
+      ov.appendChild(img);
+      document.body.appendChild(ov);
+    }
+    if (!ov) return;
+    syncTheme(ov);
     var cleared = false;
     function done() {
       if (cleared) return;
       cleared = true;
       ov.style.opacity = '0';
-      setTimeout(function(){ try { ov.remove(); } catch(_) {} }, 200);
+      setTimeout(function(){
+        try { ov.remove(); } catch(_) {}
+        var st = document.getElementById('agy-boot-splash-css');
+        if (st) { try { st.remove(); } catch(_) {} }
+      }, 170);
     }
     if (root && typeof MutationObserver !== 'undefined') {
       var obs = new MutationObserver(function(){
@@ -36,8 +79,8 @@ func buildBootSplashJS() string {
     }
     setTimeout(done, 7000);
   }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountSplash);
-  else mountSplash();
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', attachSplash, { once: true });
+  else attachSplash();
 })();`
 }
 

@@ -62,6 +62,7 @@ func (s *Server) RegisterWCV(info WCVBridgeInfo) {
 		info.HubWindowID = s.wcvBridge.HubWindowID
 	}
 	s.wcvBridge = info
+	s.wcvProbeMissUntil = 0
 	s.mu.Unlock()
 }
 
@@ -82,7 +83,14 @@ func (s *Server) ensureWCVHubWindowID(ctx context.Context) (WCVBridgeInfo, bool)
 	if !ok || info.HubWindowID != "" {
 		return info, ok
 	}
-	tCtx, cancel := context.WithTimeout(ctx, 600*time.Millisecond)
+	now := time.Now().UnixMilli()
+	s.mu.RLock()
+	missUntil := s.wcvProbeMissUntil
+	s.mu.RUnlock()
+	if now < missUntil {
+		return info, true
+	}
+	tCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 	code, raw, err := callWCVBridgeJSON(tCtx, info, http.MethodGet, "/wcv/tabs", nil)
 	cancel()
 	if err == nil && code == http.StatusOK {
@@ -92,8 +100,12 @@ func (s *Server) ensureWCVHubWindowID(ctx context.Context) (WCVBridgeInfo, bool)
 		if json.Unmarshal(raw, &doc) == nil && strings.TrimSpace(doc.HubWindowID) != "" {
 			s.updateWCVHubWindowID(doc.HubWindowID)
 			info.HubWindowID = strings.TrimSpace(doc.HubWindowID)
+			return info, true
 		}
 	}
+	s.mu.Lock()
+	s.wcvProbeMissUntil = time.Now().UnixMilli() + 5000
+	s.mu.Unlock()
 	return info, true
 }
 

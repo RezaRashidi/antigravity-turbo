@@ -39,12 +39,12 @@ func sanitizeHTMLHeadForBrowser(htmlTxt string, entry *ShareEntry) string {
 	}
 	out = reMetaTitle.ReplaceAllString(out, "<title>"+html.EscapeString(title)+"</title>")
 	if m := reMainJSSrc.FindStringSubmatch(out); len(m) == 2 {
-		// Append suite asset version to /main.js?v=... so Server Mode browsers and SW cache
-		// automatically bust stale DevUI main.js bundles whenever Turbo mainjspatch updates.
-		verMain := m[1] + "-" + suiteAssetBundleVersion()
+		// Append dedicated mainJSPatchVersion to /main.js?v=... so unrelated Turbo CSS/UI
+		// bumps never invalidate the cached 15+ MB DevUI main.js bundle on user browsers.
+		verMain := m[1] + "-" + mainJSSuiteVersion()
 		out = strings.Replace(out, m[1], verMain, 1)
 		if strings.Contains(out, "</head>") {
-			preload := `<link rel="preload" as="script" href="` + html.EscapeString(verMain) + `" />`
+			preload := `<link rel="preload" as="script" fetchpriority="high" href="` + html.EscapeString(verMain) + `" />`
 			out = strings.Replace(out, "</head>", preload+"\n</head>", 1)
 		}
 	}
@@ -105,14 +105,16 @@ if (typeof AudioWorkletNode === 'undefined' && typeof window !== 'undefined') {
 }`
 }
 
-func buildSuiteAssetTags(entry *ShareEntry, isServerSess bool) string {
+func buildSuiteAssetTags(entry *ShareEntry, isServerSess bool, includeBrowserPanel ...bool) string {
 	av := suiteAssetBundleVersion()
 	_, rtlMtime := readRTLConfigJSON()
 	rtlVer := suiteAssetConfigVersion(av, rtlMtime)
-	fontPreload := `<link rel="preload" as="font" href="/_suite/Vazirmatn-Variable.woff2" type="font/woff2" crossorigin />`
+	wantBrowserPanel := true
+	if len(includeBrowserPanel) > 0 {
+		wantBrowserPanel = includeBrowserPanel[0]
+	}
 	tags := []string{
 		mobileViewportMetaTag,
-		fontPreload,
 		`<link rel="stylesheet" href="/_suite/mobile.css?v=` + av + `" />`,
 		`<script defer src="/_suite/rtl.js?v=` + rtlVer + `"></script>`,
 	}
@@ -121,7 +123,6 @@ func buildSuiteAssetTags(entry *ShareEntry, isServerSess bool) string {
 		expVer := suiteAssetConfigVersion(av, expMtime)
 		front := []string{
 			mobileViewportMetaTag,
-			fontPreload,
 			`<link rel="stylesheet" href="/_suite/multi_account.css?v=` + av + `" />`,
 			`<link rel="stylesheet" href="/_suite/mobile.css?v=` + av + `" />`,
 			`<script defer src="/_suite/multi_account.js?v=` + av + `"></script>`,
@@ -136,8 +137,10 @@ func buildSuiteAssetTags(entry *ShareEntry, isServerSess bool) string {
 				`<meta name="theme-color" content="#121317" />`,
 				`<link rel="apple-touch-icon" href="/_suite/icon-192.png?v=`+iv+`" />`,
 				`<link rel="manifest" href="/_suite/manifest.webmanifest" crossorigin="use-credentials" />`,
-				`<script defer src="/_suite/browser_panel.js?v=`+av+`"></script>`,
 			)
+			if wantBrowserPanel {
+				front = append(front, `<script defer src="/_suite/browser_panel.js?v=`+av+`"></script>`)
+			}
 		}
 		// Keep mobile/rtl tags once without duplicate viewport/stylesheet tags.
 		tags = append(front, `<script defer src="/_suite/rtl.js?v=`+rtlVer+`"></script>`)
@@ -151,6 +154,10 @@ func isRemoteBrowserClient(r *http.Request, cfg Config) bool {
 }
 
 func buildGuestHTMLInjection(entry *ShareEntry, isServerSess, isRemote bool, bootstrapTok string) string {
+	return buildGuestHTMLInjectionWithOpts(entry, isServerSess, isRemote, bootstrapTok, true)
+}
+
+func buildGuestHTMLInjectionWithOpts(entry *ShareEntry, isServerSess, isRemote bool, bootstrapTok string, includeBrowserPanel bool) string {
 	scope := "chat"
 	mode := "readonly"
 	cid := ""
@@ -193,11 +200,17 @@ func buildGuestHTMLInjection(entry *ShareEntry, isServerSess, isRemote bool, boo
 			tokJSON, _ := json.Marshal(bootstrapTok)
 			bootTokJS = `
 try {
-  if (!/(?:^|[#&])t=/.test(location.hash || '')) {
-    try { localStorage.removeItem('agy_session_csrf_token'); } catch(_) {}
+  var _bootTok = ` + string(tokJSON) + `;
+  var _prevBootTok = '';
+  try { _prevBootTok = localStorage.getItem('agy_last_boot_tok') || ''; } catch(_) {}
+  if (_bootTok && _bootTok !== _prevBootTok && !/(?:^|[#&])t=/.test(location.hash || '')) {
+    try {
+      localStorage.setItem('agy_last_boot_tok', _bootTok);
+      localStorage.removeItem('agy_session_csrf_token');
+    } catch(_) {}
     var _curH = (location.hash || '').replace(/^#/, '');
     var _hParts = _curH ? _curH.split('&').filter(function(p){ return p && p.indexOf('t=') !== 0; }) : [];
-    _hParts.push('t=' + encodeURIComponent(` + string(tokJSON) + `));
+    _hParts.push('t=' + encodeURIComponent(_bootTok));
     history.replaceState(history.state, '', location.pathname + location.search + '#' + _hParts.join('&'));
   }
   var _scrubTries = 0;
@@ -266,7 +279,7 @@ try {
 		}
 		return "<script>(function(){\n'use strict';\nwindow.__AGY_ROUTER_HOST__ = window.location.origin;\nwindow.__AGY_SHARE_GATEWAY_CONFIG__ = " +
 			string(gwCfgJSON) + ";" + bootTokJS + buildBrowserPolyfillJS() + buildTitleGuardJS("Antigravity", false) + buildMobileShellJS() + remoteHelperJS + extraServerJS +
-			"\n})();</script>\n" + buildSuiteAssetTags(entry, isServerSess)
+			"\n})();</script>\n" + buildSuiteAssetTags(entry, isServerSess, includeBrowserPanel)
 	}
 
 	cfgJSON, _ := json.Marshal(map[string]any{

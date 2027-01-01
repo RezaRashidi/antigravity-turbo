@@ -155,31 +155,66 @@ func TestMobileHeaderHub_TwoRowComposer_ImmutableCaching_AndSWStaticCache(t *tes
 		t.Fatalf("expected immutable Cache-Control for versioned icon, got %q", cc)
 	}
 
-	// 2. HTML head injects cache-busted main.js preload & Server Mode lazy-loads auto_updater.js via Mobile Hub JS
+	// 2. HTML head injects decoupled main.js preload (fetchpriority=high) & Server Mode lazy-loads auto_updater.js via Mobile Hub JS
 	san := sanitizeHTMLHeadForBrowser(`<html><head><title>Test</title><script src="/main.js?v=99440909"></script></head><body></body></html>`, nil)
-	wantMain := `/main.js?v=99440909-` + suiteAssetBundleVersion()
-	if !strings.Contains(san, `src="`+wantMain+`"`) || !strings.Contains(san, `rel="preload" as="script" href="`+wantMain+`"`) {
-		t.Fatalf("expected cache-busted main.js src & preload %q in sanitized HTML, got: %s", wantMain, san)
+	wantMain := `/main.js?v=99440909-` + mainJSSuiteVersion()
+	if !strings.Contains(san, `src="`+wantMain+`"`) || !strings.Contains(san, `rel="preload" as="script" fetchpriority="high" href="`+wantMain+`"`) {
+		t.Fatalf("expected decoupled main.js src & high-priority preload %q in sanitized HTML, got: %s", wantMain, san)
 	}
-	srvInj := buildGuestHTMLInjection(nil, true, true, "")
+	srvInj := buildGuestHTMLInjectionWithOpts(nil, true, true, "", false)
 	for _, want := range []string{
-		`rel="preload" as="font" href="/_suite/Vazirmatn-Variable.woff2"`,
 		`__agyOpenMobileHubSheet`,
 		`__agyEnsureTurboLoaded`,
 		`__agyNotifController`,
 		`/_suite/auto_updater.js?v=`,
+		`agy-shell-update-pill`,
+		`agy-mobile-reconn-pill`,
+		`agy-clear-shell-cache`,
+		`silentWakeProbe`,
 	} {
 		if !strings.Contains(srvInj, want) {
 			t.Fatalf("server HTML injection missing %q", want)
 		}
 	}
+	if strings.Contains(srvInj, `rel="preload" as="font"`) {
+		t.Fatalf("expected font preload removed so main.js gets full mobile boot bandwidth")
+	}
+	if strings.Contains(srvInj, `/_suite/browser_panel.js`) {
+		t.Fatalf("expected /_suite/browser_panel.js skipped when ElectronBrowser/WCV is inactive")
+	}
+	srvWithBrowser := buildGuestHTMLInjectionWithOpts(nil, true, true, "", true)
+	if !strings.Contains(srvWithBrowser, `/_suite/browser_panel.js`) {
+		t.Fatalf("expected /_suite/browser_panel.js included when ElectronBrowser/WCV is active")
+	}
 	if strings.Contains(srvInj, `<script defer src="/_suite/auto_updater.js`) {
 		t.Fatalf("expected /_suite/auto_updater.js to be lazy-loaded rather than eagerly deferred")
 	}
 
-	// 3. Service Worker includes strict Cache-First static handler and valid JS syntax
+	// Inline zero-flash boot skeleton HTML includes theme-aware styling & shimmer layout
+	sk := buildInlineBootSkeletonHTML()
+	for _, want := range []string{`id="agy-boot-splash"`, `prefers-color-scheme:light`, `agySkPulse`, `/_suite/favicon.png?v=`} {
+		if !strings.Contains(sk, want) {
+			t.Fatalf("inline boot skeleton missing %q", want)
+		}
+	}
+
+	// 3. Service Worker includes split MAIN/STATIC/SHELL caches, fail-closed auth purge, and valid JS syntax
 	sw := buildServiceWorkerJS()
-	for _, want := range []string{"isImmutableStaticAsset", "STATIC_CACHE", "caches.open(STATIC_CACHE)", "agy-static-"} {
+	for _, want := range []string{
+		"isImmutableStaticAsset",
+		"isMainCoreAsset",
+		"isAppShellNavPath",
+		"MAIN_CACHE",
+		"STATIC_CACHE",
+		"SHELL_CACHE",
+		"caches.open(STATIC_CACHE)",
+		"caches.open(MAIN_CACHE)",
+		"agy-static-",
+		"agy-shell-",
+		"agy-auth-expired",
+		"agy-shell-updated",
+		"agy-clear-shell-cache",
+	} {
 		if !strings.Contains(sw, want) {
 			t.Fatalf("sw.js missing %q", want)
 		}
@@ -187,6 +222,8 @@ func TestMobileHeaderHub_TwoRowComposer_ImmutableCaching_AndSWStaticCache(t *tes
 	if nodePath, err := exec.LookPath("node"); err == nil {
 		for name, src := range map[string]string{
 			"sw.js":           sw,
+			"mobile_shell.js": buildMobileShellJS(),
+			"boot_splash.js":  buildBootSplashJS(),
 			"mobile_hub.js":   buildMobileHeaderHubJS("/_suite/auto_updater.js?v=test"),
 			"notif_client.js": buildServerNotificationJS(),
 		} {

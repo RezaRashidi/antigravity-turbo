@@ -2,8 +2,22 @@ package sharegw
 
 const serverServiceWorkerJS = `'use strict';
 
+var MAIN_CACHE = 'agy-main-' + __MAIN_VER__;
 var STATIC_CACHE = 'agy-static-' + __ASSET_VER__;
+var SHELL_CACHE = 'agy-shell-' + __ASSET_VER__;
+var SHELL_URL = '/__agy_app_shell__';
 var unreadCount = 0;
+
+function isMainCoreAsset(urlObj) {
+  if (!urlObj || urlObj.origin !== self.location.origin) return false;
+  var p = urlObj.pathname || '';
+  var hasVer = urlObj.searchParams && urlObj.searchParams.has('v');
+  if (p === '/_suite/Vazirmatn-Variable.woff2') return true;
+  if (hasVer && (p === '/main.js' || p === '/prism_bundle.js' || p === '/compiled_tailwind.css' || p === '/jetbox.css')) {
+    return true;
+  }
+  return false;
+}
 
 function isImmutableStaticAsset(urlObj) {
   if (!urlObj || urlObj.origin !== self.location.origin) return false;
@@ -11,13 +25,38 @@ function isImmutableStaticAsset(urlObj) {
   var hasVer = urlObj.searchParams && urlObj.searchParams.has('v');
   if (p === '/sw.js' || p === '/_suite/manifest.webmanifest') return false;
   if (p.indexOf('/api/') === 0 || p.indexOf('/_auth/') === 0) return false;
-  if (hasVer && (p === '/main.js' || p === '/prism_bundle.js' || p === '/compiled_tailwind.css' || p === '/jetbox.css')) {
-    return true;
-  }
-  if (p.indexOf('/_suite/') === 0 && (hasVer || p === '/_suite/Vazirmatn-Variable.woff2' || p === '/_suite/badge-96.png')) {
+  if (isMainCoreAsset(urlObj)) return true;
+  if (p.indexOf('/_suite/') === 0 && (hasVer || p === '/_suite/badge-96.png')) {
     return true;
   }
   return false;
+}
+
+function isAppShellNavPath(urlObj) {
+  if (!urlObj || urlObj.origin !== self.location.origin) return false;
+  var p = urlObj.pathname || '/';
+  if (p.indexOf('/_auth/') === 0 || p.indexOf('/api/') === 0 || p.indexOf('/s/') === 0 || p.indexOf('/_suite/') === 0) return false;
+  if (p === '/sw.js' || p === '/connect-websocket' || p === '/health' || p === '/healthz') return false;
+  if (/\.[a-zA-Z0-9]{2,6}$/.test(p)) return false;
+  return p === '/' || p.indexOf('/c/') === 0 || p.indexOf('/chat/') === 0 || p.indexOf('/view/') === 0 ||
+    p.indexOf('/forked/') === 0 || p === '/settings' || p === '/customizations' || p === '/sidecars' || p === '/feeds';
+}
+
+function clearShellCaches() {
+  return caches.keys().then(function (keys) {
+    return Promise.all(keys.map(function (k) {
+      if (k.indexOf('agy-shell-') === 0) return caches.delete(k);
+      return Promise.resolve();
+    }));
+  }).catch(function () {});
+}
+
+function notifyAllClients(msg) {
+  return self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
+    for (var i = 0; i < list.length; i++) {
+      try { list[i].postMessage(msg); } catch (_) {}
+    }
+  }).catch(function () {});
 }
 
 function updateAppBadge(nextCount) {
@@ -40,7 +79,9 @@ self.addEventListener('activate', function (event) {
   event.waitUntil(
     caches.keys().then(function (keys) {
       return Promise.all(keys.map(function (k) {
-        if (k.indexOf('agy-static-') === 0 && k !== STATIC_CACHE) {
+        if ((k.indexOf('agy-main-') === 0 && k !== MAIN_CACHE) ||
+            (k.indexOf('agy-static-') === 0 && k !== STATIC_CACHE) ||
+            (k.indexOf('agy-shell-') === 0 && k !== SHELL_CACHE)) {
           return caches.delete(k);
         }
         return Promise.resolve();
@@ -53,13 +94,63 @@ self.addEventListener('activate', function (event) {
 
 self.addEventListener('fetch', function (event) {
   var req = event && event.request;
-  if (!req || req.method !== 'GET') return;
+  if (!req) return;
   var urlObj = null;
   try { urlObj = new URL(req.url); } catch (_) { return; }
+  if (urlObj.origin !== self.location.origin) return;
+
+  // Fail-closed: any login or logout visit immediately purges cached authenticated App Shell HTML.
+  if (urlObj.pathname === '/_auth/login' || urlObj.pathname === '/_auth/logout') {
+    event.waitUntil(clearShellCaches());
+    return;
+  }
+  if (req.method !== 'GET') return;
+
+  // Instant App Shell (Stale-While-Revalidate) with fail-closed auth expiry detection.
+  if (req.mode === 'navigate' && isAppShellNavPath(urlObj)) {
+    event.respondWith(
+      caches.open(SHELL_CACHE).then(function (cache) {
+        return cache.match(SHELL_URL).then(function (cached) {
+          var revalidate = function () {
+            return fetch(req, { credentials: 'same-origin', redirect: 'follow', cache: 'no-store' }).then(function (res) {
+              var authFailed = !res || res.status === 401 || res.status === 403 ||
+                (res.redirected && /\/_auth\/login/.test(res.url || ''));
+              if (authFailed) {
+                return clearShellCaches().then(function () {
+                  if (cached) return notifyAllClients({ type: 'agy-auth-expired', url: '/_auth/login' });
+                  return undefined;
+                }).then(function () { return res; });
+              }
+              var ct = (res.headers && res.headers.get('content-type') || '').toLowerCase();
+              if (res.ok && res.status === 200 && !res.redirected && res.type === 'basic' && ct.indexOf('text/html') !== -1) {
+                var nextVer = (res.headers.get('x-agy-shell-ver') || '').trim();
+                var prevVer = (cached && cached.headers && cached.headers.get('x-agy-shell-ver') || '').trim();
+                try { cache.put(SHELL_URL, res.clone()).catch(function () {}); } catch (_) {}
+                if (cached && prevVer && nextVer && prevVer !== nextVer) {
+                  void notifyAllClients({ type: 'agy-shell-updated', version: nextVer });
+                }
+              }
+              return res;
+            });
+          };
+          if (cached) {
+            event.waitUntil(revalidate().catch(function () {}));
+            return cached;
+          }
+          return revalidate();
+        });
+      }).catch(function () {
+        return fetch(req);
+      })
+    );
+    return;
+  }
+
   if (!isImmutableStaticAsset(urlObj)) return;
 
+  var openCache = isMainCoreAsset(urlObj) ? caches.open(MAIN_CACHE) : caches.open(STATIC_CACHE);
   event.respondWith(
-    caches.open(STATIC_CACHE).then(function (cache) {
+    openCache.then(function (cache) {
       return cache.match(req).then(function (cached) {
         if (cached) return cached;
         return fetch(req, { credentials: 'same-origin' }).then(function (res) {
@@ -76,8 +167,12 @@ self.addEventListener('fetch', function (event) {
 });
 
 self.addEventListener('message', function (event) {
-  if (event && event.data && event.data.type === 'agy-clear-badge') {
+  var d = event && event.data;
+  if (!d || typeof d !== 'object') return;
+  if (d.type === 'agy-clear-badge') {
     event.waitUntil(updateAppBadge(0));
+  } else if (d.type === 'agy-clear-shell-cache') {
+    event.waitUntil(clearShellCaches());
   }
 });
 

@@ -191,6 +191,15 @@ function mountShareButtons() {
         if (logoutBtn) {
             logoutBtn.addEventListener("click", async (e) => {
                 e.stopPropagation();
+                try {
+                    if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+                        navigator.serviceWorker.controller.postMessage({ type: "agy-clear-shell-cache" });
+                    }
+                    if (typeof caches !== "undefined" && caches.keys) {
+                        const ks = await caches.keys();
+                        await Promise.all(ks.filter((k) => k.startsWith("agy-shell-")).map((k) => caches.delete(k)));
+                    }
+                } catch (_) {}
                 try { await fetch("/_auth/logout", { method: "POST" }); } catch (_) {}
                 window.location.assign("/_auth/login");
             });

@@ -5,6 +5,7 @@ go 1.26.3
 require (
 	gioui.org v0.10.3
 	github.com/Masterminds/semver/v3 v3.5.0
+	github.com/andybalholm/brotli v1.3.0
 	github.com/anthropics/anthropic-sdk-go v1.84.0
 	github.com/creativeprojects/go-selfupdate v1.7.1
 	github.com/gin-gonic/gin v1.12.0

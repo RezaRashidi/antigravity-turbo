@@ -265,8 +265,21 @@ func buildMobileHeaderHubJS(autoUpdaterURL string) string {
         return;
       }
       soTxt.textContent = 'Signing out...'; signOutBtn.disabled = true;
-      fetch('/_auth/logout', { method: 'POST', credentials: 'same-origin' })
-        .catch(function() {}).then(function() { window.location.assign('/_auth/login'); });
+      var purge = Promise.resolve();
+      try {
+        if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+          navigator.serviceWorker.controller.postMessage({ type: 'agy-clear-shell-cache' });
+        }
+        if (typeof caches !== 'undefined' && caches.keys) {
+          purge = caches.keys().then(function(ks){
+            return Promise.all(ks.filter(function(k){ return k.indexOf('agy-shell-') === 0; }).map(function(k){ return caches.delete(k); }));
+          }).catch(function(){});
+        }
+      } catch (_) {}
+      Promise.all([
+        purge,
+        fetch('/_auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(function() {})
+      ]).then(function() { window.location.assign('/_auth/login'); });
     });
     footDiv.appendChild(signOutBtn);
     body.appendChild(footDiv);
