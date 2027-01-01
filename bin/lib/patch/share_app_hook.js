@@ -5,6 +5,7 @@
  */
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
@@ -82,6 +83,85 @@ function ensureWcvLoopbackBridge() {
 
     const token = crypto.randomBytes(32).toString('hex');
     const fallbackTabs = new Map();
+    const downloadsMap = new Map();
+    const downloadDir = path.join(os.tmpdir(), 'agy-wcv-downloads');
+
+    const serializeDownloads = () => {
+        const out = [];
+        for (const d of downloadsMap.values()) {
+            out.push({
+                id: d.id,
+                filename: d.filename,
+                url: d.url,
+                savePath: d.savePath,
+                mimeType: d.mimeType,
+                receivedBytes: d.receivedBytes,
+                totalBytes: d.totalBytes,
+                state: d.state,
+                isAgentDownload: Boolean(d.isAgentDownload),
+                updatedAt: d.updatedAt,
+            });
+        }
+        out.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        return out.slice(0, 40);
+    };
+
+    try {
+        const ses = electronMod.session?.fromPartition?.('persist:antigravity-browser');
+        if (ses && !ses.__agySuiteDownloadHooked) {
+            ses.__agySuiteDownloadHooked = true;
+            ses.on('will-download', (_ev, item, wc) => {
+                try {
+                    fs.mkdirSync(downloadDir, { recursive: true, mode: 0o700 });
+                    const id = `dl_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+                    const rawName = path.basename(String(item.getFilename?.() || 'download')).replace(/[^\w.\- ()\u0600-\u06FF]+/g, '_').slice(0, 140) || 'download';
+                    const targetPath = path.join(downloadDir, `${id}_${rawName}`);
+                    if (typeof item.setSavePath === 'function') item.setSavePath(targetPath);
+                    let isAgent = false;
+                    try {
+                        const reg = getWcvRegistry();
+                        if (reg && reg.entries && wc) {
+                            for (const ent of reg.entries.values()) {
+                                if (ent?.view?.webContents === wc && ent.everAgentOwned) { isAgent = true; break; }
+                            }
+                        }
+                    } catch (_) {}
+                    const rec = {
+                        id,
+                        filename: rawName,
+                        url: String(item.getURL?.() || ''),
+                        savePath: targetPath,
+                        mimeType: String(item.getMimeType?.() || 'application/octet-stream'),
+                        receivedBytes: Number(item.getReceivedBytes?.() || 0),
+                        totalBytes: Number(item.getTotalBytes?.() || 0),
+                        state: 'progressing',
+                        isAgentDownload: isAgent,
+                        updatedAt: Date.now(),
+                        item,
+                    };
+                    downloadsMap.set(id, rec);
+                    if (downloadsMap.size > 50) {
+                        const oldest = downloadsMap.keys().next().value;
+                        if (oldest && oldest !== id) downloadsMap.delete(oldest);
+                    }
+                    item.on('updated', (_e, st) => {
+                        rec.receivedBytes = Number(item.getReceivedBytes?.() || rec.receivedBytes || 0);
+                        rec.totalBytes = Number(item.getTotalBytes?.() || rec.totalBytes || 0);
+                        rec.state = st === 'interrupted' ? 'interrupted' : 'progressing';
+                        rec.updatedAt = Date.now();
+                    });
+                    item.once('done', (_e, st) => {
+                        rec.receivedBytes = Number(item.getReceivedBytes?.() || rec.receivedBytes || 0);
+                        rec.totalBytes = Number(item.getTotalBytes?.() || rec.totalBytes || rec.receivedBytes || 0);
+                        rec.savePath = String(item.getSavePath?.() || rec.savePath || targetPath);
+                        rec.state = st === 'completed' ? 'completed' : (st === 'cancelled' ? 'cancelled' : 'interrupted');
+                        rec.updatedAt = Date.now();
+                        rec.item = null;
+                    });
+                } catch (_) {}
+            });
+        }
+    } catch (_) {}
 
     const isBrowserTabWc = (wc) => {
         if (!wc) return false;
@@ -329,7 +409,43 @@ function ensureWcvLoopbackBridge() {
                     }
                 }
                 res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: true, hubWindowId: _wcvBridgeState?.hubWindowId || '', tabs: listAllTabs() }));
+                res.end(JSON.stringify({ ok: true, hubWindowId: _wcvBridgeState?.hubWindowId || '', tabs: listAllTabs(), downloads: serializeDownloads() }));
+                return;
+            }
+            if (req.method === 'GET' && u.pathname === '/wcv/downloads') {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true, downloads: serializeDownloads() }));
+                return;
+            }
+            if (req.method === 'POST' && u.pathname === '/wcv/downloads/cancel') {
+                const body = await readJsonBody(req);
+                const id = String(body.id || '').trim();
+                const rec = downloadsMap.get(id);
+                let cancelled = false;
+                if (rec && rec.item && typeof rec.item.cancel === 'function') {
+                    try { rec.item.cancel(); cancelled = true; } catch (_) {}
+                }
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true, cancelled }));
+                return;
+            }
+            if (req.method === 'GET' && u.pathname === '/wcv/downloads/file') {
+                const id = String(u.searchParams.get('id') || '').trim();
+                const rec = downloadsMap.get(id);
+                if (!rec || rec.state !== 'completed' || !rec.savePath || !fs.existsSync(rec.savePath)) {
+                    res.writeHead(404, { 'Content-Type': 'application/json' });
+                    res.end('{"error":"download_not_found"}');
+                    return;
+                }
+                const st = fs.statSync(rec.savePath);
+                const safeDisp = String(rec.filename || 'download').replace(/["\\\r\n]+/g, '_');
+                res.writeHead(200, {
+                    'Content-Type': rec.mimeType || 'application/octet-stream',
+                    'Content-Length': String(st.size),
+                    'Content-Disposition': `attachment; filename="${safeDisp}"`,
+                    'X-Content-Type-Options': 'nosniff',
+                });
+                fs.createReadStream(rec.savePath).pipe(res);
                 return;
             }
             if (req.method === 'POST' && u.pathname === '/wcv/register-convo') {

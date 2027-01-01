@@ -85,10 +85,12 @@ func TestPatchServerWebviewBrowser(t *testing.T) {
 		t.Fatalf("expected idempotent PatchServerWebviewBrowser, got cnt=%d", cnt2)
 	}
 
-	// Full native Desktop toolbar + Browser Actuator remote-convo registration fixture.
+	// Full native Desktop toolbar + Downloads (XAc) + Side Panel auto-open (YUd) + Browser Actuator fixture.
 	full := raw + `;` +
 		`function QUd(a){if(!a)return[];var b=new Set,c=PUd(a);C2(c)||(a=RV(a,c),C2(a)||b.add(a));return Array.from(b).sort()}` +
 		`function MUd(a){var c=new MTd();c.register(a.client);return{reportTakeover:(d,f)=>{c.onUserTakeoverChanged(d,f)},readvertise:()=>{c.readvertise()}}}` +
+		`function XAc(){var a=wk().get("electronNativeFeature"),b=a?.onWebviewDownloadProgress;return b?a:null}` +
+		`function YUd(){var a=wk(),b=(0,I.useContext)(dA),c=b?.subscribeToAgentBrowserRequests;var x=Jl();var host={openOrSelectTab:({conversationId:ca,tabId:na,url:Ba,title:ra,background:ea,agentOwned:ia})=>{var oa=x.getState();ca=RV(oa,ca);WU(x.dispatch,{panelScope:ca,tabId:na,keepOpen:!0,background:!ia,deferActivation:!ia,content:{type:"customView",customView:{customPaneKey:"browser",serializedInputs:Ba}}});ia&&(x.dispatch(Gs({panelScope:ca,isOpen:!0,dismissTransientCollapse:!1})),x.dispatch(ts({panelScope:ca,tabId:na})))}};return host}` +
 		`function Hvc({className:a,testId:b,children:c}){var d=Gvc(),f=pU(d?"v50":null,["impression"]);return I.createElement("div",null,c)}` +
 		`var YAc=({currentUrl:a,securityState:b,reserveLeadingSlot:c,loading:d,canGoBack:f,canGoForward:g})=>null;` +
 		`function Lyc({loading:a}){var [b,c]=(0,I.useState)(a),[d,f]=(0,I.useState)(a?"loading":"idle");return null}` +
@@ -97,12 +99,14 @@ func TestPatchServerWebviewBrowser(t *testing.T) {
 		`async function cBc({dataUrl:a,sourceMimeType:b,initialInputBox:c,maxMedia:d,getActiveInputBox:f}){return}` +
 		`function C9b(){var {getLexicalEditor:a,isNested:b}=(0,I.useContext)(oM),{getActiveEditor:c,isNoop:d}=(0,I.useContext)(lP);return{addTextToChat:()=>!0,isNoop:d}}`
 	outFull, cntFull := PatchServerWebviewBrowser(full)
-	if cntFull != 6 {
-		t.Fatalf("expected 6 matches on full fixture (HQb + EQb/GQb + QUd + MUd + bap + hvc/YAc), got %d", cntFull)
+	if cntFull != 8 {
+		t.Fatalf("expected 8 matches on full fixture (HQb + EQb/GQb + QUd + XAc + YUd + MUd + bap + hvc/YAc), got %d", cntFull)
 	}
 	for _, want := range []string{
 		`__AGY_REMOTE_CONVOS__`,
 		`__AGY_ACTUATOR_READVERTISE__`,
+		`__AGY_SERVER_DOWNLOADS_API__`,
+		`__AGY_AUTO_OPEN_BROWSER_PANE__`,
 		`I.createElement(Hvc,{className:"flex flex-col h-full w-full",testId:"builtin-browser-pane"}`,
 		`I.createElement(YAc,{securityState:sec,currentUrl:st.url`,
 		`I.createElement(Lyc,{loading:st.loading})`,

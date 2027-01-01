@@ -374,6 +374,10 @@ func (s *Server) serveServerSessionRequest(w http.ResponseWriter, r *http.Reques
 		s.handleBrowserStatusAPI(w, r)
 		return
 	}
+	if strings.HasPrefix(normPath, "/api/server/browser-downloads/") {
+		s.handleBrowserDownloadsAPI(w, r, normPath)
+		return
+	}
 	if normPath == "/api/server/browser-stream-ws" && websocket.IsWebSocketUpgrade(r) {
 		s.serveServerBrowserStreamWS(w, r, sid, cfg)
 		return

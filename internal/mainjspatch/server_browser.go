@@ -81,7 +81,7 @@ func buildServerBrowserPaneWrapper(rVar string, sym nativeBrowserSymbols) string
 		pickProps = `onToggleInspectMode:function(){cRef.current?.toggleInspect?.();},isInspectMode:st.inspectMode,canInspectElement:canAct&&!chatAct?.isNoop,`
 	}
 	return fmt.Sprintf(
-		`function __agyServerBrowserPane(p){var r=(0,%s.useRef)(null),cRef=(0,%s.useRef)(null),uRef=(0,%s.useRef)(""),sp=(0,%s.useState)({url:p?.inputs?.initialUrl||"",loading:!1,canGoBack:!1,canGoForward:!1,connected:!!globalThis.__AGY_WCV_BRIDGE_READY__,inspectMode:!1}),st=sp[0],setSt=sp[1];%s%s%s%s(0,%s.useEffect)(function(){var el=r.current,fn=globalThis.__AGY_MOUNT_SERVER_BROWSER_PANE__;if(el&&typeof fn==="function")return fn(el,{paneId:p?.paneId,inputs:p?.inputs,onController:function(c){cRef.current=c;},onState:function(nx){setSt(function(pr){return{url:nx.url!==void 0?nx.url:pr.url,loading:nx.loading!==void 0?!!nx.loading:pr.loading,canGoBack:nx.canGoBack!==void 0?!!nx.canGoBack:pr.canGoBack,canGoForward:nx.canGoForward!==void 0?!!nx.canGoForward:pr.canGoForward,connected:nx.connected!==void 0?!!nx.connected:pr.connected,inspectMode:nx.inspectMode!==void 0?!!nx.inspectMode:pr.inspectMode};});if(nx.url&&nx.url!==uRef.current){uRef.current=nx.url;if(hist?.recordNavigation)try{hist.recordNavigation(nx.url);}catch(_){}}},onPickElement:function(tx,png){if(tx&&chatAct?.addTextToChat)try{chatAct.addTextToChat(tx);}catch(_){}if(png)void attachImg(png,"image/png").catch(function(){});}});},[p?.paneId,p?.inputs?.tabId,p?.inputs?.initialUrl]);var sec=st.url&&/^https:\/\//i.test(st.url)?{webContentsId:0,url:st.url,level:"secure"}:void 0,canAct=Boolean(st.connected&&st.url&&st.url!=="about:blank");return %s.createElement(%s,{className:"flex flex-col h-full w-full",testId:"builtin-browser-pane"},%s.createElement("div",{className:"relative flex items-center px-2 py-1 border-b border-border shrink-0",style:{height:40}},%s.createElement(%s,{securityState:sec,currentUrl:st.url,loading:st.loading,canGoBack:st.canGoBack,canGoForward:st.canGoForward,onNavigate:function(u){cRef.current?.navigate?.(u);},onBack:function(){cRef.current?.back?.();},onForward:function(){cRef.current?.forward?.();},onReload:function(){cRef.current?.reload?.();},onOpenExternal:function(){if(st.url)window.open(st.url,"_blank","noopener,noreferrer");},canOpenExternal:Boolean(st.url),%s%shistoryEntries:hist?.entries,isTypedHost:hist?.isTypedHost,onDeleteHistoryEntry:hist?.deleteEntry}),%s.createElement(%s,{loading:st.loading})),%s.createElement("div",{ref:r,className:"flex-1 min-h-0 relative overflow-hidden bg-background"}));}`,
+		`function __agyServerBrowserPane(p){var r=(0,%s.useRef)(null),cRef=(0,%s.useRef)(null),uRef=(0,%s.useRef)(""),sp=(0,%s.useState)({url:p?.inputs?.initialUrl||"",loading:!1,canGoBack:!1,canGoForward:!1,connected:!!globalThis.__AGY_WCV_BRIDGE_READY__,inspectMode:!1}),st=sp[0],setSt=sp[1];%s%s%s%s(0,%s.useEffect)(function(){var el=r.current,fn=globalThis.__AGY_MOUNT_SERVER_BROWSER_PANE__;if(el&&typeof fn==="function")return fn(el,{paneId:p?.paneId,inputs:p?.inputs,onController:function(c){cRef.current=c;},onState:function(nx){setSt(function(pr){return{url:nx.url!==void 0?nx.url:pr.url,loading:nx.loading!==void 0?!!nx.loading:pr.loading,canGoBack:nx.canGoBack!==void 0?!!nx.canGoBack:pr.canGoBack,canGoForward:nx.canGoForward!==void 0?!!nx.canGoForward:pr.canGoForward,connected:nx.connected!==void 0?!!nx.connected:pr.connected,inspectMode:nx.inspectMode!==void 0?!!nx.inspectMode:pr.inspectMode};});if(nx.url&&nx.url!==uRef.current){uRef.current=nx.url;if(hist?.recordNavigation)try{hist.recordNavigation(nx.url);}catch(_){}}},onPickElement:function(tx,png){if(tx&&chatAct?.addTextToChat)try{chatAct.addTextToChat(tx);}catch(_){}if(png)void attachImg(png,"image/png").catch(function(){});}});},[p?.paneId,p?.inputs?.tabId]);var sec=st.url&&/^https:\/\//i.test(st.url)?{webContentsId:0,url:st.url,level:"secure"}:void 0,canAct=Boolean(st.connected&&st.url&&st.url!=="about:blank");return %s.createElement(%s,{className:"flex flex-col h-full w-full",testId:"builtin-browser-pane"},%s.createElement("div",{className:"relative flex items-center px-2 py-1 border-b border-border shrink-0",style:{height:40}},%s.createElement(%s,{securityState:sec,currentUrl:st.url,loading:st.loading,canGoBack:st.canGoBack,canGoForward:st.canGoForward,onNavigate:function(u){cRef.current?.navigate?.(u);},onBack:function(){cRef.current?.back?.();},onForward:function(){cRef.current?.forward?.();},onReload:function(){cRef.current?.reload?.();},onOpenExternal:function(){if(st.url)window.open(st.url,"_blank","noopener,noreferrer");},canOpenExternal:Boolean(st.url),%s%shistoryEntries:hist?.entries,isTypedHost:hist?.isTypedHost,onDeleteHistoryEntry:hist?.deleteEntry}),%s.createElement(%s,{loading:st.loading})),%s.createElement("div",{ref:r,className:"flex-1 min-h-0 relative overflow-hidden bg-background"}));}`,
 		rVar, rVar, rVar, rVar,
 		histDecl, inCtxDecl, chatDecl, attachFn,
 		rVar, rVar, sym.hvc, rVar, rVar, sym.yac, shotProps, pickProps, rVar, sym.lyc, rVar,
@@ -119,15 +119,47 @@ func PatchServerWebviewBrowser(source string) (string, int) {
 		})
 	}
 	if !strings.Contains(out, "__AGY_REMOTE_CONVOS__") {
-		qudRe := regexp.MustCompile(`(function ` + ident + `\(` + ident + `\)\{if\(!` + ident + `\)return\[\];var (` + ident + `)=new Set,` + ident + `=` + ident + `\(` + ident + `\);` + ident + `\(` + ident + `\)\|\|\(` + ident + `=` + ident + `\(` + ident + `,` + ident + `\),` + ident + `\(` + ident + `\)\|\|` + ident + `\.add\(` + ident + `\)\);)(return Array\.from\((` + ident + `)\)\.sort\(\)\})`)
+		qudRe := regexp.MustCompile(`(function ` + ident + `\(` + ident + `\)\{if\(!` + ident + `\)return\[\];var (` + ident + `)=new Set,` + ident + `=(` + ident + `)\(` + ident + `\);` + ident + `\(` + ident + `\)\|\|\(` + ident + `=` + ident + `\(` + ident + `,` + ident + `\),` + ident + `\(` + ident + `\)\|\|` + ident + `\.add\(` + ident + `\)\);)(return Array\.from\((` + ident + `)\)\.sort\(\)\})`)
 		out = qudRe.ReplaceAllStringFunc(out, func(m string) string {
 			sub := qudRe.FindStringSubmatch(m)
-			if len(sub) != 5 || sub[2] != sub[4] {
+			if len(sub) != 6 || sub[2] != sub[5] {
 				return m
 			}
 			count++
-			return fmt.Sprintf(`%sif(globalThis.__AGY_REMOTE_CONVOS__)for(var _rc of globalThis.__AGY_REMOTE_CONVOS__)_rc&&%s.add(_rc);%s`, sub[1], sub[2], sub[3])
+			return fmt.Sprintf(`%sif(globalThis.__AGY_REMOTE_CONVOS__)for(var _rc of globalThis.__AGY_REMOTE_CONVOS__)_rc&&%s.add(_rc);%s`, sub[1], sub[2], sub[4])
 		})
+	}
+	if !strings.Contains(out, "__AGY_SERVER_DOWNLOADS_API__") {
+		xacRe := regexp.MustCompile(`(function ` + ident + `\(\)\{var ` + ident + `=` + ident + `\(\)\.get\("electronNativeFeature"\))(,` + ident + `=` + ident + `\?\.onWebviewDownloadProgress)`)
+		out = xacRe.ReplaceAllStringFunc(out, func(m string) string {
+			sub := xacRe.FindStringSubmatch(m)
+			if len(sub) != 3 {
+				return m
+			}
+			count++
+			return sub[1] + `||(globalThis.__AGY_WCV_BRIDGE_READY__?globalThis.__AGY_SERVER_DOWNLOADS_API__:void 0)` + sub[2]
+		})
+	}
+	if !strings.Contains(out, "__AGY_AUTO_OPEN_BROWSER_PANE__") {
+		pudMatch := regexp.MustCompile(`function ` + ident + `\(` + ident + `\)\{if\(!` + ident + `\)return\[\];var ` + ident + `=new Set,` + ident + `=(` + ident + `)\(` + ident + `\);`).FindStringSubmatch(out)
+		oosMatch := regexp.MustCompile(`(?s)openOrSelectTab:\(\{conversationId:` + ident + `,tabId:` + ident + `,url:` + ident + `,title:` + ident + `,background:` + ident + `,\s*agentOwned:` + ident + `.*?(` + ident + `)\(` + ident + `,` + ident + `\).*?(` + ident + `)\(` + ident + `\.dispatch,\{panelScope:` + ident + `,tabId:` + ident + `,keepOpen:!0,background:!?` + ident + `,deferActivation:!?` + ident + `,content:\{type:"customView",\s*customView:\{customPaneKey:"browser",serializedInputs:` + ident + `\}\}\}\);` + ident + `&&\(` + ident + `\.dispatch\((` + ident + `)\(\{panelScope:` + ident + `,isOpen:!0,dismissTransientCollapse:!1\}\)\),` + ident + `\.dispatch\((` + ident + `)\(\{panelScope:` + ident + `,tabId:` + ident + `\}\)\)`).FindStringSubmatch(out)
+		if len(pudMatch) >= 2 && len(oosMatch) >= 5 {
+			pudFn, rvFn, wuFn, gsFn, tsFn := pudMatch[1], oosMatch[1], oosMatch[2], oosMatch[3], oosMatch[4]
+			yudRe := regexp.MustCompile(`(?s)(function ` + ident + `\(\)\{var ` + ident + `=` + ident + `\(\),` + ident + `=\(0,(` + ident + `)\.useContext\)\(` + ident + `\),` + ident + `=` + ident + `\?\.subscribeToAgentBrowserRequests.*?var (` + ident + `)=` + ident + `\(\);)`)
+			out = yudRe.ReplaceAllStringFunc(out, func(m string) string {
+				sub := yudRe.FindStringSubmatch(m)
+				if len(sub) != 4 {
+					return m
+				}
+				count++
+				reactVar, storeVar := sub[2], sub[3]
+				hook := fmt.Sprintf(
+					`(0,%s.useEffect)(function(){if(!globalThis.__AGY_WCV_BRIDGE_READY__)return;globalThis.__AGY_AUTO_OPEN_BROWSER_PANE__=function(inf){try{var st=%s.getState(),act=%s(st),rs=inf&&inf.scopeId?String(inf.scopeId):"",sc=rs&&rs!=="global"&&rs!=="home"?%s(st,rs):act;if(!sc)sc=act;if(!sc)return!1;if(act&&%s(st,act)!==%s(st,sc))return!1;var rc=%s(st,sc)||sc,ps={kind:"cascadeId",cascadeId:rc},tid=String(inf&&inf.tabId||"server-browser-agent"),ser=JSON.stringify({tabId:tid,agentTabId:inf&&inf.agentOwned?tid:void 0,scopeId:rc,initialUrl:inf&&inf.url||"",entryUrl:inf&&inf.url||"",pageTitle:inf&&inf.title||void 0});%s(%s.dispatch,{panelScope:ps,tabId:tid,keepOpen:!0,background:!1,deferActivation:!1,content:{type:"customView",customView:{customPaneKey:"browser",serializedInputs:ser}}});%s.dispatch(%s({panelScope:ps,isOpen:!0,dismissTransientCollapse:!1}));%s.dispatch(%s({panelScope:ps,tabId:tid}));return!0;}catch(_){return!1;}};return function(){delete globalThis.__AGY_AUTO_OPEN_BROWSER_PANE__;};},[%s]);`,
+					reactVar, storeVar, pudFn, rvFn, rvFn, rvFn, rvFn, wuFn, storeVar, storeVar, gsFn, storeVar, tsFn, storeVar,
+				)
+				return sub[1] + hook
+			})
+		}
 	}
 	if !strings.Contains(out, "__AGY_ACTUATOR_READVERTISE__") {
 		mudRe := regexp.MustCompile(`((` + ident + `)\.register\(` + ident + `\.client\);)(return\{reportTakeover:\(` + ident + `,` + ident + `\)=>\s*\{` + ident + `\.onUserTakeoverChanged\(` + ident + `,` + ident + `\)\},readvertise:\(\)=>\{` + ident + `\.readvertise\(\)\})`)

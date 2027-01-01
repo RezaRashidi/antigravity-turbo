@@ -97,6 +97,17 @@ func TestServerBrowserEndpointsGuestIsolationAndWSSStream(t *testing.T) {
 				},
 				"pngDataUrl": "data:image/png;base64,iVBORw0KGgo=",
 			})
+		case "/wcv/downloads/cancel":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"ok":true,"cancelled":true}`)
+		case "/wcv/downloads/file":
+			if r.URL.Query().Get("id") != "dl-1" {
+				http.Error(w, `{"error":"not_found"}`, http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain")
+			w.Header().Set("Content-Disposition", `attachment; filename="hello.txt"`)
+			_, _ = io.WriteString(w, "downloaded-content")
 		case "/wcv/frame":
 			mu.Lock()
 			u := curURL
@@ -158,7 +169,7 @@ func TestServerBrowserEndpointsGuestIsolationAndWSSStream(t *testing.T) {
 		guestGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			srv.serveGatewayHTTP(w, r, mode)
 		}))
-		for _, ep := range []string{"/_suite/browser-status", "/_suite/browser-stream-ws", "/api/server/browser-status", "/api/server/browser-stream-ws", "/_suite/browser_panel.js"} {
+		for _, ep := range []string{"/_suite/browser-status", "/_suite/browser-stream-ws", "/api/server/browser-status", "/api/server/browser-stream-ws", "/api/server/browser-downloads/file?id=dl-1", "/_suite/browser_panel.js"} {
 			req, _ := http.NewRequest(http.MethodGet, guestGW.URL+ep, nil)
 			req.AddCookie(&http.Cookie{Name: "agy_share_token", Value: tok})
 			res, err := http.DefaultClient.Do(req)
@@ -224,6 +235,17 @@ func TestServerBrowserEndpointsGuestIsolationAndWSSStream(t *testing.T) {
 	_ = jsRes.Body.Close()
 	if jsRes.StatusCode != http.StatusOK || !strings.Contains(string(jsBody), "/api/server/browser-stream-ws") {
 		t.Fatalf("unexpected browser_panel.js response: code=%d len=%d", jsRes.StatusCode, len(jsBody))
+	}
+
+	// Verify Server Mode Downloads proxy (file attachment + nosniff + cancel).
+	dlRes, err := cli.Get(srvGW.URL + "/api/server/browser-downloads/file?id=dl-1")
+	if err != nil {
+		t.Fatalf("GET /api/server/browser-downloads/file: %v", err)
+	}
+	dlBody, _ := io.ReadAll(dlRes.Body)
+	_ = dlRes.Body.Close()
+	if dlRes.StatusCode != http.StatusOK || string(dlBody) != "downloaded-content" || !strings.Contains(dlRes.Header.Get("Content-Disposition"), "attachment") || dlRes.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("unexpected download response: code=%d body=%q hdr=%v", dlRes.StatusCode, string(dlBody), dlRes.Header)
 	}
 
 	// 3. End-to-end authenticated WSS stream on /api/server/browser-stream-ws: tabs + binary JPEG frame + command guard + mouse input.

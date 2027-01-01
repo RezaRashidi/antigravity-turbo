@@ -25,6 +25,7 @@ type browserStreamState struct {
 	lastFrameHash  uint64
 	lastTabsSig    string
 	lastMetaSig    string
+	lastDLSig      string
 	knownAgentTabs map[string]bool
 	lastActMs      atomic.Int64
 }
@@ -113,6 +114,7 @@ func (s *Server) serveServerBrowserStreamWS(w http.ResponseWriter, r *http.Reque
 		var doc struct {
 			HubWindowID string           `json:"hubWindowId"`
 			Tabs        []map[string]any `json:"tabs"`
+			Downloads   []map[string]any `json:"downloads"`
 		}
 		if json.Unmarshal(raw, &doc) != nil {
 			return
@@ -166,16 +168,23 @@ func (s *Server) serveServerBrowserStreamWS(w http.ResponseWriter, r *http.Reque
 		sig := curTab + "|" + string(raw)
 		changed := force || sig != st.lastTabsSig
 		st.lastTabsSig = sig
+		dlRaw, _ := json.Marshal(doc.Downloads)
+		dlSig := string(dlRaw)
+		dlChanged := force || dlSig != st.lastDLSig
+		st.lastDLSig = dlSig
 		st.mu.Unlock()
 		if changed {
 			_ = writeJSONMsg(map[string]any{"type": "tabs", "connected": true, "activeTab": curTab, "tabs": doc.Tabs})
+		}
+		if dlChanged && len(doc.Downloads) > 0 {
+			_ = writeJSONMsg(map[string]any{"type": "downloads", "downloads": doc.Downloads})
 		}
 	}
 
 	go func() {
 		pingTick := time.NewTicker(wsPingPeriod)
 		defer pingTick.Stop()
-		tabsTick := time.NewTicker(1200 * time.Millisecond)
+		tabsTick := time.NewTicker(750 * time.Millisecond)
 		defer tabsTick.Stop()
 
 		ctxInit, cancelInit := context.WithTimeout(context.Background(), 2*time.Second)

@@ -85,6 +85,15 @@ test('server_browser_panel and share_app_hook enforce pure-DOM native YAc host m
     assert.match(panel, /toggleInspect/);
     assert.match(panel, /inspect_result/);
     assert.match(panel, /onPickElement/);
+    assert.match(panel, /__AGY_SERVER_DOWNLOADS_API__/);
+    assert.match(panel, /__AGY_AUTO_OPEN_BROWSER_PANE__/);
+    assert.match(panel, /parseAgentTabKey/);
+
+    const keyMatch = panel.match(/function parseAgentTabKey\(tabKey\)\s*\{[\s\S]*?\n    \}/);
+    assert.ok(keyMatch, 'missing parseAgentTabKey');
+    const parseAgentTabKey = vm.runInContext(`(${keyMatch[0]})`, vm.createContext({}));
+    assert.deepEqual({ ...parseAgentTabKey('builtin-browser:cc8b69ae:tab-1') }, { scopeId: 'cc8b69ae', tabId: 'tab-1' });
+    assert.equal(parseAgentTabKey('server-browser:abc'), null);
 
     // Verify formatPickedElement escapes HTML/backticks and strips sensitive text cleanly.
     const fmtMatch = panel.match(/function formatPickedElement\(elem\)\s*\{[\s\S]*?\n    \}/);
@@ -113,6 +122,8 @@ test('server_browser_panel and share_app_hook enforce pure-DOM native YAc host m
     assert.match(hook, /\/api\/share\/register-wcv/);
     assert.match(hook, /\/wcv\/register-convo/);
     assert.match(hook, /\/wcv\/inspect/);
+    assert.match(hook, /\/wcv\/downloads\/file/);
+    assert.match(hook, /will-download/);
     assert.match(hook, /listHubWebContents/);
     assert.match(hook, /isBrowserTabWc/);
     assert.match(hook, /u\.protocol === 'http:' \|\| u\.protocol === 'https:'/);
