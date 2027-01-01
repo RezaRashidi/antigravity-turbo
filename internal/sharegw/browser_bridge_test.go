@@ -131,7 +131,7 @@ func TestServerBrowserEndpointsGuestIsolationAndWSSStream(t *testing.T) {
 		guestGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			srv.serveGatewayHTTP(w, r, mode)
 		}))
-		for _, ep := range []string{"/_suite/browser-status", "/_suite/browser-stream-ws", "/_suite/browser_panel.js"} {
+		for _, ep := range []string{"/_suite/browser-status", "/_suite/browser-stream-ws", "/api/server/browser-status", "/api/server/browser-stream-ws", "/_suite/browser_panel.js"} {
 			req, _ := http.NewRequest(http.MethodGet, guestGW.URL+ep, nil)
 			req.AddCookie(&http.Cookie{Name: "agy_share_token", Value: tok})
 			res, err := http.DefaultClient.Do(req)
@@ -166,9 +166,9 @@ func TestServerBrowserEndpointsGuestIsolationAndWSSStream(t *testing.T) {
 	}
 	_ = loginRes.Body.Close()
 
-	stRes, err := cli.Get(srvGW.URL + "/_suite/browser-status")
+	stRes, err := cli.Get(srvGW.URL + "/api/server/browser-status")
 	if err != nil {
-		t.Fatalf("GET /_suite/browser-status: %v", err)
+		t.Fatalf("GET /api/server/browser-status: %v", err)
 	}
 	stBody, _ := io.ReadAll(stRes.Body)
 	_ = stRes.Body.Close()
@@ -182,17 +182,17 @@ func TestServerBrowserEndpointsGuestIsolationAndWSSStream(t *testing.T) {
 	}
 	jsBody, _ := io.ReadAll(jsRes.Body)
 	_ = jsRes.Body.Close()
-	if jsRes.StatusCode != http.StatusOK || !strings.Contains(string(jsBody), "browser-stream-ws") {
+	if jsRes.StatusCode != http.StatusOK || !strings.Contains(string(jsBody), "/api/server/browser-stream-ws") {
 		t.Fatalf("unexpected browser_panel.js response: code=%d len=%d", jsRes.StatusCode, len(jsBody))
 	}
 
-	// 3. End-to-end authenticated WSS stream: tabs + binary JPEG frame + command guard + mouse input.
+	// 3. End-to-end authenticated WSS stream on /api/server/browser-stream-ws: tabs + binary JPEG frame + command guard + mouse input.
 	gwU, _ := url.Parse(srvGW.URL)
 	var cookieHeader string
 	for _, ck := range jar.Cookies(gwU) {
 		cookieHeader = ck.Name + "=" + ck.Value
 	}
-	wsURL := "ws://" + gwU.Host + "/_suite/browser-stream-ws"
+	wsURL := "ws://" + gwU.Host + "/api/server/browser-stream-ws"
 	hdr := http.Header{
 		"Origin":     {srvGW.URL},
 		"Cookie":     {cookieHeader},

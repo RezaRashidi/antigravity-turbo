@@ -295,7 +295,7 @@ func (s *Server) serveGatewayHTTP(w http.ResponseWriter, r *http.Request, scope 
 		http.Error(w, "asset not found", http.StatusNotFound)
 		return
 	}
-	if trimmedPath == "/sw.js" || strings.HasPrefix(trimmedPath, "/api/server/push/") {
+	if trimmedPath == "/sw.js" || strings.HasPrefix(trimmedPath, "/api/server/push/") || strings.HasPrefix(trimmedPath, "/api/server/browser-") {
 		http.Error(w, "forbidden route in guest share session", http.StatusForbidden)
 		return
 	}
@@ -369,6 +369,14 @@ func (s *Server) serveServerSessionRequest(w http.ResponseWriter, r *http.Reques
 			http.Error(w, "forbidden cross-origin request", http.StatusForbidden)
 			return
 		}
+	}
+	if normPath == "/api/server/browser-status" && r.Method == http.MethodGet {
+		s.handleBrowserStatusAPI(w, r)
+		return
+	}
+	if normPath == "/api/server/browser-stream-ws" && websocket.IsWebSocketUpgrade(r) {
+		s.serveServerBrowserStreamWS(w, r, sid, cfg)
+		return
 	}
 	if normPath == "/_suite/browser-status" && r.Method == http.MethodGet {
 		s.handleBrowserStatusAPI(w, r)

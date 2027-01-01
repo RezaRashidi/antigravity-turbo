@@ -64,15 +64,18 @@ q!=="signedOut"&&q!=="validatingLogin"&&q!=="loginError"&&Lyb(a,{trigger:"valida
 }
 
 func TestPatchServerWebviewBrowser(t *testing.T) {
-	raw := `function EQb(){return DQb}var FQb=["builtinBrowserHost","electronNative","electronAPI"];function GQb(){if(typeof window!=="undefined"){if(DQb)return DQb;}}function HQb(){return Bc(N.CascadeToolConfigSchema,{antigravityBrowser:g===!1?Bc(N.AntigravityBrowserToolConfigSchema,{enableBrowserSubagentWebview:!1}):void 0})}`
+	raw := `function EQb(){return DQb}var FQb=["builtinBrowserHost","electronNative","electronAPI"];function GQb(){if(typeof window!=="undefined"){if(DQb)return DQb;}}function HQb(){return Bc(N.CascadeToolConfigSchema,{antigravityBrowser:g===!1?Bc(N.AntigravityBrowserToolConfigSchema,{enableBrowserSubagentWebview:!1}):void 0})}var hvc=a=>{var b=kR(bJ());return b?I.createElement(b.content,{...a,browserPane:b}):null};var Xgf={browserAuxPane:{feature:!1,applyAll:[...(a.electronWebviewBrowser&&D?[{runtimeGating:{host:[ej.Electron],customFlag:"enable-hub-builtin-browser"},feature:a.electronWebviewBrowser}]:[])]}}`
 	out, cnt := PatchServerWebviewBrowser(raw)
-	if cnt != 2 {
-		t.Fatalf("expected 2 matches (HQb + EQb/GQb), got %d (%s)", cnt, out)
+	if cnt != 4 {
+		t.Fatalf("expected 4 matches (HQb + EQb/GQb + bap + hvc), got %d (%s)", cnt, out)
 	}
 	for _, want := range []string{
 		`antigravityBrowser:(g===!1&&!globalThis.__AGY_WCV_BRIDGE_READY__)?Bc(N.AntigravityBrowserToolConfigSchema,{enableBrowserSubagentWebview:!1}):void 0`,
 		`globalThis.__AGY_LOCAL_HUB_WINDOW_ID__=DQb;return DQb}`,
 		`if(globalThis.__AGY_WCV_BRIDGE_READY__&&globalThis.__AGY_HUB_WINDOW_ID__)return globalThis.__AGY_HUB_WINDOW_ID__;`,
+		`globalThis.__AGY_WCV_BRIDGE_READY__&&a.electronWebviewBrowser?[{runtimeGating:{host:[ej.Web.Desktop,ej.Web.Mobile]},feature:{...a.electronWebviewBrowser,engine:"extension",showInOverviewPanel:!0,content:__agyServerBrowserPane}}]:[]`,
+		`function __agyServerBrowserPane(p){var r=(0,I.useRef)(null);`,
+		`globalThis.__AGY_MOUNT_SERVER_BROWSER_PANE__`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in patched output: %s", want, out)

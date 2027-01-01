@@ -72,12 +72,14 @@ test('network settings tab exposes Poor-Network Mode toggle and diagnostic state
     assert.match(src, /diagState/);
 });
 
-test('server_browser_panel and share_app_hook enforce pure-DOM rendering and strict WCV token/URL security', () => {
+test('server_browser_panel and share_app_hook enforce pure-DOM native pane rendering (zero floating button) and strict WCV security', () => {
     const panel = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/server_browser_panel.js'), 'utf8');
     assert.ok(!panel.includes('.innerHTML'), 'server_browser_panel.js must remain Pure-DOM with zero innerHTML');
+    assert.ok(!panel.includes('agy-server-browser-btn'), 'server_browser_panel.js must NOT render a floating Browser popup button');
     assert.match(panel, /__AGY_SHARE_GATEWAY_CONFIG__/);
-    assert.match(panel, /\/_suite\/browser-status/);
-    assert.match(panel, /\/_suite\/browser-stream-ws/);
+    assert.match(panel, /__AGY_MOUNT_SERVER_BROWSER_PANE__/);
+    assert.match(panel, /\/api\/server\/browser-status/);
+    assert.match(panel, /\/api\/server\/browser-stream-ws/);
     assert.match(panel, /createImageBitmap/);
 
     const hook = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/share_app_hook.js'), 'utf8');
