@@ -242,6 +242,8 @@ func TestMobileHeaderHub_TwoRowComposer_ImmutableCaching_AndSWStaticCache(t *tes
 		"caches.open(STATIC_CACHE)",
 		"caches.open(MAIN_CACHE)",
 		"/symbols-icons/",
+		"/prism/components/",
+		"/i18n/",
 		"agy-static-",
 		"agy-shell-",
 		"agy-auth-expired",

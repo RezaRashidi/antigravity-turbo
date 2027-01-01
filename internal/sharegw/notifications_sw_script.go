@@ -13,7 +13,8 @@ function isMainCoreAsset(urlObj) {
   var p = urlObj.pathname || '';
   var hasVer = urlObj.searchParams && urlObj.searchParams.has('v');
   if (p === '/_suite/Vazirmatn-Variable.woff2') return true;
-  if (hasVer && (p === '/main.js' || p === '/prism_bundle.js' || p === '/compiled_tailwind.css' || p === '/jetbox.css')) {
+  if (hasVer && (p === '/main.js' || p === '/prism_bundle.js' || p === '/compiled_tailwind.css' || p === '/jetbox.css' ||
+      (p.indexOf('/i18n/') === 0 && p.slice(-5) === '.json'))) {
     return true;
   }
   return false;
@@ -26,7 +27,7 @@ function isImmutableStaticAsset(urlObj) {
   if (p === '/sw.js' || p === '/_suite/manifest.webmanifest') return false;
   if (p.indexOf('/api/') === 0 || p.indexOf('/_auth/') === 0) return false;
   if (isMainCoreAsset(urlObj)) return true;
-  if (p.indexOf('/symbols-icons/') === 0 || p === '/favicon.ico') return true;
+  if (p.indexOf('/symbols-icons/') === 0 || p.indexOf('/prism/components/') === 0 || p === '/favicon.ico') return true;
   if (p.indexOf('/_suite/') === 0 && (hasVer || p === '/_suite/badge-96.png')) {
     return true;
   }

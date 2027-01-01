@@ -330,8 +330,11 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 					}
 					upRes.Header.Set("Content-Security-Policy", csp)
 					txt := sanitizeHTMLHeadForBrowser(string(payload), entry)
+					sfMode := strings.ToLower(strings.TrimSpace(origReq.Header.Get("Sec-Fetch-Mode")))
+					accHdr := strings.ToLower(strings.TrimSpace(origReq.Header.Get("Accept")))
+					isNonNavProbe := sfMode == "cors" || sfMode == "no-cors" || sfMode == "same-origin" || (accHdr != "" && !strings.Contains(accHdr, "text/html") && !strings.Contains(accHdr, "*/*"))
 					bootTok := ""
-					if (isSrvSess || (entry != nil && entry.Scope == "full")) && strings.EqualFold(origReq.Method, http.MethodGet) && !reHTMLCsrf.MatchString(txt) {
+					if !isNonNavProbe && (isSrvSess || (entry != nil && entry.Scope == "full")) && strings.EqualFold(origReq.Method, http.MethodGet) && !reHTMLCsrf.MatchString(txt) {
 						bootTok = s.mintLSBootstrapToken(origReq.Context(), curLS)
 					}
 					var wcvInfo WCVBridgeInfo

@@ -25,7 +25,7 @@ const (
 	mainJSPatchVersion     = "mjp9"
 	maxCachedLSStaticBytes = 32 << 20 // 32 MiB ceiling for LS static assets
 	largeLSStaticThreshold = 2 << 20  // 2 MiB: omit uncompressed copy in RAM & upgrade br async
-	maxLSStaticCacheItems  = 16
+	maxLSStaticCacheItems  = 48
 )
 
 func mainJSSuiteVersion() string {
@@ -36,9 +36,17 @@ func isCacheableLSStaticPath(upPath string) bool {
 	switch upPath {
 	case "/main.js", "/prism_bundle.js", "/compiled_tailwind.css", "/jetbox.css":
 		return true
-	default:
+	}
+	if strings.Contains(upPath, "..") {
 		return false
 	}
+	if strings.HasPrefix(upPath, "/i18n/") && strings.HasSuffix(upPath, ".json") {
+		return true
+	}
+	if strings.HasPrefix(upPath, "/prism/components/") && strings.HasSuffix(upPath, ".js") {
+		return true
+	}
+	return false
 }
 
 // acceptsEncoding reports whether the client's Accept-Encoding header accepts enc with q > 0.
@@ -296,6 +304,8 @@ func fetchLSStaticUpstream(ctx context.Context, ls LSAuthInfo, upPath, upQuery s
 		if ct == "" {
 			if strings.HasSuffix(upPath, ".css") {
 				ct = "text/css; charset=utf-8"
+			} else if strings.HasSuffix(upPath, ".json") {
+				ct = "application/json; charset=utf-8"
 			} else {
 				ct = "text/javascript; charset=utf-8"
 			}

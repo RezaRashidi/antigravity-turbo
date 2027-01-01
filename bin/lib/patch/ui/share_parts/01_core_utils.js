@@ -271,20 +271,26 @@ async function refreshShareBadge(force) {
 
 function startShareLifecycle() {
     mountShareButtons();
-    void refreshShareBadge(true);
+    const isNarrowMobile = () => typeof window !== "undefined" && (window.innerWidth || 1024) <= 640;
+    if (!isNarrowMobile()) {
+        void refreshShareBadge(true);
+    } else {
+        setTimeout(() => { if (!document.hidden && isShareUiVisible()) void refreshShareBadge(false); }, 4500);
+    }
     window.addEventListener("suite:share-counts", (ev) => {
         if (ev?.detail) shareHasActiveOrServer = Number(ev.detail.total || 0) > 0 || Boolean(ev.detail.serverEnabled);
         applyShareCounts(ev?.detail);
     });
     window.addEventListener("suite:flags-updated", () => mountShareButtons());
-    window.addEventListener("focus", () => { if (!document.hidden) void refreshShareBadge(false); });
+    window.addEventListener("focus", () => { if (!document.hidden && !isNarrowMobile()) void refreshShareBadge(false); });
     let shareBadgeTid = null;
     const schedulePoll = () => {
         if (shareBadgeTid) clearTimeout(shareBadgeTid);
+        const intervalMs = isNarrowMobile() ? 120000 : (shareHasActiveOrServer ? 15000 : 60000);
         shareBadgeTid = setTimeout(() => {
             if (!document.hidden && isShareUiVisible()) void refreshShareBadge(false);
             schedulePoll();
-        }, shareHasActiveOrServer ? 15000 : 60000);
+        }, intervalMs);
         if (shareBadgeTid && typeof shareBadgeTid.unref === "function") shareBadgeTid.unref();
     };
     schedulePoll();

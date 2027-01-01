@@ -96,6 +96,16 @@ func TestLSStaticCache_BrotliSingleflightLargeAssetAndServerHTML(t *testing.T) {
 			w.Header().Set("Set-Cookie", "sid=1")
 			w.Header().Set("Content-Type", "application/javascript")
 			_, _ = w.Write([]byte("var prism=1;"))
+		case "/i18n/en.json":
+			mainHits.Add(1)
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_, _ = w.Write(bytes.Repeat([]byte(`{"hello":"world","antigravity":"turbo"},`), 400))
+		case "/prism/components/prism-php.min.js":
+			w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+			_, _ = w.Write([]byte("Prism.languages.php={comment:/\\/\\/.*/};"))
+		case "/auth/mint":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"bootstrapToken":"minted-tok-xyz"}`))
 		default:
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = w.Write([]byte(`<!doctype html><html><head><title>App</title><script src="/main.js?v=20270101"></script></head><body><div id="root"></div></body></html>`))
@@ -213,6 +223,43 @@ func TestLSStaticCache_BrotliSingleflightLargeAssetAndServerHTML(t *testing.T) {
 	s.proxyToLSWithShare(rrHTML2, httptest.NewRequest(http.MethodGet, "/", nil), ls, nil)
 	if !strings.HasSuffix(rrHTML2.Header().Get("X-Agy-Shell-Ver"), "-eb1") || !strings.Contains(rrHTML2.Body.String(), `/_suite/browser_panel.js`) {
 		t.Fatalf("expected browser_panel.js & -eb1 shell version when ElectronBrowser=true, got ver=%q", rrHTML2.Header().Get("X-Agy-Shell-Ver"))
+	}
+
+	// 5. /i18n/en.json?v=... and /prism/components/*.js are Brotli-cached via static_cache.go
+	if !isCacheableLSStaticPath("/i18n/en.json") || !isCacheableLSStaticPath("/prism/components/prism-php.min.js") || isCacheableLSStaticPath("/i18n/../secret.json") {
+		t.Fatalf("unexpected isCacheableLSStaticPath results for i18n/prism")
+	}
+	hitsBefore := mainHits.Load()
+	for i := 0; i < 2; i++ {
+		reqI18n := httptest.NewRequest(http.MethodGet, "/i18n/en.json?v=ab5ba791-mjp9", nil)
+		reqI18n.Header.Set("Accept-Encoding", "br, gzip")
+		rrI18n := httptest.NewRecorder()
+		s.proxyToLSWithShare(rrI18n, reqI18n, ls, nil)
+		if rrI18n.Code != http.StatusOK || rrI18n.Header().Get("Content-Encoding") != "br" || !strings.Contains(rrI18n.Header().Get("Cache-Control"), "immutable") {
+			t.Fatalf("i18n pass %d expected 200 br immutable, got code=%d enc=%q cc=%q", i, rrI18n.Code, rrI18n.Header().Get("Content-Encoding"), rrI18n.Header().Get("Cache-Control"))
+		}
+	}
+	if mainHits.Load()-hitsBefore != 1 {
+		t.Fatalf("expected /i18n/en.json fetched once from LS and cached, got %d fetches", mainHits.Load()-hitsBefore)
+	}
+
+	// 6. Non-navigation fetch('/') probe (Sec-Fetch-Mode: cors) skips /auth/mint bootstrap token
+	reqProbe := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqProbe.Header.Set("Sec-Fetch-Mode", "cors")
+	reqProbe.Header.Set("Accept", "*/*")
+	rrProbe := httptest.NewRecorder()
+	s.proxyToLSWithShare(rrProbe, reqProbe, ls, nil)
+	if strings.Contains(rrProbe.Body.String(), "minted-tok-xyz") {
+		t.Fatalf("expected non-navigation cors fetch('/') probe to skip /auth/mint")
+	}
+	// Navigation request still mints bootstrap token normally
+	reqNav := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqNav.Header.Set("Sec-Fetch-Mode", "navigate")
+	reqNav.Header.Set("Accept", "text/html")
+	rrNav := httptest.NewRecorder()
+	s.proxyToLSWithShare(rrNav, reqNav, ls, nil)
+	if !strings.Contains(rrNav.Body.String(), "minted-tok-xyz") {
+		t.Fatalf("expected navigate GET / to mint bootstrap token")
 	}
 }
 
