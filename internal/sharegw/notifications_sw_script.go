@@ -5,8 +5,17 @@ const serverServiceWorkerJS = `'use strict';
 var MAIN_CACHE = 'agy-main-' + __MAIN_VER__;
 var STATIC_CACHE = 'agy-static-' + __ASSET_VER__;
 var SHELL_CACHE = 'agy-shell-' + __ASSET_VER__;
+var SUITE_ASSET_VER = __SUITE_ASSET_VER__;
 var SHELL_URL = '/__agy_app_shell__';
 var unreadCount = 0;
+
+function swB64uToUint8(b64u) {
+  var pad = '='.repeat((4 - b64u.length % 4) % 4);
+  var raw = atob((b64u + pad).replace(/-/g, '+').replace(/_/g, '/'));
+  var out = new Uint8Array(raw.length);
+  for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
 
 function isMainCoreAsset(urlObj) {
   if (!urlObj || urlObj.origin !== self.location.origin) return false;
@@ -93,7 +102,7 @@ self.addEventListener('activate', function (event) {
     }).catch(function () {}).then(function () {
       return self.clients.claim();
     }).then(function () {
-      if (prunedShell) return notifyAllClients({ type: 'agy-shell-updated', version: SHELL_CACHE });
+      if (prunedShell) return notifyAllClients({ type: 'agy-shell-updated', version: SUITE_ASSET_VER, assetVer: SUITE_ASSET_VER, source: 'sw-activate' });
       return undefined;
     })
   );
@@ -144,7 +153,7 @@ self.addEventListener('fetch', function (event) {
                   var prevParts = prevVer.split('-');
                   var nextParts = nextVer.split('-');
                   var lsRestarted = prevParts.length >= 4 && nextParts.length >= 4 && prevParts[prevParts.length - 1] !== nextParts[nextParts.length - 1];
-                  void notifyAllClients({ type: 'agy-shell-updated', version: nextVer, lsRestarted: lsRestarted });
+                  void notifyAllClients({ type: 'agy-shell-updated', version: nextVer, shellVer: nextVer, assetVer: SUITE_ASSET_VER, lsRestarted: lsRestarted, source: 'shell-revalidate' });
                 }
               }
               return res;
@@ -302,5 +311,36 @@ self.addEventListener('notificationclick', function (event) {
     return openFresh();
   });
   event.waitUntil(Promise.all([updateAppBadge(0), openTask]));
+});
+
+self.addEventListener('pushsubscriptionchange', function (event) {
+  event.waitUntil((function () {
+    var getSub = event && event.newSubscription
+      ? Promise.resolve(event.newSubscription)
+      : fetch('/api/server/push/vapid-key', { credentials: 'same-origin', cache: 'no-store' })
+          .then(function (r) { return r && r.ok ? r.json() : null; })
+          .then(function (meta) {
+            if (!meta || !meta.publicKey || !self.registration || !self.registration.pushManager) return null;
+            return self.registration.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: swB64uToUint8(meta.publicKey)
+            });
+          });
+    return getSub.then(function (sub) {
+      if (!sub || typeof sub.toJSON !== 'function') throw new Error('no-sub');
+      var j = sub.toJSON();
+      if (!j || !j.endpoint || !j.keys || !j.keys.p256dh || !j.keys.auth) throw new Error('invalid-sub');
+      return fetch('/api/server/push/subscribe', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ endpoint: j.endpoint, keys: j.keys })
+      }).then(function (r) {
+        if (!r || !r.ok) throw new Error('sub-post-failed');
+      });
+    }).catch(function () {
+      return notifyAllClients({ type: 'agy-push-resync' });
+    });
+  })());
 });
 `

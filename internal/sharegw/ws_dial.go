@@ -7,12 +7,37 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
 )
+
+func wsAdaptiveWriteDeadline(payloadLen int) time.Duration {
+	d := 15 * time.Second
+	if payloadLen > 256*1024 {
+		extra := time.Duration(payloadLen/(64*1024)) * time.Second
+		d += extra
+		if d > 45*time.Second {
+			d = 45 * time.Second
+		}
+	}
+	return d
+}
+
+func configureClientWSCompression(conn *websocket.Conn, r *http.Request, isServer bool) {
+	if conn == nil {
+		return
+	}
+	// Level 5 gives near-level-6 JSON ratio (~69% reduction on multi-MB boot RPCs) without level-9 CPU/GC spikes.
+	_ = conn.SetCompressionLevel(5)
+	if isServer && r != nil && !isTestRuntime() {
+		ext := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-WebSocket-Extensions")))
+		log.Printf("[sharegw] ws-open extDeflate=%v mobile=%v", strings.Contains(ext, "permessage-deflate"), isMobileUserAgent(r.Header.Get("User-Agent")))
+	}
+}
 
 func sanitizeWSForwardHeader(val string, maxLen int) string {
 	val = strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(strings.TrimSpace(val))

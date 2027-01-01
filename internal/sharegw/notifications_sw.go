@@ -289,9 +289,11 @@ func writeCachedPNG(w http.ResponseWriter, r *http.Request, data []byte) {
 }
 
 func buildServiceWorkerJS() string {
-	assetVer := suiteAssetBundleVersion() + "-" + pwaIconVersion() + "-b8"
+	suiteVer := suiteAssetBundleVersion()
+	assetVer := suiteVer + "-" + pwaIconVersion() + "-b9"
 	out := strings.ReplaceAll(serverServiceWorkerJS, "__ICON_VER__", fmt.Sprintf("%q", pwaIconVersion()))
 	out = strings.ReplaceAll(out, "__MAIN_VER__", fmt.Sprintf("%q", mainJSSuiteVersion()))
+	out = strings.ReplaceAll(out, "__SUITE_ASSET_VER__", fmt.Sprintf("%q", suiteVer))
 	return strings.ReplaceAll(out, "__ASSET_VER__", fmt.Sprintf("%q", assetVer))
 }
 

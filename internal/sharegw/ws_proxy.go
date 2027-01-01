@@ -213,6 +213,7 @@ func (s *Server) bridgeWebSocketWithUpstream(clientConn, upConn *websocket.Conn,
 		return
 	}
 	clientConn.SetReadLimit(maxRPCBodyBytes)
+	configureClientWSCompression(clientConn, r, isServer)
 	_ = clientConn.SetReadDeadline(time.Now().Add(wsPongWait))
 	clientConn.SetPongHandler(func(string) error {
 		return clientConn.SetReadDeadline(time.Now().Add(wsPongWait))
@@ -234,7 +235,8 @@ func (s *Server) bridgeWebSocketWithUpstream(clientConn, upConn *websocket.Conn,
 	writeClient := func(mt int, data []byte) error {
 		clientWriteMu.Lock()
 		defer clientWriteMu.Unlock()
-		_ = clientConn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+		clientConn.EnableWriteCompression(len(data) >= 256)
+		_ = clientConn.SetWriteDeadline(time.Now().Add(wsAdaptiveWriteDeadline(len(data))))
 		return clientConn.WriteMessage(mt, data)
 	}
 	writeClientControl := func(mt int, data []byte) error {

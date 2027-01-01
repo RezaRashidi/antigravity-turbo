@@ -639,14 +639,13 @@
                         const stateHdr = {};
                         const tok = window.__AGY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN || '';
                         if (tok) stateHdr['X-Agy-Session-Token'] = String(tok).trim();
+                        const stateProm = window.__agyStateInFlight || fetch(`${routerHost}/api/multi-account/state`, { headers: stateHdr }).then(r => r.json());
                         rpcTasks.push(
                             Promise.race([
-                                fetch(`${routerHost}/api/multi-account/state`, { headers: stateHdr })
-                                    .then(r => r.json())
-                                    .then(st => {
-                                        const found = (st?.accounts || []).find(a => a?.email?.toLowerCase() === String(effDetail.email).toLowerCase());
-                                        if (found) activeAcc = found;
-                                    }),
+                                stateProm.then(st => {
+                                    const found = (st?.accounts || []).find(a => a?.email?.toLowerCase() === String(effDetail.email).toLowerCase());
+                                    if (found) activeAcc = found;
+                                }),
                                 new Promise(r => setTimeout(r, 600)),
                             ]).catch(() => {})
                         );

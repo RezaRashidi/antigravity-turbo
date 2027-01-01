@@ -1,6 +1,8 @@
 package sharegw
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -8,15 +10,16 @@ import (
 
 // PushSettingsView describes sanitized Web Push & mobile silent preferences for UI controls.
 type PushSettingsView struct {
-	OK              bool `json:"ok"`
-	Enabled         bool `json:"enabled"`
-	SilentMobile    bool `json:"silentMobile"`
-	SilentDesktop   bool `json:"silentDesktop"`
-	SubscribedCount int  `json:"subscribedCount"`
-	HasDeviceSub    bool `json:"hasDeviceSub"`
-	DeviceMuted     bool `json:"deviceMuted"`
-	DeviceSilent    bool `json:"deviceSilent"`
-	IsMobile        bool `json:"isMobile"`
+	OK              bool   `json:"ok"`
+	Enabled         bool   `json:"enabled"`
+	SilentMobile    bool   `json:"silentMobile"`
+	SilentDesktop   bool   `json:"silentDesktop"`
+	SubscribedCount int    `json:"subscribedCount"`
+	HasDeviceSub    bool   `json:"hasDeviceSub"`
+	DeviceMuted     bool   `json:"deviceMuted"`
+	DeviceSilent    bool   `json:"deviceSilent"`
+	IsMobile        bool   `json:"isMobile"`
+	VAPIDTag        string `json:"vapidTag,omitempty"`
 }
 
 func isMobileUserAgent(ua string) bool {
@@ -63,6 +66,11 @@ func (pm *pushManager) GetSettings(endpoint, ua string) (PushSettingsView, error
 		return PushSettingsView{}, err
 	}
 	isMob := isMobileUserAgent(ua)
+	vapidTag := ""
+	if pm.pubB64 != "" {
+		sum := sha256.Sum256([]byte(pm.pubB64))
+		vapidTag = hex.EncodeToString(sum[:4])
+	}
 	view := PushSettingsView{
 		OK:              true,
 		Enabled:         pm.resolveGlobalEnabledLocked(),
@@ -71,6 +79,7 @@ func (pm *pushManager) GetSettings(endpoint, ua string) (PushSettingsView, error
 		SubscribedCount: len(pm.subs),
 		DeviceSilent:    pm.resolveDefaultSilentLocked(isMob),
 		IsMobile:        isMob,
+		VAPIDTag:        vapidTag,
 	}
 	ep := strings.TrimSpace(endpoint)
 	if ep != "" {
@@ -139,7 +148,8 @@ func (pm *pushManager) handleSettingsHTTP(w http.ResponseWriter, r *http.Request
 			http.Error(w, `{"error":"failed to load notification settings"}`, http.StatusInternalServerError)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(view)
+		raw, _ := json.Marshal(view)
+		writeETagText(w, r, "application/json; charset=utf-8", string(raw), nil)
 	case http.MethodPost:
 		r.Body = http.MaxBytesReader(w, r.Body, 8*1024)
 		var req struct {

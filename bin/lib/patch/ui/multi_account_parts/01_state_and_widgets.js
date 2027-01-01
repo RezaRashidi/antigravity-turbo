@@ -177,6 +177,11 @@ function toast(msg, durationMs = 2400, copyErrId = '') {
     if (t._agyTimer) clearTimeout(t._agyTimer);
     t._agyTimer = setTimeout(() => { if (t.style) t.style.opacity = "0"; }, Math.max(1500, Number(durationMs) || 2400));
 }
+function fetchStatePassive() {
+    // Skip redundant passive network round-trips right after a fresh state fetch without blocking active mutations.
+    if (state.accounts?.length > 0 && Date.now() - lastF < 4000) return Promise.resolve(state);
+    return fetchState(false);
+}
 async function fetchState(force = false, waitRefresh = false, targetEmail = null, forceLive = false) {
     const emKey = targetEmail ? String(targetEmail).toLowerCase() : null;
     if (force && emKey && inFlightByEmail[emKey]) return inFlightByEmail[emKey];

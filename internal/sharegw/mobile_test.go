@@ -219,7 +219,11 @@ func TestMobileHeaderHub_TwoRowComposer_ImmutableCaching_AndSWStaticCache(t *tes
 		`applyThemeColorMeta`,
 		`data-agy-theme`,
 		`lsRestarted`,
+		`agy_shell_dismissed_ver`,
+		`agy-pill-dark`,
+		`isUserActivelyBusy`,
 		`agy_push_sub_ts`,
+		`agy_push_vapid_tag`,
 		`agy_pwa_theme`,
 	} {
 		if !strings.Contains(shellJS, want) {
@@ -232,9 +236,9 @@ func TestMobileHeaderHub_TwoRowComposer_ImmutableCaching_AndSWStaticCache(t *tes
 		t.Fatalf("expected 403 for guest /_suite/server_shell.js, got %d", recGuestShell.Code)
 	}
 
-	// Inline zero-flash boot skeleton HTML includes light/dark native styling, shimmer & synchronous theme-color sync without fake colored SVG
+	// Inline zero-flash boot skeleton HTML includes responsive desktop sidebar + mobile layout without fake colored SVG
 	sk := buildInlineBootSkeletonHTML()
-	for _, want := range []string{`id="agy-boot-splash"`, `prefers-color-scheme:dark`, `agySkShimmer`, `agy_pwa_theme`, `agy_pwa_bg`, `theme-color`} {
+	for _, want := range []string{`id="agy-boot-splash"`, `agy-sk-side`, `agy-sk-hero`, `min-width:769px`, `prefers-color-scheme:dark`, `agySkShimmer`, `agy_pwa_theme`, `agy_pwa_bg`, `theme-color`} {
 		if !strings.Contains(sk, want) {
 			t.Fatalf("inline boot skeleton missing %q", want)
 		}

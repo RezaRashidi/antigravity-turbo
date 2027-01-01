@@ -519,7 +519,9 @@ html[data-agy-mobile-sidebar="open"] #agy-mobile-sb-backdrop {
     position: fixed;
     left: 12px;
     right: 12px;
-    bottom: max(12px, env(safe-area-inset-bottom, 12px));
+    top: max(56px, calc(env(safe-area-inset-top, 0px) + 52px));
+    max-width: 520px;
+    margin: 0 auto;
     z-index: 2147483645;
     display: flex;
     align-items: center;
@@ -527,54 +529,128 @@ html[data-agy-mobile-sidebar="open"] #agy-mobile-sb-backdrop {
     gap: 10px;
     flex-wrap: wrap;
     padding: 10px 14px;
-    border-radius: 10px;
-    background: #0f172a;
-    color: #f8fafc;
-    border: 1px solid rgba(56, 189, 248, 0.45);
-    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.96);
+    color: #18181b;
+    border: 1px solid rgba(15, 23, 42, 0.12);
+    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
     font: 500 12.5px/1.4 system-ui, -apple-system, sans-serif;
     direction: ltr;
+}
+
+#agy-mobile-reconnect-bar.agy-pill-dark {
+    background: rgba(24, 24, 27, 0.95);
+    color: #f4f4f5;
+    border-color: rgba(255, 255, 255, 0.14);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+
+#agy-mobile-reconnect-bar .agy-reconn-act {
+    min-height: 32px;
+    padding: 5px 13px;
+    border-radius: 8px;
+    border: 0;
+    background: #1a73e8;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+#agy-mobile-reconnect-bar .agy-reconn-dis {
+    min-width: 30px;
+    min-height: 30px;
+    border-radius: 8px;
+    border: 1px solid rgba(100, 116, 139, 0.25);
+    background: transparent;
+    color: #64748b;
+    font-size: 12.5px;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+#agy-mobile-reconnect-bar.agy-pill-dark .agy-reconn-dis {
+    color: #a1a1aa;
+    border-color: rgba(255, 255, 255, 0.16);
 }
 
 #agy-mobile-reconn-pill,
 #agy-shell-update-pill {
     position: fixed;
     left: 50%;
-    bottom: max(16px, env(safe-area-inset-bottom, 16px));
+    top: max(56px, calc(env(safe-area-inset-top, 0px) + 52px));
     transform: translateX(-50%);
     z-index: 2147483644;
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    padding: 7px 14px;
+    padding: 6px 10px 6px 12px;
     border-radius: 9999px;
-    background: rgba(15, 23, 42, 0.94);
-    color: #f8fafc;
-    border: 1px solid rgba(148, 163, 184, 0.32);
-    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.38);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
+    background: rgba(255, 255, 255, 0.96);
+    color: #18181b;
+    border: 1px solid rgba(15, 23, 42, 0.12);
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.11);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
     font: 500 12px/1.25 system-ui, -apple-system, sans-serif;
     direction: ltr;
     white-space: nowrap;
 }
 
+#agy-mobile-reconn-pill.agy-pill-dark,
+#agy-shell-update-pill.agy-pill-dark {
+    background: rgba(24, 24, 27, 0.95);
+    color: #f4f4f5;
+    border-color: rgba(255, 255, 255, 0.14);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
+}
+
+#agy-shell-update-pill .agy-shell-upd-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: #1a73e8;
+    flex-shrink: 0;
+}
+
+#agy-shell-update-pill.agy-pill-dark .agy-shell-upd-dot {
+    background: #60a5fa;
+}
+
+#agy-shell-update-pill .agy-shell-upd-lbl {
+    font-size: 12px;
+    font-weight: 500;
+}
+
 #agy-shell-update-pill .agy-shell-upd-act {
     border: none;
-    background: transparent;
-    color: #60a5fa;
-    font: 600 12px/1.2 system-ui, -apple-system, sans-serif;
+    border-radius: 9999px;
+    background: #1a73e8;
+    color: #ffffff;
+    font: 600 11.5px/1.2 system-ui, -apple-system, sans-serif;
     cursor: pointer;
-    padding: 2px 4px;
+    padding: 4px 10px;
     touch-action: manipulation;
+}
+
+#agy-shell-update-pill.agy-pill-dark .agy-shell-upd-act {
+    background: #3b82f6;
+    color: #ffffff;
 }
 
 #agy-shell-update-pill .agy-shell-upd-dis {
     border: none;
     background: transparent;
-    color: #94a3b8;
+    color: #64748b;
     font-size: 12px;
     cursor: pointer;
-    padding: 2px 4px;
+    padding: 2px 5px;
     touch-action: manipulation;
+}
+
+#agy-shell-update-pill.agy-pill-dark .agy-shell-upd-dis {
+    color: #a1a1aa;
 }

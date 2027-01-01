@@ -1,25 +1,41 @@
 package sharegw
 
-// buildInlineBootSkeletonHTML returns a zero-flash, theme-aware native Antigravity skeleton
-// injected directly inside <body> alongside a synchronous 0ms theme-color & surface sync script.
+// buildInlineBootSkeletonHTML returns a zero-flash, responsive (mobile 1-col / desktop 2-col)
+// theme-aware native Antigravity skeleton injected inside <body>.
 func buildInlineBootSkeletonHTML() string {
 	return `<style id="agy-boot-splash-css">` +
-		`#agy-boot-splash{position:fixed;inset:0;z-index:2147483000;display:flex;flex-direction:column;background:#ffffff;color:#18181b;transition:opacity 140ms ease;pointer-events:none;font-family:system-ui,-apple-system,sans-serif;box-sizing:border-box}` +
+		`#agy-boot-splash{position:fixed;inset:0;z-index:2147483000;display:flex;flex-direction:row;background:#ffffff;color:#18181b;transition:opacity 140ms ease;pointer-events:none;font-family:system-ui,-apple-system,sans-serif;box-sizing:border-box}` +
 		`@media (prefers-color-scheme:dark){#agy-boot-splash:not([data-theme="light"]){background:#121317;color:#e4e4e7}}` +
 		`#agy-boot-splash[data-theme="dark"]{background:#121317;color:#e4e4e7}` +
 		`#agy-boot-splash[data-theme="light"]{background:#ffffff;color:#18181b}` +
+		`#agy-boot-splash .agy-sk-side{display:none;width:260px;flex-shrink:0;border-right:1px solid rgba(127,127,127,.12);padding:14px 14px 16px;flex-direction:column;gap:14px;box-sizing:border-box;background:rgba(127,127,127,.025)}` +
+		`#agy-boot-splash .agy-sk-main{flex:1;min-width:0;display:flex;flex-direction:column;height:100%;box-sizing:border-box}` +
 		`#agy-boot-splash .agy-sk-top{display:flex;align-items:center;justify-content:space-between;height:52px;padding:env(safe-area-inset-top,0px) 16px 0;border-bottom:1px solid rgba(127,127,127,.12);flex-shrink:0}` +
 		`#agy-boot-splash .agy-sk-icons{display:flex;align-items:center;gap:14px}` +
 		`#agy-boot-splash .agy-sk-dot{width:20px;height:20px;border-radius:999px;background:linear-gradient(90deg,rgba(127,127,127,.07) 25%,rgba(127,127,127,.14) 50%,rgba(127,127,127,.07) 75%);background-size:200% 100%;animation:agySkShimmer 1.5s linear infinite}` +
 		`#agy-boot-splash .agy-sk-list{flex:1;padding:18px 18px 12px;display:flex;flex-direction:column;gap:18px;overflow:hidden}` +
+		`#agy-boot-splash .agy-sk-hero{display:none;flex:1;align-items:center;justify-content:center;flex-direction:column;gap:22px;padding:24px}` +
 		`#agy-boot-splash .agy-sk-row{display:flex;align-items:center;justify-content:space-between;gap:14px}` +
 		`#agy-boot-splash .agy-sk-bar{height:13px;border-radius:7px;background:linear-gradient(90deg,rgba(127,127,127,.06) 25%,rgba(127,127,127,.13) 50%,rgba(127,127,127,.06) 75%);background-size:200% 100%;animation:agySkShimmer 1.5s linear infinite}` +
 		`#agy-boot-splash .agy-sk-foot{padding:8px 12px max(12px,env(safe-area-inset-bottom,12px));flex-shrink:0}` +
-		`#agy-boot-splash .agy-sk-box{max-width:680px;height:78px;margin:0 auto;border-radius:20px;border:1px solid rgba(127,127,127,.18);background:rgba(127,127,127,.03);display:flex;flex-direction:column;justify-content:space-between;padding:14px 16px;box-sizing:border-box}` +
+		`#agy-boot-splash .agy-sk-box{width:100%;max-width:680px;height:78px;margin:0 auto;border-radius:20px;border:1px solid rgba(127,127,127,.18);background:rgba(127,127,127,.03);display:flex;flex-direction:column;justify-content:space-between;padding:14px 16px;box-sizing:border-box}` +
+		`@media (min-width:769px){#agy-boot-splash .agy-sk-side{display:flex}#agy-boot-splash .agy-sk-list,#agy-boot-splash .agy-sk-foot{display:none}#agy-boot-splash .agy-sk-hero{display:flex}#agy-boot-splash .agy-sk-top{border-bottom-color:transparent}}` +
 		`@keyframes agySkShimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}` +
 		`@media (prefers-reduced-motion:reduce){#agy-boot-splash,#agy-boot-splash .agy-sk-bar,#agy-boot-splash .agy-sk-dot{animation:none!important;transition:none!important}}` +
 		`</style>` +
 		`<div id="agy-boot-splash" aria-hidden="true">` +
+		`<div class="agy-sk-side">` +
+		`<div class="agy-sk-row" style="height:28px;margin-bottom:4px"><span class="agy-sk-bar" style="width:26px;height:20px;border-radius:6px"></span><span class="agy-sk-dot"></span></div>` +
+		`<span class="agy-sk-bar" style="width:54%;height:11px;opacity:.7"></span>` +
+		`<span class="agy-sk-bar" style="width:46%;height:11px;opacity:.6"></span>` +
+		`<div style="height:8px"></div>` +
+		`<span class="agy-sk-bar" style="width:36%;height:10px;opacity:.5"></span>` +
+		`<div class="agy-sk-row"><span class="agy-sk-bar" style="width:78%"></span><span class="agy-sk-bar" style="width:20px;height:10px;opacity:.5"></span></div>` +
+		`<div class="agy-sk-row"><span class="agy-sk-bar" style="width:62%"></span><span class="agy-sk-bar" style="width:20px;height:10px;opacity:.5"></span></div>` +
+		`<div class="agy-sk-row"><span class="agy-sk-bar" style="width:84%"></span><span class="agy-sk-bar" style="width:20px;height:10px;opacity:.5"></span></div>` +
+		`<div class="agy-sk-row"><span class="agy-sk-bar" style="width:70%"></span><span class="agy-sk-bar" style="width:20px;height:10px;opacity:.5"></span></div>` +
+		`</div>` +
+		`<div class="agy-sk-main">` +
 		`<div class="agy-sk-top"><span class="agy-sk-bar" style="width:28px;height:20px;border-radius:6px"></span><div class="agy-sk-icons"><span class="agy-sk-dot"></span><span class="agy-sk-dot"></span></div></div>` +
 		`<div class="agy-sk-list">` +
 		`<div class="agy-sk-row"><span class="agy-sk-bar" style="width:42%;height:11px;opacity:.7"></span></div>` +
@@ -28,7 +44,12 @@ func buildInlineBootSkeletonHTML() string {
 		`<div class="agy-sk-row"><span class="agy-sk-bar" style="width:74%"></span><span class="agy-sk-bar" style="width:28px;height:11px;opacity:.6"></span></div>` +
 		`<div class="agy-sk-row"><span class="agy-sk-bar" style="width:56%"></span><span class="agy-sk-bar" style="width:22px;height:11px;opacity:.6"></span></div>` +
 		`</div>` +
+		`<div class="agy-sk-hero">` +
+		`<span class="agy-sk-bar" style="width:240px;height:22px;border-radius:10px;opacity:.75"></span>` +
+		`<div class="agy-sk-box" style="height:96px"><span class="agy-sk-bar" style="width:48%;height:13px"></span><div class="agy-sk-row"><span class="agy-sk-bar" style="width:140px;height:12px;opacity:.65"></span><span class="agy-sk-dot" style="width:28px;height:28px"></span></div></div>` +
+		`</div>` +
 		`<div class="agy-sk-foot"><div class="agy-sk-box"><span class="agy-sk-bar" style="width:52%;height:12px"></span><span class="agy-sk-bar" style="width:36%;height:11px;opacity:.7"></span></div></div>` +
+		`</div>` +
 		`</div>` +
 		`<script>(function(){try{var ov=document.getElementById('agy-boot-splash');var t=localStorage.getItem('agy_pwa_theme')||localStorage.getItem('agy_turbo_theme')||'';var bg=localStorage.getItem('agy_pwa_bg')||'';if(!t&&window.matchMedia)t=window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';if(ov&&(t==='light'||t==='dark'))ov.setAttribute('data-theme',t);if(ov&&bg&&/^#[0-9a-fA-F]{6}$/.test(bg))ov.style.background=bg;var col=(bg&&/^#[0-9a-fA-F]{6}$/.test(bg))?bg:(t==='dark'?'#121317':'#ffffff');var m=document.getElementById('agy-theme-color')||document.querySelector('meta[name="theme-color"]');if(m&&m.getAttribute('content')!==col)m.setAttribute('content',col);}catch(_){}})();</script>`
 }
@@ -115,6 +136,98 @@ func buildNotifClientHelpersJS() string {
       svg.appendChild(slash);
     }
     return svg;
+  }`
+}
+
+func buildPushBootSyncJS() string {
+	return `
+  var pushResyncAttempted = false;
+  function clearUnreadBadge() {
+    try { if (navigator.clearAppBadge) navigator.clearAppBadge().catch(function(){}); } catch (_) {}
+    try {
+      if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+        navigator.serviceWorker.controller.postMessage({ type: 'agy-clear-badge' });
+      }
+    } catch (_) {}
+  }
+  function openConversationWithoutReload(cascadeId, targetPath) {
+    suppressSoundUntil = Date.now() + 4500;
+    clearUnreadBadge();
+    try { window.dispatchEvent(new Event('online')); } catch (_) {}
+    if (!targetPath || window.location.pathname === targetPath) return;
+    function tryClickRow() {
+      if (cascadeId) {
+        var sels = [
+          'a[href*="' + cascadeId + '"]',
+          '[data-conversation-id="' + cascadeId + '"]',
+          '[data-cascade-id="' + cascadeId + '"]'
+        ];
+        for (var i = 0; i < sels.length; i++) {
+          var el = document.querySelector(sels[i]);
+          if (el && typeof el.click === 'function') { el.click(); return true; }
+        }
+      }
+      return false;
+    }
+    if (!tryClickRow()) {
+      try {
+        window.history.pushState(window.history.state, '', targetPath);
+        window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }));
+      } catch (_) {}
+      setTimeout(function() {
+        if (tryClickRow()) return;
+        var rootEl = document.getElementById('root');
+        if (!rootEl || rootEl.childElementCount === 0 || (cascadeId && window.location.pathname.indexOf(cascadeId) === -1)) {
+          window.location.assign(targetPath);
+        }
+      }, 750);
+    }
+  }
+  function clearPushSyncCache() {
+    try {
+      localStorage.removeItem('agy_push_sub_ts');
+      localStorage.removeItem('agy_push_sub_ep');
+      localStorage.removeItem('agy_push_vapid_tag');
+    } catch(_) {}
+  }
+  function handleSettingsPushDrift(d) {
+    if (!d || !d.ok) return;
+    try {
+      var savedTag = localStorage.getItem('agy_push_vapid_tag') || '';
+      if (d.vapidTag && !savedTag) localStorage.setItem('agy_push_vapid_tag', d.vapidTag);
+      var vapidChanged = Boolean(d.vapidTag && savedTag && d.vapidTag !== savedTag);
+      var subMissingOnServer = Boolean(curEndpoint && !d.hasDeviceSub);
+      if ((subMissingOnServer || vapidChanged) && !pushResyncAttempted && !syncing && ('Notification' in window) && Notification.permission === 'granted') {
+        pushResyncAttempted = true;
+        clearPushSyncCache();
+        void syncPushSubscription();
+      }
+    } catch(_) {}
+  }
+  function bootSyncPush() {
+    var prevTs = 0, prevEp = '';
+    try {
+      prevTs = Number(localStorage.getItem('agy_push_sub_ts') || '0');
+      prevEp = localStorage.getItem('agy_push_sub_ep') || '';
+    } catch(_) {}
+    if (!prevEp || Date.now() - prevTs >= 21600000) return syncPushSubscription();
+    // 0-network local PushManager check ensures OS/FCM endpoint rotation is caught immediately.
+    return ensureSW().then(function(){
+      return navigator.serviceWorker.ready;
+    }).then(function(reg){
+      if (!reg || !reg.pushManager || typeof reg.pushManager.getSubscription !== 'function') return null;
+      return reg.pushManager.getSubscription();
+    }).then(function(existing){
+      if (!existing || existing.endpoint !== prevEp) {
+        clearPushSyncCache();
+        return syncPushSubscription();
+      }
+      curEndpoint = prevEp;
+      hasPushSub = true;
+      return loadSettings();
+    }).catch(function(){
+      return syncPushSubscription();
+    });
   }`
 }
 

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/andybalholm/brotli"
+	"github.com/gorilla/websocket"
 )
 
 func TestAcceptsEncodingAndPrecompressedServing(t *testing.T) {
@@ -558,6 +560,190 @@ new Function(process.env.SW_SRC)();
 		cmd.Env = append(cmd.Environ(), "SW_SRC="+swSrc)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("SW notificationclick fallback runtime test failed: %v\n%s", err, string(out))
+		}
+	}
+}
+
+type countingConn struct {
+	net.Conn
+	written *atomic.Int64
+}
+
+func (c *countingConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.written.Add(int64(n))
+	return n, err
+}
+
+type countingListener struct {
+	net.Listener
+	written *atomic.Int64
+}
+
+func (l *countingListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &countingConn{Conn: c, written: l.written}, nil
+}
+
+func TestWSCompressionWireSavings_PushSettingsETag304_AndSWPushSubChange(t *testing.T) {
+	isolateShareTestEnv(t)
+
+	// 1. Adaptive WS write deadline scales cleanly for large frames
+	if got := wsAdaptiveWriteDeadline(128); got != 15*time.Second {
+		t.Fatalf("small payload write deadline = %v, want 15s", got)
+	}
+	if got := wsAdaptiveWriteDeadline(2 * 1024 * 1024); got != 45*time.Second {
+		t.Fatalf("large 2MB payload write deadline = %v, want 45s", got)
+	}
+
+	// 2. Real TCP wire-byte proof that sharegw compresses large WS JSON frames via permessage-deflate level 5
+	bigJSON := `{"streamId":"s1","type":"data","payload":{"skills":[` + strings.Repeat(`{"name":"skill","content":"`+strings.Repeat("markdown documentation body ", 40)+`"},`, 160) + `{"name":"last"}]}}`
+	upWS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		c, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _, _ = c.ReadMessage()
+		_ = c.WriteMessage(websocket.TextMessage, []byte(bigJSON))
+		_ = c.WriteMessage(websocket.TextMessage, []byte(`{"type":"end","streamId":"s1"}`))
+		time.Sleep(150 * time.Millisecond)
+	}))
+	defer upWS.Close()
+	uUp, _ := url.Parse(upWS.URL)
+	upPort, _ := strconv.Atoi(uUp.Port())
+
+	srv := NewServer(DefaultConfig())
+	en := true
+	pw := "StrongPass!999"
+	if _, _, err := srv.UpdateServerConfig(ServerUpdateInput{Enabled: &en, Password: &pw}); err != nil {
+		t.Fatalf("enable server mode: %v", err)
+	}
+	srv.RegisterLS(LSAuthInfo{Port: upPort, CSRFToken: "ls-csrf-ws"})
+	rawSID := "srv-ws-comp-sid-0123456789abcdef"
+	srv.mu.Lock()
+	srv.srvSessions[hashServerSessionID(rawSID)] = ServerSessionInfo{
+		ID:        hashServerSessionID(rawSID),
+		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
+	}
+	srv.mu.Unlock()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	var wireWritten atomic.Int64
+	gwSrv := &httptest.Server{
+		Listener: &countingListener{Listener: ln, written: &wireWritten},
+		Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv.serveGatewayHTTP(w, r, "server")
+		})},
+	}
+	gwSrv.Start()
+	defer gwSrv.Close()
+
+	dialer := websocket.Dialer{EnableCompression: true, HandshakeTimeout: 5 * time.Second}
+	hdr := http.Header{
+		"Origin": {gwSrv.URL},
+		"Cookie": {serverSessionCookieName + "=" + rawSID},
+	}
+	wsURL := "ws" + strings.TrimPrefix(gwSrv.URL, "http") + "/connect-websocket"
+	cConn, resp, err := dialer.Dial(wsURL, hdr)
+	if err != nil {
+		t.Fatalf("ws dial failed: %v", err)
+	}
+	defer cConn.Close()
+	if !strings.Contains(strings.ToLower(resp.Header.Get("Sec-WebSocket-Extensions")), "permessage-deflate") {
+		t.Fatalf("expected negotiated permessage-deflate, got %q", resp.Header.Get("Sec-WebSocket-Extensions"))
+	}
+	_ = cConn.WriteMessage(websocket.TextMessage, []byte(`{"type":"ping"}`))
+	_, got1, err := cConn.ReadMessage()
+	if err != nil || string(got1) != bigJSON {
+		t.Fatalf("first WS payload mismatch: err=%v len=%d want=%d", err, len(got1), len(bigJSON))
+	}
+	_, got2, err := cConn.ReadMessage()
+	if err != nil || !strings.Contains(string(got2), `"type":"end"`) {
+		t.Fatalf("second tiny WS frame mismatch: err=%v got=%q", err, string(got2))
+	}
+	if wired := wireWritten.Load(); wired >= int64(len(bigJSON))/5 {
+		t.Fatalf("expected >80%% TCP wire compression on %dB JSON frame, wrote %dB", len(bigJSON), wired)
+	}
+
+	// 3. GET /api/server/push/settings supports ETag 304 and includes vapidTag
+	reqSet1, _ := http.NewRequest(http.MethodGet, gwSrv.URL+"/api/server/push/settings", nil)
+	reqSet1.AddCookie(&http.Cookie{Name: serverSessionCookieName, Value: rawSID})
+	resSet1, err := http.DefaultClient.Do(reqSet1)
+	if err != nil {
+		t.Fatalf("GET push/settings failed: %v", err)
+	}
+	var setDoc PushSettingsView
+	_ = json.NewDecoder(resSet1.Body).Decode(&setDoc)
+	_ = resSet1.Body.Close()
+	etag := resSet1.Header.Get("ETag")
+	if resSet1.StatusCode != http.StatusOK || etag == "" || len(setDoc.VAPIDTag) != 8 {
+		t.Fatalf("push/settings expected 200+ETag+8-char vapidTag, got code=%d etag=%q tag=%q", resSet1.StatusCode, etag, setDoc.VAPIDTag)
+	}
+	reqSet2, _ := http.NewRequest(http.MethodGet, gwSrv.URL+"/api/server/push/settings", nil)
+	reqSet2.AddCookie(&http.Cookie{Name: serverSessionCookieName, Value: rawSID})
+	reqSet2.Header.Set("If-None-Match", etag)
+	resSet2, err := http.DefaultClient.Do(reqSet2)
+	if err != nil {
+		t.Fatalf("conditional GET push/settings failed: %v", err)
+	}
+	bSet2, _ := io.ReadAll(resSet2.Body)
+	_ = resSet2.Body.Close()
+	if resSet2.StatusCode != http.StatusNotModified || len(bSet2) != 0 {
+		t.Fatalf("conditional push/settings expected 304 empty body, got code=%d len=%d", resSet2.StatusCode, len(bSet2))
+	}
+
+	// 4. Real Node execution of SW pushsubscriptionchange: re-subscribes on rotation and falls back to agy-push-resync on 401
+	if nodePath, err := exec.LookPath("node"); err == nil {
+		swSrc := buildServiceWorkerJS()
+		harness := `
+const listeners = {};
+let posted = [];
+let clientMsgs = [];
+let failSubPost = false;
+globalThis.fetch = async (url, opts) => {
+  if (url === '/api/server/push/vapid-key') return { ok: true, json: async () => ({ publicKey: 'BAECAwQFBgcICQoLDA0ODw' }) };
+  if (url === '/api/server/push/subscribe') {
+    if (failSubPost) return { ok: false, status: 401 };
+    posted.push(JSON.parse(opts.body));
+    return { ok: true };
+  }
+  return { ok: false, status: 404 };
+};
+globalThis.self = {
+  location: { origin: 'https://anti.example.org' },
+  addEventListener: (ev, fn) => { listeners[ev] = fn; },
+  registration: {
+    pushManager: {
+      subscribe: async () => ({ toJSON: () => ({ endpoint: 'https://fcm.example.org/ep-2', keys: { p256dh: 'k1', auth: 'a1' } }) })
+    }
+  },
+  clients: { matchAll: async () => [{ postMessage: (m) => clientMsgs.push(m) }] }
+};
+new Function(process.env.SW_SRC)();
+(async () => {
+  let w1 = null;
+  listeners.pushsubscriptionchange({ waitUntil: (p) => { w1 = p; } });
+  await w1;
+  if (posted.length !== 1 || posted[0].endpoint !== 'https://fcm.example.org/ep-2') throw new Error('expected resubscribe POST');
+  failSubPost = true;
+  let w2 = null;
+  listeners.pushsubscriptionchange({ waitUntil: (p) => { w2 = p; } });
+  await w2;
+  if (!clientMsgs.some(m => m && m.type === 'agy-push-resync')) throw new Error('expected agy-push-resync on 401');
+})().catch((e) => { console.error(e); process.exit(1); });
+`
+		cmd := exec.Command(nodePath, "-e", harness)
+		cmd.Env = append(cmd.Environ(), "SW_SRC="+swSrc)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("SW pushsubscriptionchange runtime test failed: %v\n%s", err, string(out))
 		}
 	}
 }

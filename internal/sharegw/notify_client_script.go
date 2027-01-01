@@ -59,62 +59,29 @@ func buildServerNotificationJS() string {
   }
   var srvSettings = { enabled: true, hasDeviceSub: false, deviceMuted: false, deviceSilent: readLocalSilent(), isMobile: isMobileDev };
 
-  function clearUnreadBadge() {
-    try { if (navigator.clearAppBadge) navigator.clearAppBadge().catch(function(){}); } catch (_) {}
-    try {
-      if (navigator.serviceWorker && navigator.serviceWorker.controller) {
-        navigator.serviceWorker.controller.postMessage({ type: 'agy-clear-badge' });
-      }
-    } catch (_) {}
-  }
-
-  function openConversationWithoutReload(cascadeId, targetPath) {
-    suppressSoundUntil = Date.now() + 4500;
-    clearUnreadBadge();
-    try { window.dispatchEvent(new Event('online')); } catch (_) {}
-    if (!targetPath || window.location.pathname === targetPath) return;
-    function tryClickRow() {
-      if (cascadeId) {
-        var sels = [
-          'a[href*="' + cascadeId + '"]',
-          '[data-conversation-id="' + cascadeId + '"]',
-          '[data-cascade-id="' + cascadeId + '"]'
-        ];
-        for (var i = 0; i < sels.length; i++) {
-          var el = document.querySelector(sels[i]);
-          if (el && typeof el.click === 'function') { el.click(); return true; }
-        }
-      }
-      return false;
-    }
-    if (!tryClickRow()) {
-      try {
-        window.history.pushState(window.history.state, '', targetPath);
-        window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }));
-      } catch (_) {}
-      setTimeout(function() {
-        if (tryClickRow()) return;
-        var rootEl = document.getElementById('root');
-        if (!rootEl || rootEl.childElementCount === 0 || (cascadeId && window.location.pathname.indexOf(cascadeId) === -1)) {
-          window.location.assign(targetPath);
-        }
-      }, 750);
-    }
-  }
-
   navigator.serviceWorker.addEventListener('message', function(ev) {
     var d = ev && ev.data;
     if (!d || typeof d !== 'object') return;
     if (d.type === 'agy-open-conversation') {
       openConversationWithoutReload(d.cascadeId || '', d.url || '/');
+    } else if (d.type === 'agy-push-resync') {
+      clearPushSyncCache();
+      if (('Notification' in window) && Notification.permission === 'granted') void syncPushSubscription();
     }
   });
 
   function loadSettings() {
     var q = curEndpoint ? ('?endpoint=' + encodeURIComponent(curEndpoint)) : '';
-    return fetch('/api/server/push/settings' + q, { credentials: 'same-origin', cache: 'no-store' })
+    return fetch('/api/server/push/settings' + q, { credentials: 'same-origin', cache: 'no-cache' })
       .then(function(r){ return r.ok ? r.json() : null; })
-      .then(function(d){ if (d && d.ok) { srvSettings = d; renderQuickUI(); } return srvSettings; })
+      .then(function(d){
+        if (d && d.ok) {
+          srvSettings = d;
+          renderQuickUI();
+          handleSettingsPushDrift(d);
+        }
+        return srvSettings;
+      })
       .catch(function(){ return srvSettings; });
   }
 
@@ -158,16 +125,25 @@ func buildServerNotificationJS() string {
       var j = sub.toJSON();
       if (!j || !j.endpoint || !j.keys || !j.keys.p256dh || !j.keys.auth) return;
       curEndpoint = j.endpoint;
-      try {
-        sessionStorage.setItem('agy_push_sub_ts', String(Date.now()));
-        sessionStorage.setItem('agy_push_sub_ep', curEndpoint);
-      } catch(_) {}
       return fetch('/api/server/push/subscribe', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ endpoint: j.endpoint, isMobile: isMobileDev, silent: readLocalSilent(), keys: j.keys })
-      }).then(function(){ return loadSettings(); });
+      }).then(function(r){
+        if (r && r.ok) {
+          try {
+            localStorage.setItem('agy_push_sub_ts', String(Date.now()));
+            localStorage.setItem('agy_push_sub_ep', curEndpoint);
+          } catch(_) {}
+        }
+        return loadSettings().then(function(st){
+          if (st && st.vapidTag) {
+            try { localStorage.setItem('agy_push_vapid_tag', st.vapidTag); } catch(_) {}
+          }
+          return st;
+        });
+      });
     }).catch(function(){}).then(function(){ syncing = false; });
   }
 
@@ -429,19 +405,7 @@ func buildServerNotificationJS() string {
       setTimeout(function(){ void fn(); }, 1800);
     }
   }
-
-  function bootSyncPush() {
-    try {
-      var prevTs = Number(sessionStorage.getItem('agy_push_sub_ts') || '0');
-      var prevEp = sessionStorage.getItem('agy_push_sub_ep') || '';
-      if (prevEp && Date.now() - prevTs < 1800000) {
-        curEndpoint = prevEp;
-        hasPushSub = true;
-        return loadSettings();
-      }
-    } catch(_) {}
-    return syncPushSubscription();
-  }
+` + buildPushBootSyncJS() + `
 
   ensureSW();
   if ('Notification' in window) {

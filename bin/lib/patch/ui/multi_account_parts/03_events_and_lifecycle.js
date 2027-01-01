@@ -47,7 +47,7 @@ _bindScopeListener(document, "click", (e) => {
             if (cv?.dataset?.agyDraftId) delete cv.dataset.agyDraftId;
             if (cv?.dataset?.agySessionId) delete cv.dataset.agySessionId;
         }
-        scheduleRender(); setTimeout(() => { scheduleRender(); void fetchState(false); }, 150);
+        scheduleRender(); setTimeout(() => { scheduleRender(); void fetchStatePassive(); }, 150);
         return;
     }
     if (pill?.contains?.(e.target) || dd?.contains?.(e.target) || isTypingEl(e.target)) return;
@@ -58,13 +58,13 @@ _bindScopeListener(document, "click", (e) => {
         persistChatModel(cidAtClick, curModel);
     }, 350);
 });
-const hookState = (fn) => function() { const r = fn.apply(this, arguments); scheduleRender(); void fetchState(false); return r; };
+const hookState = (fn) => function() { const r = fn.apply(this, arguments); scheduleRender(); void fetchStatePassive(); return r; };
 if (history.pushState) history.pushState = hookState(history.pushState); if (history.replaceState) history.replaceState = hookState(history.replaceState);
-['popstate', 'hashchange'].forEach(ev => _bindScopeListener(window, ev, () => { scheduleRender(); void fetchState(false); }));
+['popstate', 'hashchange'].forEach(ev => _bindScopeListener(window, ev, () => { scheduleRender(); void fetchStatePassive(); }));
 _bindScopeListener(window, 'focus', async () => {
     if (document.hidden) return;
     scheduleRender();
-    await fetchState(false);
+    await fetchStatePassive();
 });
 let _lastUiEventSeq = -1;
 let _eventsPollInFlight = false;

@@ -16,6 +16,11 @@ func buildMobileShellJS() string {
           ks.forEach(function(k){ if (k.indexOf('agy-shell-') === 0) caches.delete(k).catch(function(){}); });
         }).catch(function(){});
       }
+      try {
+        localStorage.removeItem('agy_push_sub_ts');
+        localStorage.removeItem('agy_push_sub_ep');
+        localStorage.removeItem('agy_push_vapid_tag');
+      } catch(_) {}
     } catch(_) {}
   }
   function rgbToHex(r, g, b) {
@@ -197,32 +202,84 @@ func buildMobileShellJS() string {
     else if (mode === 'close' && dx < -48) { setSidebarOpen(false); hapticTick(); }
   }, { passive: true });
 
+  function isPageDarkSurface() {
+    try {
+      var rgb = sampleOpaqueBg(document.body) || sampleOpaqueBg(document.documentElement);
+      if (rgb) return ((rgb[0] * 299 + rgb[1] * 587 + rgb[2] * 114) / 1000) < 128;
+      var de = document.documentElement;
+      var cs = (de && de.style && de.style.colorScheme) || '';
+      if (cs === 'dark' || (de && (de.classList.contains('dark') || de.getAttribute('data-theme') === 'dark'))) return true;
+      if (cs === 'light' || (de && (de.classList.contains('light') || de.getAttribute('data-theme') === 'light'))) return false;
+      var saved = localStorage.getItem('agy_pwa_theme') || '';
+      if (saved === 'dark') return true;
+      if (saved === 'light') return false;
+      return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    } catch(_) { return false; }
+  }
+  function applyPillThemeClass(el) {
+    if (!el) return;
+    var dark = isPageDarkSurface();
+    el.classList.toggle('agy-pill-dark', dark);
+    el.classList.toggle('agy-pill-light', !dark);
+  }
+  function isUserActivelyBusy() {
+    try {
+      var ae = document.activeElement;
+      if (ae && (ae.tagName === 'TEXTAREA' || ae.tagName === 'INPUT' || ae.isContentEditable)) {
+        var val = (ae.value !== undefined ? ae.value : ae.textContent) || '';
+        if (val.trim().length > 0 || ae.isContentEditable) return true;
+      }
+      var inputs = document.querySelectorAll('textarea, [contenteditable="true"][role="textbox"]');
+      for (var i = 0; i < inputs.length; i++) {
+        var txt = (inputs[i].value !== undefined ? inputs[i].value : inputs[i].textContent) || '';
+        if (txt.trim().length > 0) return true;
+      }
+      if (document.querySelector('button[aria-label*="Stop" i], button[aria-label*="Cancel" i], [data-testid*="stop-button"]')) return true;
+    } catch(_) {}
+    return false;
+  }
   function showReconnPill(show) {
     var existing = document.getElementById('agy-mobile-reconn-pill');
     if (!show) { if (existing) existing.remove(); return; }
-    if (existing || !document.body) return;
+    if (existing) { applyPillThemeClass(existing); return; }
+    if (!document.body) return;
     var pill = document.createElement('div');
     pill.id = 'agy-mobile-reconn-pill';
     pill.setAttribute('role', 'status');
     pill.textContent = 'Reconnecting...';
+    applyPillThemeClass(pill);
     document.body.appendChild(pill);
   }
-  function showShellUpdatePill() {
-    if (!document.body || document.getElementById('agy-shell-update-pill')) return;
+  function showShellUpdatePill(ver) {
+    if (!document.body) return;
+    var existing = document.getElementById('agy-shell-update-pill');
+    if (existing) { applyPillThemeClass(existing); return; }
     var pill = document.createElement('div');
     pill.id = 'agy-shell-update-pill';
     pill.setAttribute('role', 'status');
+    applyPillThemeClass(pill);
+    var dot = document.createElement('span');
+    dot.className = 'agy-shell-upd-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    var lbl = document.createElement('span');
+    lbl.className = 'agy-shell-upd-lbl';
+    lbl.textContent = 'New version available';
     var btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'agy-shell-upd-act';
-    btn.textContent = 'Update ready \u00b7 Refresh';
+    btn.textContent = 'Refresh';
     btn.addEventListener('click', function(){ window.location.reload(); });
     var dis = document.createElement('button');
     dis.type = 'button';
     dis.className = 'agy-shell-upd-dis';
     dis.textContent = '\u2715';
     dis.setAttribute('aria-label', 'Dismiss update notice');
-    dis.addEventListener('click', function(){ pill.remove(); });
+    dis.addEventListener('click', function(){
+      try { if (ver) sessionStorage.setItem('agy_shell_dismissed_ver', String(ver)); } catch(_) {}
+      pill.remove();
+    });
+    pill.appendChild(dot);
+    pill.appendChild(lbl);
     pill.appendChild(btn);
     pill.appendChild(dis);
     document.body.appendChild(pill);
@@ -236,14 +293,15 @@ func buildMobileShellJS() string {
       existing.id = 'agy-mobile-reconnect-bar';
       document.body.appendChild(existing);
     }
+    applyPillThemeClass(existing);
     existing.textContent = '';
     var span = document.createElement('span');
     span.textContent = msg;
     existing.appendChild(span);
     var act = document.createElement('button');
     act.type = 'button';
+    act.className = 'agy-reconn-act';
     act.textContent = authExpired ? 'Sign In' : 'Reload';
-    act.style.cssText = 'min-height:36px;padding:6px 14px;border-radius:7px;border:0;background:#2563eb;color:#fff;font-size:12.5px;font-weight:600;cursor:pointer;';
     act.addEventListener('click', function(){
       if (authExpired) { clearShellCache(); window.location.assign('/_auth/login'); }
       else window.location.reload();
@@ -251,9 +309,9 @@ func buildMobileShellJS() string {
     existing.appendChild(act);
     var dis = document.createElement('button');
     dis.type = 'button';
+    dis.className = 'agy-reconn-dis';
     dis.textContent = '\u2715';
     dis.setAttribute('aria-label', 'Dismiss');
-    dis.style.cssText = 'min-width:34px;min-height:34px;border-radius:7px;border:1px solid rgba(148,163,184,0.35);background:transparent;color:#cbd5e1;font-size:13px;cursor:pointer;';
     dis.addEventListener('click', function(){ existing.remove(); });
     existing.appendChild(dis);
   }
@@ -322,9 +380,21 @@ func buildMobileShellJS() string {
         clearShellCache();
         window.location.assign(d.url || '/_auth/login');
       } else if (d.type === 'agy-shell-updated') {
+        var curShellVer = String(window.__AGY_SHELL_VER__ || '');
+        var curAssetVer = String(window.__AGY_ASSET_VER__ || '');
+        var nextShellVer = String(d.shellVer || '');
+        var nextAssetVer = String(d.assetVer || '');
+        var nextVer = nextShellVer || nextAssetVer || String(d.version || '');
+        // Ignore false update broadcasts when this tab is already running the advertised version.
+        if (nextShellVer && curShellVer && nextShellVer === curShellVer) return;
+        if (!nextShellVer && nextAssetVer && curAssetVer && nextAssetVer === curAssetVer) return;
+        try {
+          if (nextVer && sessionStorage.getItem('agy_shell_dismissed_ver') === nextVer) return;
+        } catch(_) {}
         var rootEl = document.getElementById('root');
-        var justBooted = (typeof performance !== 'undefined' && performance.now) ? performance.now() < 15000 : false;
-        var shouldAutoReload = (!rootEl || rootEl.childElementCount === 0) || (Boolean(d.lsRestarted) && justBooted);
+        var justBooted = (typeof performance !== 'undefined' && performance.now) ? performance.now() < 12000 : false;
+        var shouldAutoReload = (!rootEl || rootEl.childElementCount === 0) ||
+          (justBooted && !isUserActivelyBusy() && (Boolean(d.lsRestarted) || d.source === 'shell-revalidate'));
         if (shouldAutoReload) {
           var lastVer = '';
           var lastReload = 0;
@@ -332,7 +402,6 @@ func buildMobileShellJS() string {
             lastVer = sessionStorage.getItem('agy_shell_auto_reload_ver') || '';
             lastReload = Number(sessionStorage.getItem('agy_shell_auto_reload_at') || '0');
           } catch(_) {}
-          var nextVer = String(d.version || '');
           if ((nextVer && nextVer !== lastVer) || Date.now() - lastReload > 10000) {
             try {
               if (nextVer) sessionStorage.setItem('agy_shell_auto_reload_ver', nextVer);
@@ -344,7 +413,7 @@ func buildMobileShellJS() string {
             return;
           }
         }
-        showShellUpdatePill();
+        showShellUpdatePill(nextVer);
       }
     });
   }

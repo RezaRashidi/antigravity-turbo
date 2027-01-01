@@ -358,11 +358,17 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 						if mm := reMainJSSrc.FindStringSubmatch(txt); len(mm) == 2 {
 							mainVerTag = strings.TrimPrefix(mm[1], "/main.js?v=")
 						}
+						// Tie ebTag strictly to persistent ElectronBrowser config (never transient WCV probe flaps).
 						ebTag := "eb0"
-						if includeBrowserPanel {
+						if cfg.ElectronBrowser {
 							ebTag = "eb1"
 						}
-						upRes.Header.Set("X-Agy-Shell-Ver", mainVerTag+"-"+suiteAssetBundleVersion()+"-"+ebTag+"-"+lsTag)
+						assetVer := suiteAssetBundleVersion()
+						shellVer := mainVerTag + "-" + assetVer + "-" + ebTag + "-" + lsTag
+						upRes.Header.Set("X-Agy-Shell-Ver", shellVer)
+						svJS, _ := json.Marshal(shellVer)
+						avJS, _ := json.Marshal(assetVer)
+						inject = "<script>window.__AGY_SHELL_VER__=" + string(svJS) + ";window.__AGY_ASSET_VER__=" + string(avJS) + ";</script>\n" + inject
 					}
 					if strings.Contains(txt, "</head>") {
 						txt = strings.Replace(txt, "</head>", inject+"\n</head>", 1)
