@@ -1,8 +1,6 @@
 package sharegw
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -30,8 +28,7 @@ func TestWSServerCacheCancelDropAndSHA256DeltaHit(t *testing.T) {
 	// 2. Cold miss (>4KB payload) emits ~85B agy_cache_meta + exact untouched data frame.
 	bigPayload := `{"skills":[{"name":"demo","body":"` + strings.Repeat("abcdefghij", 600) + `"}]}`
 	rawData := []byte(`{"streamId":"s1","type":"data","payload":` + bigPayload + `}`)
-	wantSum := sha256.Sum256([]byte(bigPayload))
-	wantHash := hex.EncodeToString(wantSum[:12])
+	wantHash := hashWSCachePayload([]byte(bigPayload))
 
 	meta, fwd, drop := c.TransformUpstreamFrame(rawData)
 	if drop || meta == nil || string(fwd) != string(rawData) {
@@ -73,6 +70,21 @@ func TestWSServerCacheCancelDropAndSHA256DeltaHit(t *testing.T) {
 	_ = c.InspectClientFrame([]byte(`{"streamId":"s3","type":"cancel"}`))
 	if mDrop, fDrop, isDrop := c.TransformUpstreamFrame([]byte(`{"streamId":"s3","type":"data","payload":` + bigPayload + `}`)); !isDrop || mDrop != nil || fDrop != nil {
 		t.Fatalf("expected post-cancel data frame dropped, got drop=%v meta=%v fwd=%v", isDrop, mDrop, fDrop)
+	}
+
+	// 6. Canonical JSON SHA-256 hits even when protojson shuffles map key order & spacing (<256KB).
+	pad := strings.Repeat("m", 4500)
+	mendelA := `{"experimentConfig":{"zFlag":true,"aFlag":"` + pad + `","num":9007199254740993},"webrtcMeshReady":false}`
+	mendelB := `{"webrtcMeshReady": false, "experimentConfig": {"aFlag": "` + pad + `", "num": 9007199254740993, "zFlag": true}}`
+	mendelChanged := `{"webrtcMeshReady":false,"experimentConfig":{"aFlag":"` + pad + `","num":9007199254740994,"zFlag":true}}`
+	hA := hashWSCachePayload([]byte(mendelA))
+	hB := hashWSCachePayload([]byte(mendelB))
+	hC := hashWSCachePayload([]byte(mendelChanged))
+	if hA != hB {
+		t.Fatalf("expected canonical SHA-256 match across shuffled keys/spaces: %s vs %s", hA, hB)
+	}
+	if hA == hC {
+		t.Fatalf("expected 64-bit integer change to produce distinct hash: %s", hA)
 	}
 }
 
@@ -357,6 +369,100 @@ function createEnv() {
   // Logout wipe clears IndexedDB store cleanly.
   b2.ctx.__AGY_CLEAR_RPC_CACHE__();
   assert.strictEqual(idbStore.size, 0);
+
+  // Boot 3: Prewarmed WS already-OPEN handoff, staggered GetAllSkills [data, end] ordering,
+  // instant flush on pointerdown, non-Home 0ms bypass, and SetMendelFlagOverrides selective invalidation.
+  idbStore.set('GetAllSkills|{"includeShadowed":true}', { key: 'GetAllSkills|{"includeShadowed":true}', hash: 'h_skills_v1', rawFrame: '{"streamId":"old","type":"data","payload":' + skillsPayload + '}', ts: Date.now() });
+  idbStore.set('GetAllRules|{}', { key: 'GetAllRules|{}', hash: 'h_rules_v1', rawFrame: '{"streamId":"old","type":"data","payload":{"rules":["' + 'r'.repeat(5000) + '"]}}', ts: Date.now() });
+
+  function createPrewarmEnv(opts) {
+    const sent = [], socks = [], winListeners = {};
+    class PreFakeWS {
+      constructor(url) {
+        this.url = url;
+        this.readyState = opts.startOpen ? 1 : 0;
+        this._listeners = {};
+        this.closed = false;
+        socks.push(this);
+      }
+      addEventListener(tp, fn) { (this._listeners[tp] = this._listeners[tp] || []).push(fn); }
+      removeEventListener(tp, fn) { this._listeners[tp] = (this._listeners[tp] || []).filter(f => f !== fn); }
+      send(data) { sent.push(data); }
+      close() { this.readyState = 3; this.closed = true; this._emit('close', { type: 'close' }); }
+      _emit(tp, ev) { (this._listeners[tp] || []).slice().forEach(fn => fn.call(this, ev)); }
+    }
+    PreFakeWS.CONNECTING = 0; PreFakeWS.OPEN = 1; PreFakeWS.CLOSING = 2; PreFakeWS.CLOSED = 3;
+    const ctx = {
+      URL, Map, Set, Date, JSON, Promise, Object, Array, String, Number, Error, RegExp,
+      setTimeout, clearTimeout,
+      Event: function(tp) { this.type = tp; },
+      MessageEvent: function(tp, init) { this.type = tp; this.data = init.data; this.origin = init.origin || ''; },
+      indexedDB: makeFakeIDB(),
+      performance: { now: () => opts.uptimeMs },
+      localStorage: { getItem: (k) => k === 'agy_session_csrf_token' ? (opts.hasCsrf ? 'tok' : null) : null },
+      document: { visibilityState: 'visible' },
+      addEventListener: (tp, fn) => { (winListeners[tp] = winListeners[tp] || []).push(fn); },
+      removeEventListener: (tp, fn) => { winListeners[tp] = (winListeners[tp] || []).filter(f => f !== fn); },
+      window: null
+    };
+    ctx.window = ctx;
+    ctx.window.location = { href: 'https://anti.odirect.app' + opts.pathname, host: 'anti.odirect.app', protocol: 'https:', pathname: opts.pathname };
+    ctx.window.WebSocket = PreFakeWS;
+    vm.createContext(ctx);
+    vm.runInContext(` + "`" + strings.ReplaceAll(strings.ReplaceAll(clientJS, "\\", "\\\\"), "`", "\\`") + "`" + `, ctx);
+    return { ctx, sent, socks, winListeners };
+  }
+
+  // 3A. Already-OPEN prewarmed WS starts virtual CONNECTING(0), fires both onopen & addEventListener('open') on macrotask
+  const b3 = createPrewarmEnv({ startOpen: true, hasCsrf: true, pathname: '/', uptimeMs: 1200 });
+  assert.strictEqual(b3.socks.length, 1, 'prewarm should open 1 WS immediately at init');
+  await new Promise(r => setTimeout(r, 25)); // let IDB preload finish
+  const ws3 = new b3.ctx.WebSocket('wss://anti.odirect.app/connect-websocket');
+  assert.strictEqual(b3.socks.length, 1, 'claiming prewarmed WS must not open a 2nd socket');
+  assert.strictEqual(ws3.readyState, 0, 'claimed already-OPEN WS must report CONNECTING(0) synchronously');
+  let onopenFired = 0, addOpenFired = 0;
+  ws3.onopen = () => { onopenFired++; assert.strictEqual(ws3.readyState, 1); };
+  ws3.addEventListener('open', () => { addOpenFired++; });
+  await new Promise(r => setTimeout(r, 15));
+  assert.strictEqual(onopenFired, 1);
+  assert.strictEqual(addOpenFired, 1);
+  assert.strictEqual(ws3.readyState, 1);
+
+  // 3B. Staggered GetAllSkills holds [data, end] strictly in order and flushes IMMEDIATELY on pointerdown!
+  const rec3 = [];
+  ws3.addEventListener('message', ev => rec3.push(JSON.parse(ev.data)));
+  ws3.send(JSON.stringify({ streamId: 'st-sk', type: 'start', procedure: '/exa.language_server_pb.LanguageServerService/GetAllSkills', stream: false, payload: { includeShadowed: true } }));
+  b3.socks[0]._emit('message', { data: JSON.stringify({ streamId: 'st-sk', type: 'agy_cache_hit', hash: 'h_skills_v1' }) });
+  b3.socks[0]._emit('message', { data: JSON.stringify({ streamId: 'st-sk', type: 'end', statusCode: 200 }) });
+  assert.strictEqual(rec3.length, 0, 'both data and end must stay staggered until delay or user input (never end before data)');
+  // Trigger pointerdown -> immediate <1ms flush in exact [data, end] order!
+  (b3.winListeners.pointerdown || []).slice().forEach(fn => fn());
+  assert.strictEqual(rec3.length, 2, 'pointerdown must flush queued [data, end] immediately');
+  assert.strictEqual(rec3[0].type, 'data');
+  assert.strictEqual(rec3[1].type, 'end');
+
+  // 3C. SetMendelFlagOverrides must NOT wipe GetAllSkills or GetAllRules memos!
+  ws3.send(JSON.stringify({ streamId: 'r1', type: 'start', procedure: '/exa.language_server_pb.LanguageServerService/GetAllRules', stream: false, payload: {} }));
+  b3.socks[0]._emit('message', { data: JSON.stringify({ streamId: 'r1', type: 'agy_cache_hit', hash: 'h_rules_v1' }) });
+  b3.socks[0]._emit('message', { data: JSON.stringify({ streamId: 'r1', type: 'end', statusCode: 200 }) });
+  const sentBeforeMendel = b3.sent.length;
+  ws3.send(JSON.stringify({ streamId: 'mo1', type: 'start', procedure: '/exa.language_server_pb.LanguageServerService/SetMendelFlagOverrides', stream: false, payload: {} }));
+  ws3.send(JSON.stringify({ streamId: 'r2', type: 'start', procedure: '/exa.language_server_pb.LanguageServerService/GetAllRules', stream: false, payload: {} }));
+  assert.strictEqual(b3.sent.length, sentBeforeMendel + 1, 'GetAllRules memo must survive SetMendelFlagOverrides');
+
+  // 3D. Non-Home route (/plugins) MUST NOT stagger GetAllSkills (0ms delivery) and no-CSRF skips prewarm!
+  const b4 = createPrewarmEnv({ startOpen: true, hasCsrf: false, pathname: '/plugins', uptimeMs: 1200 });
+  assert.strictEqual(b4.socks.length, 0, 'prewarm must skip when agy_session_csrf_token is absent');
+  await new Promise(r => setTimeout(r, 25));
+  const ws4 = new b4.ctx.WebSocket('wss://anti.odirect.app/connect-websocket');
+  const rec4 = [];
+  ws4.addEventListener('message', ev => rec4.push(JSON.parse(ev.data)));
+  ws4.send(JSON.stringify({ streamId: 'pl-sk', type: 'start', procedure: '/exa.language_server_pb.LanguageServerService/GetAllSkills', stream: false, payload: { includeShadowed: true } }));
+  b4.socks[0]._emit('message', { data: JSON.stringify({ streamId: 'pl-sk', type: 'agy_cache_hit', hash: 'h_skills_v1' }) });
+  b4.socks[0]._emit('message', { data: JSON.stringify({ streamId: 'pl-sk', type: 'end', statusCode: 200 }) });
+  assert.strictEqual(rec4.length, 2, '/plugins route must deliver immediately with 0ms stagger');
+  assert.strictEqual(rec4[0].type, 'data');
+
   console.log('WS_CLIENT_CACHE_OK');
 })().catch(err => { console.error(err); process.exit(1); });
 `

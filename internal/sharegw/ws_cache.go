@@ -11,10 +11,31 @@ import (
 )
 
 const (
-	wsCacheMinBytes        = 4096
-	wsCacheMaxTracked      = 256
-	wsCacheCancelRetention = 30 * time.Second
+	wsCacheMinBytes          = 4096
+	wsCacheCanonicalMaxBytes = 256 * 1024
+	wsCacheMaxTracked        = 256
+	wsCacheCancelRetention   = 30 * time.Second
 )
+
+// hashWSCachePayload computes a 96-bit SHA-256 hex digest. For medium payloads
+// (4KB..256KB, e.g. GetMendelFlags), JSON keys and random protojson whitespace are
+// canonicalized before hashing so map key reordering never causes false misses;
+// the original untouched bytes from language_server are still forwarded on misses.
+func hashWSCachePayload(raw []byte) string {
+	target := raw
+	if len(raw) <= wsCacheCanonicalMaxBytes {
+		var parsed any
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&parsed); err == nil {
+			if canon, mErr := json.Marshal(parsed); mErr == nil {
+				target = canon
+			}
+		}
+	}
+	sum := sha256.Sum256(target)
+	return hex.EncodeToString(sum[:12])
+}
 
 // wsServerCache accelerates Server Mode /connect-websocket streams by dropping
 // post-cancel upstream data frames and replacing unchanged multi-MB catalog
@@ -127,8 +148,7 @@ func (c *wsServerCache) TransformUpstreamFrame(payload []byte) ([]byte, []byte, 
 		if !tracked || len(env.Payload) < wsCacheMinBytes {
 			return nil, payload, false
 		}
-		sum := sha256.Sum256(env.Payload)
-		h := hex.EncodeToString(sum[:12])
+		h := hashWSCachePayload(env.Payload)
 		c.mu.Lock()
 		if c.isCanceledLocked(env.StreamID) {
 			c.mu.Unlock()
