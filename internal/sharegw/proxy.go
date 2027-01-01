@@ -311,6 +311,9 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 				needsSum := dec.FilterSummaries
 				if !isHTML && !needsList && !needsSum {
 					upRes.Header.Del("Set-Cookie")
+					if isGetOrHead && upRes.StatusCode == http.StatusOK && strings.HasPrefix(upPath, "/static/artifacts/") {
+						upRes.Header.Set("Cache-Control", "private, max-age=300")
+					}
 					return nil
 				}
 				payload, rErr := io.ReadAll(io.LimitReader(upRes.Body, maxBufferedUpstreamSize+1))
@@ -341,8 +344,10 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 					if isSrvSess {
 						wcvInfo, wcvReady = s.ensureWCVHubWindowID(origReq.Context())
 					}
+					lsSum := sha256.Sum256([]byte(fmt.Sprintf("%d:%s", curLS.Port, curLS.CSRFToken)))
+					lsTag := hex.EncodeToString(lsSum[:3])
 					includeBrowserPanel := isSrvSess && (cfg.ElectronBrowser || wcvReady)
-					inject := buildGuestHTMLInjectionWithOpts(entry, isSrvSess, isRemote, bootTok, includeBrowserPanel)
+					inject := buildGuestHTMLInjectionWithOpts(entry, isSrvSess, isRemote, bootTok, includeBrowserPanel, lsTag)
 					if isSrvSess && wcvReady {
 						hubWinJS, _ := json.Marshal(wcvInfo.HubWindowID)
 						inject = "<script>window.__AGY_WCV_BRIDGE_READY__=true;window.__AGY_HUB_WINDOW_ID__=" + string(hubWinJS) + ";</script>\n" + inject
@@ -357,8 +362,6 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 						if includeBrowserPanel {
 							ebTag = "eb1"
 						}
-						lsSum := sha256.Sum256([]byte(fmt.Sprintf("%d:%s", curLS.Port, curLS.CSRFToken)))
-						lsTag := hex.EncodeToString(lsSum[:3])
 						upRes.Header.Set("X-Agy-Shell-Ver", mainVerTag+"-"+suiteAssetBundleVersion()+"-"+ebTag+"-"+lsTag)
 					}
 					if strings.Contains(txt, "</head>") {

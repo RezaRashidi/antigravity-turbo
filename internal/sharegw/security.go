@@ -409,45 +409,38 @@ func (s *Server) mintLSBootstrapToken(ctx context.Context, ls LSAuthInfo) string
 	if ls.Port <= 0 || ls.CSRFToken == "" {
 		return ""
 	}
-	key := fmt.Sprintf("mint:%d", ls.Port)
-	v, err, _ := s.mintFlight.Do(key, func() (any, error) {
-		cCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
-		defer cancel()
-		for _, sc := range getLSSchemeOrder(ls.Port) {
-			req, rErr := http.NewRequestWithContext(cCtx, http.MethodPost, fmt.Sprintf("%s://127.0.0.1:%d/auth/mint", sc, ls.Port), bytes.NewReader([]byte("{}")))
-			if rErr != nil {
-				continue
-			}
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Origin", fmt.Sprintf("%s://127.0.0.1:%d", sc, ls.Port))
-			req.Header.Set("x-codeium-csrf-token", ls.CSRFToken)
-			resp, dErr := lsMintClient.Do(req)
-			if dErr != nil {
-				continue
-			}
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
-			_ = resp.Body.Close()
-			setLSSchemeCached(ls.Port, sc)
-			if resp.StatusCode == http.StatusOK {
-				var doc map[string]any
-				if json.Unmarshal(raw, &doc) == nil {
-					if tok, _ := doc["bootstrapToken"].(string); strings.TrimSpace(tok) != "" {
-						return strings.TrimSpace(tok), nil
-					}
-					if tok, _ := doc["token"].(string); strings.TrimSpace(tok) != "" {
-						return strings.TrimSpace(tok), nil
-					}
+	// Each caller must receive an independent single-use bootstrap token (never share via singleflight).
+	cCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+	for _, sc := range getLSSchemeOrder(ls.Port) {
+		req, rErr := http.NewRequestWithContext(cCtx, http.MethodPost, fmt.Sprintf("%s://127.0.0.1:%d/auth/mint", sc, ls.Port), bytes.NewReader([]byte("{}")))
+		if rErr != nil {
+			continue
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", fmt.Sprintf("%s://127.0.0.1:%d", sc, ls.Port))
+		req.Header.Set("x-codeium-csrf-token", ls.CSRFToken)
+		resp, dErr := lsMintClient.Do(req)
+		if dErr != nil {
+			continue
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+		_ = resp.Body.Close()
+		setLSSchemeCached(ls.Port, sc)
+		if resp.StatusCode == http.StatusOK {
+			var doc map[string]any
+			if json.Unmarshal(raw, &doc) == nil {
+				if tok, _ := doc["bootstrapToken"].(string); strings.TrimSpace(tok) != "" {
+					return strings.TrimSpace(tok)
+				}
+				if tok, _ := doc["token"].(string); strings.TrimSpace(tok) != "" {
+					return strings.TrimSpace(tok)
 				}
 			}
-			return "", nil
 		}
-		return "", nil
-	})
-	if err != nil {
 		return ""
 	}
-	tok, _ := v.(string)
-	return tok
+	return ""
 }
 
 // SanitizeShareForClient prepares a ShareEntry for UI/API responses while redacting other callers' tokens.

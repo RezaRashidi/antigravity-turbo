@@ -312,7 +312,19 @@ func (s *Server) serveGatewayHTTP(w http.ResponseWriter, r *http.Request, scope 
 			return
 		}
 	}
-	if trimmedPath == "/connect-websocket" || websocket.IsWebSocketUpgrade(r) {
+	if trimmedPath == "/connect-websocket" && !websocket.IsWebSocketUpgrade(r) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		s.serveWSPrimingProbe(w, r)
+		return
+	}
+	if entry.Scope == "full" && trimmedPath == "/auth" && r.Method == http.MethodPost {
+		s.handleAuthenticatedLSAuth(w, r, s.resolveLSAuth())
+		return
+	}
+	if websocket.IsWebSocketUpgrade(r) {
 		if trimmedPath != "/connect-websocket" && entry.Scope != "full" {
 			http.Error(w, "forbidden ws route in guest session", http.StatusForbidden)
 			return
@@ -421,6 +433,18 @@ func (s *Server) serveServerSessionRequest(w http.ResponseWriter, r *http.Reques
 	if s.tryHandleGatewayAPI(w, r, trimmedPath, srvEntry, true) {
 		return
 	}
+	if trimmedPath == "/connect-websocket" && !websocket.IsWebSocketUpgrade(r) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		s.serveWSPrimingProbe(w, r)
+		return
+	}
+	if trimmedPath == "/auth" && r.Method == http.MethodPost {
+		s.handleAuthenticatedLSAuth(w, r, s.resolveLSAuth())
+		return
+	}
 	if websocket.IsWebSocketUpgrade(r) {
 		s.serveServerWebSocket(w, r, sid, cfg)
 		return
@@ -437,52 +461,4 @@ func (s *Server) serveServerSessionRequest(w http.ResponseWriter, r *http.Reques
 		"lsConnected": false,
 		"message":     "Server Mode active — open Antigravity workspace to attach Language Server.",
 	})
-}
-
-func (s *Server) allowWSUpgradeOrigin(r *http.Request) bool {
-	if checkWSOrigin(r) {
-		return true
-	}
-	if s == nil {
-		return false
-	}
-	s.mu.RLock()
-	cfg := s.cfg
-	s.mu.RUnlock()
-	return IsSameOriginGatewayRequest(r, cfg)
-}
-
-func (s *Server) serveServerWebSocket(w http.ResponseWriter, r *http.Request, sid string, cfg Config) {
-	if !IsSameOriginGatewayRequest(r, cfg) {
-		http.Error(w, "forbidden ws origin", http.StatusForbidden)
-		return
-	}
-	if !s.canAcceptServerWS(sid, maxServerWSPerSession, maxServerWSConns) {
-		http.Error(w, "too many active websocket connections", http.StatusTooManyRequests)
-		return
-	}
-	ls := s.resolveLSAuth()
-	if ls.Port <= 0 {
-		http.Error(w, "Language Server is not running", http.StatusServiceUnavailable)
-		return
-	}
-	upConn, ls, dialErr := s.dialLSWebSocketWithFallback(r, ls)
-	if dialErr != nil || upConn == nil {
-		http.Error(w, "Language Server websocket unavailable", http.StatusBadGateway)
-		return
-	}
-	conn, err := s.upgrader.Upgrade(w, r, negotiatedSubprotocolHeader(r, upConn))
-	if err != nil {
-		_ = upConn.Close()
-		return
-	}
-	defer func() {
-		s.unregisterLiveWS(conn)
-		_ = conn.Close()
-	}()
-	ip := ResolveClientIP(r, cfg.TrustProxy)
-	ua := summarizeUserAgent(r.Header.Get("User-Agent"))
-	s.registerLiveWS(conn, nil, sid, ip, ua, true)
-	srvEntry := ShareEntry{Scope: "full", Interactive: true, AllowFiles: true, AllowFileWrite: true, AllowCommands: true, AllowShare: true}
-	s.bridgeWebSocketWithUpstream(conn, upConn, r, ls, srvEntry, true, true, sid)
 }

@@ -247,13 +247,16 @@ function applyShareCounts(counts) {
 
 let shareHasActiveOrServer = false;
 let lastBadgeFetchAt = 0;
+function isNarrowMobileShareViewport() {
+    return typeof window !== "undefined" && (window.innerWidth || 1024) <= 640;
+}
 async function refreshShareBadge(force) {
-    if (!isShareUiVisible()) return;
+    if (!isShareUiVisible() || (!force && isNarrowMobileShareViewport())) return;
     const now = Date.now();
     if (!force && now - lastBadgeFetchAt < 4000) return;
     lastBadgeFetchAt = now;
     try {
-        const r = await agyShareFetch(`${getRouterBase()}/api/share/list`);
+        const r = await agyShareFetch(`${getRouterBase()}/api/share/list?badge=1`);
         if (!r.ok) return;
         const j = await r.json();
         if (j && j.counts) {
@@ -271,24 +274,21 @@ async function refreshShareBadge(force) {
 
 function startShareLifecycle() {
     mountShareButtons();
-    const isNarrowMobile = () => typeof window !== "undefined" && (window.innerWidth || 1024) <= 640;
-    if (!isNarrowMobile()) {
+    if (!isNarrowMobileShareViewport()) {
         void refreshShareBadge(true);
-    } else {
-        setTimeout(() => { if (!document.hidden && isShareUiVisible()) void refreshShareBadge(false); }, 4500);
     }
     window.addEventListener("suite:share-counts", (ev) => {
         if (ev?.detail) shareHasActiveOrServer = Number(ev.detail.total || 0) > 0 || Boolean(ev.detail.serverEnabled);
         applyShareCounts(ev?.detail);
     });
     window.addEventListener("suite:flags-updated", () => mountShareButtons());
-    window.addEventListener("focus", () => { if (!document.hidden && !isNarrowMobile()) void refreshShareBadge(false); });
+    window.addEventListener("focus", () => { if (!document.hidden && !isNarrowMobileShareViewport()) void refreshShareBadge(false); });
     let shareBadgeTid = null;
     const schedulePoll = () => {
         if (shareBadgeTid) clearTimeout(shareBadgeTid);
-        const intervalMs = isNarrowMobile() ? 120000 : (shareHasActiveOrServer ? 15000 : 60000);
+        const intervalMs = isNarrowMobileShareViewport() ? 120000 : (shareHasActiveOrServer ? 15000 : 60000);
         shareBadgeTid = setTimeout(() => {
-            if (!document.hidden && isShareUiVisible()) void refreshShareBadge(false);
+            if (!document.hidden && isShareUiVisible() && !isNarrowMobileShareViewport()) void refreshShareBadge(false);
             schedulePoll();
         }, intervalMs);
         if (shareBadgeTid && typeof shareBadgeTid.unref === "function") shareBadgeTid.unref();
@@ -298,7 +298,7 @@ function startShareLifecycle() {
         document.addEventListener("visibilitychange", () => {
             if (!document.hidden && isShareUiVisible()) {
                 mountShareButtons();
-                void refreshShareBadge(false);
+                if (!isNarrowMobileShareViewport()) void refreshShareBadge(false);
             }
         });
     }

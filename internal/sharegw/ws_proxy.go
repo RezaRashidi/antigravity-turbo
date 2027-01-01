@@ -16,8 +16,8 @@ const (
 	maxTrackedWSStreams   = 128
 	maxServerWSConns      = 128
 	maxServerWSPerSession = 16
-	wsPongWait            = 90 * time.Second
-	wsPingPeriod          = 30 * time.Second
+	wsPongWait            = 120 * time.Second
+	wsPingPeriod          = 25 * time.Second
 	wsWriteWait           = 10 * time.Second
 )
 

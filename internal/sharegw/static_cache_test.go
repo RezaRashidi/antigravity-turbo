@@ -5,11 +5,13 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -350,5 +352,212 @@ func TestSuiteAssets_BrotliCompressionRuntimeCoreDedupAndWCVMissCache(t *testing
 	_, _ = s.ensureWCVHubWindowID(context.Background())
 	if got := wcvCalls.Load(); got != 1 {
 		t.Fatalf("expected negative WCV probe cached so only 1 call fires within 5s, got %d", got)
+	}
+}
+
+func TestAuth401Recovery_WSPriming204_ArtifactCache_AndNotificationClickFallback(t *testing.T) {
+	isolateShareTestEnv(t)
+
+	var mintSeq atomic.Int32
+	var validMu sync.Mutex
+	validTokens := map[string]bool{}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/mint":
+			id := mintSeq.Add(1)
+			tok := fmt.Sprintf("one-time-tok-%d", id)
+			validMu.Lock()
+			validTokens[tok] = true
+			validMu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"bootstrapToken":%q}`, tok)
+		case "/auth":
+			var reqDoc struct {
+				BootstrapToken string `json:"bootstrapToken"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&reqDoc)
+			validMu.Lock()
+			ok := validTokens[reqDoc.BootstrapToken]
+			if ok {
+				delete(validTokens, reqDoc.BootstrapToken)
+			}
+			validMu.Unlock()
+			if !ok {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"sessionToken":"sess-for-%s"}`, reqDoc.BootstrapToken)
+		case "/static/artifacts/conv-1/preview.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write([]byte("PNGDATA"))
+		default:
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<!doctype html><html><head><title>AG</title></head><body><div id="root"></div></body></html>`))
+		}
+	}))
+	defer upstream.Close()
+	uUp, _ := url.Parse(upstream.URL)
+	upPort, _ := strconv.Atoi(uUp.Port())
+
+	srv := NewServer(DefaultConfig())
+	en := true
+	pw := "StrongPass!999"
+	if _, _, err := srv.UpdateServerConfig(ServerUpdateInput{Enabled: &en, Password: &pw}); err != nil {
+		t.Fatalf("enable server mode: %v", err)
+	}
+	ls := LSAuthInfo{Port: upPort, CSRFToken: "ls-csrf-1"}
+	srv.RegisterLS(ls)
+
+	rawSID := "srv-auth-prime-sid-0123456789abcdef"
+	srv.mu.Lock()
+	srv.srvSessions[hashServerSessionID(rawSID)] = ServerSessionInfo{
+		ID:        hashServerSessionID(rawSID),
+		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
+	}
+	srv.mu.Unlock()
+	srvGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv.serveGatewayHTTP(w, r, "server")
+	}))
+	defer srvGW.Close()
+
+	// 1. Concurrent mintLSBootstrapToken returns distinct single-use tokens (no singleflight sharing)
+	var wg sync.WaitGroup
+	toks := make([]string, 4)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			toks[idx] = srv.mintLSBootstrapToken(context.Background(), ls)
+		}(i)
+	}
+	wg.Wait()
+	seenToks := map[string]bool{}
+	for _, tk := range toks {
+		if tk == "" || seenToks[tk] {
+			t.Fatalf("expected distinct non-empty one-time bootstrap tokens, got %v", toks)
+		}
+		seenToks[tk] = true
+	}
+
+	// 2. Non-Upgrade GET /connect-websocket priming probe returns instant 204 with zero /auth/mint calls
+	mintsBefore := mintSeq.Load()
+	reqPrime, _ := http.NewRequest(http.MethodGet, srvGW.URL+"/connect-websocket", nil)
+	reqPrime.AddCookie(&http.Cookie{Name: serverSessionCookieName, Value: rawSID})
+	resPrime, err := http.DefaultClient.Do(reqPrime)
+	if err != nil {
+		t.Fatalf("GET /connect-websocket priming failed: %v", err)
+	}
+	bodyPrime, _ := io.ReadAll(resPrime.Body)
+	_ = resPrime.Body.Close()
+	if resPrime.StatusCode != http.StatusNoContent || len(bodyPrime) != 0 {
+		t.Fatalf("expected 204 empty priming response, got code=%d bodyLen=%d", resPrime.StatusCode, len(bodyPrime))
+	}
+	if mintSeq.Load() != mintsBefore {
+		t.Fatalf("WS priming probe must not mint bootstrap tokens")
+	}
+
+	// Also verify Guest Share non-Upgrade GET /connect-websocket returns 204 (not 400 Bad Request)
+	chatSh, err := srv.CreateShare(CreateShareInput{Scope: "chat", CascadeID: "conv-1", Mode: "readonly"})
+	if err != nil {
+		t.Fatalf("create chat share: %v", err)
+	}
+	guestSID := srv.IssueBoundedGuestSession(chatSh.Token, "127.0.0.1", "TestUA")
+	guestGW := httptest.NewServer(srv)
+	defer guestGW.Close()
+	reqGPrime, _ := http.NewRequest(http.MethodGet, guestGW.URL+"/s/"+chatSh.Token+"/connect-websocket", nil)
+	reqGPrime.AddCookie(&http.Cookie{Name: guestSessionCookieName, Value: chatSh.Token + ":" + guestSID})
+	resGPrime, err := http.DefaultClient.Do(reqGPrime)
+	if err != nil {
+		t.Fatalf("guest GET /connect-websocket priming failed: %v", err)
+	}
+	_ = resGPrime.Body.Close()
+	if resGPrime.StatusCode != http.StatusNoContent {
+		t.Fatalf("guest WS priming expected 204, got %d", resGPrime.StatusCode)
+	}
+
+	// 3. POST /auth with expired/stale cached token transparently recovers to 200 {sessionToken} on Server Mode
+	for _, payload := range []string{`{"bootstrapToken":"expired-cached-token"}`, `{}`} {
+		reqAuth, _ := http.NewRequest(http.MethodPost, srvGW.URL+"/auth", strings.NewReader(payload))
+		reqAuth.Header.Set("Content-Type", "application/json")
+		reqAuth.Header.Set("Origin", srvGW.URL)
+		reqAuth.AddCookie(&http.Cookie{Name: serverSessionCookieName, Value: rawSID})
+		resAuth, err := http.DefaultClient.Do(reqAuth)
+		if err != nil {
+			t.Fatalf("POST /auth failed: %v", err)
+		}
+		var doc map[string]string
+		_ = json.NewDecoder(resAuth.Body).Decode(&doc)
+		_ = resAuth.Body.Close()
+		if resAuth.StatusCode != http.StatusOK || !strings.HasPrefix(doc["sessionToken"], "sess-for-one-time-tok-") {
+			t.Fatalf("POST /auth payload=%s expected 200 recovered sessionToken, got code=%d doc=%+v", payload, resAuth.StatusCode, doc)
+		}
+	}
+
+	// Chat-scoped guest share remains fail-closed 403 on POST /auth
+	reqGAuth, _ := http.NewRequest(http.MethodPost, guestGW.URL+"/s/"+chatSh.Token+"/auth", strings.NewReader(`{}`))
+	reqGAuth.Header.Set("Content-Type", "application/json")
+	reqGAuth.Header.Set("Origin", guestGW.URL)
+	reqGAuth.AddCookie(&http.Cookie{Name: guestSessionCookieName, Value: chatSh.Token + ":" + guestSID})
+	resGAuth, err := http.DefaultClient.Do(reqGAuth)
+	if err != nil {
+		t.Fatalf("guest POST /auth req err: %v", err)
+	}
+	_ = resGAuth.Body.Close()
+	if resGAuth.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected chat guest POST /auth blocked with 403, got %d", resGAuth.StatusCode)
+	}
+
+	// 4. Artifact images receive private 5-minute Cache-Control so mobile chat switching avoids re-downloads
+	reqArt, _ := http.NewRequest(http.MethodGet, srvGW.URL+"/static/artifacts/conv-1/preview.png", nil)
+	reqArt.AddCookie(&http.Cookie{Name: serverSessionCookieName, Value: rawSID})
+	resArt, err := http.DefaultClient.Do(reqArt)
+	if err != nil {
+		t.Fatalf("GET artifact failed: %v", err)
+	}
+	_ = resArt.Body.Close()
+	if resArt.StatusCode != http.StatusOK || resArt.Header.Get("Cache-Control") != "private, max-age=300" {
+		t.Fatalf("artifact expected 200 private max-age=300, got code=%d cc=%q", resArt.StatusCode, resArt.Header.Get("Cache-Control"))
+	}
+
+	// 5. Real Node execution of SW notificationclick: rejected focus() MUST fall back to openWindow(targetHref) & skip /_auth/login
+	if nodePath, err := exec.LookPath("node"); err == nil {
+		swSrc := buildServiceWorkerJS()
+		harness := `
+const listeners = {};
+let opened = [];
+let badgeCleared = false;
+globalThis.self = {
+  location: { origin: 'https://anti.example.org' },
+  navigator: { setAppBadge: async () => {}, clearAppBadge: async () => { badgeCleared = true; } },
+  addEventListener: (ev, fn) => { listeners[ev] = fn; },
+  skipWaiting: async () => {},
+  clients: {
+    matchAll: async () => [
+      { url: 'https://anti.example.org/_auth/login', frameType: 'top-level', focus: async () => { throw new Error('must not pick login'); }, postMessage: () => {} },
+      { url: 'https://anti.example.org/c/old-chat', frameType: 'top-level', visibilityState: 'hidden', focus: async () => { throw new Error('frozen tab focus rejected'); }, postMessage: () => {} },
+    ],
+    openWindow: async (u) => { opened.push(u); return { url: u }; }
+  }
+};
+new Function(process.env.SW_SRC)();
+(async () => {
+  let waitP = null;
+  listeners.notificationclick({
+    notification: { close: () => {}, data: { url: '/c/target-123' } },
+    waitUntil: (p) => { waitP = p; }
+  });
+  await waitP;
+  if (!badgeCleared) throw new Error('badge not cleared');
+  if (opened.length !== 1 || opened[0] !== 'https://anti.example.org/c/target-123') {
+    throw new Error('expected openWindow fallback, got ' + JSON.stringify(opened));
+  }
+})().catch((e) => { console.error(e); process.exit(1); });
+`
+		cmd := exec.Command(nodePath, "-e", harness)
+		cmd.Env = append(cmd.Environ(), "SW_SRC="+swSrc)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("SW notificationclick fallback runtime test failed: %v\n%s", err, string(out))
+		}
 	}
 }

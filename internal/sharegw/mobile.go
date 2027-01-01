@@ -257,6 +257,29 @@ func buildMobileShellJS() string {
     dis.addEventListener('click', function(){ existing.remove(); });
     existing.appendChild(dis);
   }
+  function ensureLsSessionToken() {
+    var hasTok = false;
+    try { hasTok = !!localStorage.getItem('agy_session_csrf_token'); } catch(_) {}
+    if (hasTok) return Promise.resolve(true);
+    return fetch('/auth', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    }).then(function(r){ return r.ok ? r.json() : null; }).then(function(j){
+      if (j && j.sessionToken) {
+        try { localStorage.setItem('agy_session_csrf_token', j.sessionToken); } catch(_) {}
+        try {
+          window.__APP_CONFIG__ = window.__APP_CONFIG__ || {};
+          window.__APP_CONFIG__.csrfToken = j.sessionToken;
+        } catch(_) {}
+        var rootEl = document.getElementById('root');
+        if (!rootEl || rootEl.childElementCount === 0) window.location.reload();
+        return true;
+      }
+      return false;
+    }).catch(function(){ return false; });
+  }
   function silentWakeProbe(attempt) {
     showReconnPill(true);
     fetch('/api/multi-account/state', { credentials: 'same-origin', cache: 'no-store' }).then(function(r){
@@ -265,10 +288,13 @@ func buildMobileShellJS() string {
         showReconnectBar('Session expired while screen was locked. Sign in to reconnect.', true);
         return;
       }
-      showReconnPill(false);
-      var old = document.getElementById('agy-mobile-reconnect-bar');
-      if (old) old.remove();
-      try { window.dispatchEvent(new Event('online')); } catch(_) {}
+      return ensureLsSessionToken().then(function(){
+        showReconnPill(false);
+        var old = document.getElementById('agy-mobile-reconnect-bar');
+        if (old) old.remove();
+        try { window.dispatchEvent(new Event('online')); } catch(_) {}
+        try { window.dispatchEvent(new Event('focus')); } catch(_) {}
+      });
     }).catch(function(){
       if (attempt < 1) {
         setTimeout(function(){ if (!document.hidden) silentWakeProbe(attempt + 1); }, 3000);
@@ -283,7 +309,7 @@ func buildMobileShellJS() string {
       hiddenAt = Date.now();
       return;
     }
-    if (hiddenAt && Date.now() - hiddenAt > 12000) {
+    if (hiddenAt && Date.now() - hiddenAt > 8000) {
       hiddenAt = 0;
       silentWakeProbe(0);
     }
@@ -311,6 +337,7 @@ func buildMobileShellJS() string {
             try {
               if (nextVer) sessionStorage.setItem('agy_shell_auto_reload_ver', nextVer);
               sessionStorage.setItem('agy_shell_auto_reload_at', String(Date.now()));
+              localStorage.removeItem('agy_last_ls_tag');
               localStorage.removeItem('agy_last_boot_tok');
             } catch(_) {}
             window.location.reload();

@@ -12,7 +12,6 @@ import (
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/redact"
 	"github.com/gorilla/websocket"
-	"golang.org/x/sync/singleflight"
 )
 
 type wsStreamState struct {
@@ -155,7 +154,6 @@ type Server struct {
 	listeners         *listenerMgr
 	liveConns         map[*websocket.Conn]*liveWSConn
 	localRouter       LocalRouterHook
-	mintFlight        singleflight.Group
 	pruneStop         chan struct{}
 	pruneOnce         sync.Once
 	pushMgr           *pushManager
@@ -386,7 +384,19 @@ func (s *Server) serveShareRequest(w http.ResponseWriter, r *http.Request, scope
 		}
 	}
 
-	if effectiveTrimmed == "/connect-websocket" || isWS {
+	if effectiveTrimmed == "/connect-websocket" && !isWS {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		s.serveWSPrimingProbe(w, r)
+		return
+	}
+	if entry.Scope == "full" && effectiveTrimmed == "/auth" && r.Method == http.MethodPost {
+		s.handleAuthenticatedLSAuth(w, r, ls)
+		return
+	}
+	if isWS {
 		if effectiveTrimmed != "/connect-websocket" && entry.Scope != "full" {
 			http.Error(w, "forbidden ws route", http.StatusForbidden)
 			return

@@ -52,13 +52,23 @@ func (d *DaemonServer) handleShareControl(w http.ResponseWriter, r *http.Request
 		if srvView.Enabled {
 			srvCount = 1
 		}
+		counts := map[string]int{"total": len(shares), "limited": limitedCount, "full": fullCount, "server": srvCount, "active": len(shares)}
+		if r.URL.Query().Get("badge") == "1" {
+			// Compact deterministic badge payload avoids per-ms session LastSeenAt churn so ETag 304 always hits.
+			writeJSONDaemonETag(w, r, map[string]any{
+				"ok":     true,
+				"counts": counts,
+				"server": map[string]any{"enabled": srvView.Enabled},
+			})
+			return
+		}
 		ports := d.shareSrv.Ports()
 		runningModes := d.shareSrv.RunningModes()
 		writeJSONDaemonETag(w, r, map[string]any{
 			"ok":            true,
 			"shares":        shares,
 			"history":       d.shareSrv.History(200),
-			"counts":        map[string]int{"total": len(shares), "limited": limitedCount, "full": fullCount, "server": srvCount, "active": len(shares)},
+			"counts":        counts,
 			"lanIps":        lanIps,
 			"lanInterfaces": ifaces,
 			"serverDomain":  srvView.Domain,

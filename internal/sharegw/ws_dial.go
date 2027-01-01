@@ -1,9 +1,12 @@
 package sharegw
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -52,6 +55,116 @@ func negotiatedSubprotocolHeader(r *http.Request, upConn *websocket.Conn) http.H
 		}
 	}
 	return nil
+}
+
+func (s *Server) serveWSPrimingProbe(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if s.resolveLSAuth().Port <= 0 {
+		http.Error(w, "Language Server is not running", http.StatusServiceUnavailable)
+		return
+	}
+	// Instant 204 satisfies Antigravity WS redial priming (200..299) without proxying full HTML or minting tokens.
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func exchangeLSAuthBody(ctx context.Context, ls LSAuthInfo, body []byte) (int, string, []byte, error) {
+	cCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	var lastErr error
+	for _, sc := range getLSSchemeOrder(ls.Port) {
+		req, rErr := http.NewRequestWithContext(cCtx, http.MethodPost, fmt.Sprintf("%s://127.0.0.1:%d/auth", sc, ls.Port), bytes.NewReader(body))
+		if rErr != nil {
+			lastErr = rErr
+			continue
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", fmt.Sprintf("%s://127.0.0.1:%d", sc, ls.Port))
+		if ls.CSRFToken != "" {
+			req.Header.Set("x-codeium-csrf-token", ls.CSRFToken)
+		}
+		resp, dErr := lsMintClient.Do(req)
+		if dErr != nil {
+			lastErr = dErr
+			continue
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+		_ = resp.Body.Close()
+		setLSSchemeCached(ls.Port, sc)
+		return resp.StatusCode, resp.Header.Get("Content-Type"), raw, nil
+	}
+	return 0, "", nil, lastErr
+}
+
+// handleAuthenticatedLSAuth proxies POST /auth for verified Server Mode and full-scope sessions
+// and transparently mints a fresh one-time bootstrapToken if a SW-cached token expired (401).
+func (s *Server) handleAuthenticatedLSAuth(w http.ResponseWriter, r *http.Request, ls LSAuthInfo) {
+	w.Header().Set("Cache-Control", "no-store")
+	if ls.Port <= 0 {
+		http.Error(w, `{"error":"Language Server is not running"}`, http.StatusServiceUnavailable)
+		return
+	}
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 4096))
+	_ = r.Body.Close()
+	hasTok := false
+	var reqDoc map[string]any
+	if len(body) > 0 && json.Unmarshal(body, &reqDoc) == nil {
+		if bt, _ := reqDoc["bootstrapToken"].(string); strings.TrimSpace(bt) != "" {
+			hasTok = true
+		}
+	}
+	var status int
+	var ct string
+	var raw []byte
+	var err error
+	if hasTok {
+		status, ct, raw, err = exchangeLSAuthBody(r.Context(), ls, body)
+		if err == nil && status == http.StatusOK {
+			if ct == "" {
+				ct = "application/json"
+			}
+			w.Header().Set("Content-Type", ct)
+			w.WriteHeader(status)
+			_, _ = w.Write(raw)
+			return
+		}
+	}
+	// Cached/consumed bootstrapToken failed (or wake recovery sent {}): mint fresh token for this verified session.
+	if err != nil && !isTestRuntime() {
+		if fresh := discoverLSAuthFallback(); fresh.Port > 0 && (fresh.Port != ls.Port || fresh.CSRFToken != ls.CSRFToken) {
+			s.RegisterLS(fresh)
+			ls = fresh
+		}
+	}
+	freshTok := s.mintLSBootstrapToken(r.Context(), ls)
+	if freshTok == "" && !isTestRuntime() {
+		if fresh := discoverLSAuthFallback(); fresh.Port > 0 && (fresh.Port != ls.Port || fresh.CSRFToken != ls.CSRFToken) {
+			s.RegisterLS(fresh)
+			ls = fresh
+			freshTok = s.mintLSBootstrapToken(r.Context(), ls)
+		}
+	}
+	if freshTok != "" {
+		freshBody, _ := json.Marshal(map[string]string{"bootstrapToken": freshTok})
+		if st2, ct2, raw2, err2 := exchangeLSAuthBody(r.Context(), ls, freshBody); err2 == nil {
+			if ct2 == "" {
+				ct2 = "application/json"
+			}
+			w.Header().Set("Content-Type", ct2)
+			w.WriteHeader(st2)
+			_, _ = w.Write(raw2)
+			return
+		}
+	}
+	if err == nil && status > 0 {
+		if ct == "" {
+			ct = "text/plain; charset=utf-8"
+		}
+		w.Header().Set("Content-Type", ct)
+		w.WriteHeader(status)
+		_, _ = w.Write(raw)
+		return
+	}
+	http.Error(w, `{"error":"Language Server auth unavailable"}`, http.StatusBadGateway)
 }
 
 func (s *Server) dialLSWebSocketWithFallback(r *http.Request, ls LSAuthInfo) (*websocket.Conn, LSAuthInfo, error) {
@@ -164,4 +277,52 @@ func (s *Server) serveGuestWebSocket(w http.ResponseWriter, r *http.Request, ent
 			return
 		}
 	}
+}
+
+func (s *Server) allowWSUpgradeOrigin(r *http.Request) bool {
+	if checkWSOrigin(r) {
+		return true
+	}
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	cfg := s.cfg
+	s.mu.RUnlock()
+	return IsSameOriginGatewayRequest(r, cfg)
+}
+
+func (s *Server) serveServerWebSocket(w http.ResponseWriter, r *http.Request, sid string, cfg Config) {
+	if !IsSameOriginGatewayRequest(r, cfg) {
+		http.Error(w, "forbidden ws origin", http.StatusForbidden)
+		return
+	}
+	if !s.canAcceptServerWS(sid, maxServerWSPerSession, maxServerWSConns) {
+		http.Error(w, "too many active websocket connections", http.StatusTooManyRequests)
+		return
+	}
+	ls := s.resolveLSAuth()
+	if ls.Port <= 0 {
+		http.Error(w, "Language Server is not running", http.StatusServiceUnavailable)
+		return
+	}
+	upConn, ls, dialErr := s.dialLSWebSocketWithFallback(r, ls)
+	if dialErr != nil || upConn == nil {
+		http.Error(w, "Language Server websocket unavailable", http.StatusBadGateway)
+		return
+	}
+	conn, err := s.upgrader.Upgrade(w, r, negotiatedSubprotocolHeader(r, upConn))
+	if err != nil {
+		_ = upConn.Close()
+		return
+	}
+	defer func() {
+		s.unregisterLiveWS(conn)
+		_ = conn.Close()
+	}()
+	ip := ResolveClientIP(r, cfg.TrustProxy)
+	ua := summarizeUserAgent(r.Header.Get("User-Agent"))
+	s.registerLiveWS(conn, nil, sid, ip, ua, true)
+	srvEntry := ShareEntry{Scope: "full", Interactive: true, AllowFiles: true, AllowFileWrite: true, AllowCommands: true, AllowShare: true}
+	s.bridgeWebSocketWithUpstream(conn, upConn, r, ls, srvEntry, true, true, sid)
 }

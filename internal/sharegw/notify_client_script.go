@@ -71,6 +71,7 @@ func buildServerNotificationJS() string {
   function openConversationWithoutReload(cascadeId, targetPath) {
     suppressSoundUntil = Date.now() + 4500;
     clearUnreadBadge();
+    try { window.dispatchEvent(new Event('online')); } catch (_) {}
     if (!targetPath || window.location.pathname === targetPath) return;
     function tryClickRow() {
       if (cascadeId) {
@@ -91,7 +92,13 @@ func buildServerNotificationJS() string {
         window.history.pushState(window.history.state, '', targetPath);
         window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }));
       } catch (_) {}
-      setTimeout(tryClickRow, 320);
+      setTimeout(function() {
+        if (tryClickRow()) return;
+        var rootEl = document.getElementById('root');
+        if (!rootEl || rootEl.childElementCount === 0 || (cascadeId && window.location.pathname.indexOf(cascadeId) === -1)) {
+          window.location.assign(targetPath);
+        }
+      }, 750);
     }
   }
 

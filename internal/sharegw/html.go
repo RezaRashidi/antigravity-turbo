@@ -159,7 +159,11 @@ func buildGuestHTMLInjection(entry *ShareEntry, isServerSess, isRemote bool, boo
 	return buildGuestHTMLInjectionWithOpts(entry, isServerSess, isRemote, bootstrapTok, true)
 }
 
-func buildGuestHTMLInjectionWithOpts(entry *ShareEntry, isServerSess, isRemote bool, bootstrapTok string, includeBrowserPanel bool) string {
+func buildGuestHTMLInjectionWithOpts(entry *ShareEntry, isServerSess, isRemote bool, bootstrapTok string, includeBrowserPanel bool, lsTagOpt ...string) string {
+	lsTag := ""
+	if len(lsTagOpt) > 0 {
+		lsTag = lsTagOpt[0]
+	}
 	scope := "chat"
 	mode := "readonly"
 	cid := ""
@@ -200,20 +204,22 @@ func buildGuestHTMLInjectionWithOpts(entry *ShareEntry, isServerSess, isRemote b
 		bootTokJS := ""
 		if bootstrapTok != "" {
 			tokJSON, _ := json.Marshal(bootstrapTok)
+			lsTagJSON, _ := json.Marshal(lsTag)
 			bootTokJS = `
 try {
   var _bootTok = ` + string(tokJSON) + `;
-  var _prevBootTok = '';
+  var _lsTag = ` + string(lsTagJSON) + `;
+  var _prevLsTag = '';
   var _hasSess = false;
   try {
-    _prevBootTok = localStorage.getItem('agy_last_boot_tok') || '';
+    _prevLsTag = localStorage.getItem('agy_last_ls_tag') || '';
     _hasSess = !!localStorage.getItem('agy_session_csrf_token');
   } catch(_) {}
-  if (_bootTok && (_bootTok !== _prevBootTok || !_hasSess) && !/(?:^|[#&])t=/.test(location.hash || '')) {
-    try {
-      localStorage.setItem('agy_last_boot_tok', _bootTok);
-      localStorage.removeItem('agy_session_csrf_token');
-    } catch(_) {}
+  var _lsChanged = !!(_lsTag && _prevLsTag && _lsTag !== _prevLsTag);
+  if (_lsTag) { try { localStorage.setItem('agy_last_ls_tag', _lsTag); } catch(_) {} }
+  // Never wipe a valid agy_session_csrf_token on SW SHELL_CACHE reuse unless LS actually restarted.
+  if (_bootTok && (_lsChanged || !_hasSess) && !/(?:^|[#&])t=/.test(location.hash || '')) {
+    if (_lsChanged) { try { localStorage.removeItem('agy_session_csrf_token'); } catch(_) {} }
     var _curH = (location.hash || '').replace(/^#/, '');
     var _hParts = _curH ? _curH.split('&').filter(function(p){ return p && p.indexOf('t=') !== 0; }) : [];
     _hParts.push('t=' + encodeURIComponent(_bootTok));

@@ -47,7 +47,7 @@ func TestHotPollingEndpoints_ETag304(t *testing.T) {
 
 	d := NewDaemonServer(DaemonOptions{})
 	tok := d.SessionToken()
-	for _, path := range []string{"/api/multi-account/state", "/api/multi-account/proxy-status", "/api/multi-account/events?since=0"} {
+	for _, path := range []string{"/api/multi-account/state", "/api/multi-account/proxy-status", "/api/multi-account/events?since=0", "/api/share/list?badge=1"} {
 		r1 := doDaemonReq(t, d.Handler(), http.MethodGet, path, tok, nil, nil)
 		if r1.Code != http.StatusOK {
 			t.Fatalf("%s first GET expected 200, got %d", path, r1.Code)

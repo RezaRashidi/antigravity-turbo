@@ -260,42 +260,47 @@ self.addEventListener('notificationclick', function (event) {
     }
   } catch (_) {}
 
-  event.waitUntil(
-    updateAppBadge(0).then(function () {
-      return self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    }).then(function (list) {
-      var sameWin = null;
-      var anyWin = null;
-      for (var i = 0; i < list.length; i++) {
-        var c = list[i];
-        if (!c || typeof c.focus !== 'function') continue;
-        if (!anyWin && c.url.indexOf(self.location.origin) === 0) anyWin = c;
-        try {
-          var cu = new URL(c.url);
-          if (cu.origin === self.location.origin && cu.pathname === new URL(targetHref).pathname) {
-            sameWin = c;
-            break;
-          }
-        } catch (_) {}
-      }
-      var picked = sameWin || anyWin;
-      if (picked) {
-        return picked.focus().then(function (focused) {
-          var client = focused || picked;
-          try {
-            client.postMessage({ type: 'agy-open-conversation', cascadeId: cascadeId, url: targetPath });
-          } catch (_) {}
-          return client;
-        }).catch(function () {
-          try { picked.postMessage({ type: 'agy-open-conversation', cascadeId: cascadeId, url: targetPath }); } catch (_) {}
-          return picked;
-        });
-      }
+  // Run badge clear in parallel so Chrome Android user activation is preserved for focus()/openWindow().
+  var openTask = self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
+    var sameWin = null;
+    var visWin = null;
+    var anyWin = null;
+    var targetPathname = '/';
+    try { targetPathname = new URL(targetHref).pathname; } catch (_) {}
+    for (var i = 0; i < list.length; i++) {
+      var c = list[i];
+      if (!c || typeof c.focus !== 'function') continue;
+      if (c.frameType && c.frameType !== 'top-level') continue;
+      var cu = null;
+      try { cu = new URL(c.url); } catch (_) { continue; }
+      if (cu.origin !== self.location.origin) continue;
+      var cp = cu.pathname || '/';
+      if (cp.indexOf('/_auth/') === 0 || cp.indexOf('/view/') === 0 || cp.indexOf('/s/') === 0) continue;
+      if (cp === targetPathname) { sameWin = c; break; }
+      if (!visWin && c.visibilityState === 'visible') visWin = c;
+      if (!anyWin) anyWin = c;
+    }
+    var picked = sameWin || visWin || anyWin;
+    var openFresh = function () {
       if (self.clients.openWindow) {
-        return self.clients.openWindow(targetHref);
+        return self.clients.openWindow(targetHref).catch(function () { return undefined; });
       }
-      return undefined;
-    })
-  );
+      return Promise.resolve(undefined);
+    };
+    if (picked) {
+      return picked.focus().then(function (focused) {
+        var client = focused || picked;
+        try {
+          client.postMessage({ type: 'agy-open-conversation', cascadeId: cascadeId, url: targetPath });
+        } catch (_) {}
+        return client;
+      }).catch(function () {
+        // Android/MIUI frequently rejects focus() on frozen/discarded background tabs: fall back to openWindow().
+        return openFresh();
+      });
+    }
+    return openFresh();
+  });
+  event.waitUntil(Promise.all([updateAppBadge(0), openTask]));
 });
 `
