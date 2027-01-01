@@ -194,6 +194,7 @@ func CoerceProtobufSchemaTypes(node any) any {
 		}
 	}
 	delete(out, "$schema")
+	delete(out, "nullable")
 
 	for _, mapKey := range []string{"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"} {
 		if subMap, ok := out[mapKey].(map[string]any); ok {
@@ -224,7 +225,60 @@ func CoerceProtobufSchemaTypes(node any) any {
 			out[arrKey] = clonedArr
 		}
 	}
+	hasType := func(want string) bool {
+		switch tv := out["type"].(type) {
+		case string:
+			return tv == want
+		case []string:
+			for _, item := range tv {
+				if item == want {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	// OpenAI Responses/Codex strictly rejects object schemas without "properties" (e.g. list_plugin_accounts, call_mcp_tool.Arguments)
+	// and array schemas without "items".
+	if hasType("object") {
+		if _, hasProps := out["properties"].(map[string]any); !hasProps {
+			out["properties"] = map[string]any{}
+		}
+		if reqArr, ok := out["required"].([]any); ok && len(reqArr) > 0 {
+			props, _ := out["properties"].(map[string]any)
+			var cleanReq []any
+			for _, rv := range reqArr {
+				if rs, okS := rv.(string); okS {
+					if _, exists := props[rs]; exists {
+						cleanReq = append(cleanReq, rs)
+					}
+				}
+			}
+			if len(cleanReq) > 0 {
+				out["required"] = cleanReq
+			} else {
+				delete(out, "required")
+			}
+		}
+	}
+	if hasType("array") && out["items"] == nil {
+		out["items"] = map[string]any{}
+	}
 	return out
+}
+
+func ensureRootToolObjectSchema(raw any) map[string]any {
+	params, _ := CoerceProtobufSchemaTypes(raw).(map[string]any)
+	if params == nil {
+		params = map[string]any{"type": "object", "properties": map[string]any{}}
+	}
+	if _, hasType := params["type"]; !hasType {
+		params["type"] = "object"
+	}
+	if _, hasProps := params["properties"].(map[string]any); !hasProps {
+		params["properties"] = map[string]any{}
+	}
+	return params
 }
 
 func decorateCodexPayload(acct AccountRef, req GenerateRequest, bodyMap map[string]any) {
@@ -248,22 +302,24 @@ func decorateCodexPayload(acct AccountRef, req GenerateRequest, bodyMap map[stri
 		sum = "detailed"
 	}
 	if r, ok := bodyMap["reasoning"].(map[string]any); ok {
-		if _, hasSum := r["summary"]; !hasSum {
-			r["summary"] = sum
+		normEff := normalizeReasoningEffort(r["effort"])
+		if normEff == "" {
+			delete(bodyMap, "reasoning")
+		} else {
+			r["effort"] = normEff
+			if _, hasSum := r["summary"]; !hasSum {
+				r["summary"] = sum
+			}
 		}
 	}
 	if len(req.Tools) > 0 {
 		tools := make([]map[string]any, 0, len(req.Tools))
 		for _, t := range req.Tools {
-			params, _ := CoerceProtobufSchemaTypes(t.Parameters).(map[string]any)
-			if params == nil {
-				params = map[string]any{"type": "object", "properties": map[string]any{}}
-			}
 			tools = append(tools, map[string]any{
 				"type":        "function",
 				"name":        t.Name,
 				"description": t.Description,
-				"parameters":  params,
+				"parameters":  ensureRootToolObjectSchema(t.Parameters),
 			})
 		}
 		bodyMap["tools"] = tools
@@ -378,13 +434,19 @@ func (a *OpenAIAdapter) postStreamWith400Fallback(ctx context.Context, acct Acco
 					retried = true
 				}
 			}
-			if strings.Contains(low, "summary") || strings.Contains(low, "reasoning") {
+			if strings.Contains(low, "summary") || strings.Contains(low, "reasoning") || strings.Contains(low, "effort") || strings.Contains(low, "xhigh") {
 				if r, ok := bodyMap["reasoning"].(map[string]any); ok {
-					if r["summary"] == "detailed" {
+					if r["effort"] == "xhigh" && (strings.Contains(low, "effort") || strings.Contains(low, "xhigh")) {
+						r["effort"] = "high"
+						retried = true
+					} else if r["summary"] == "detailed" {
 						r["summary"] = "auto"
 						retried = true
 					} else if _, had := r["summary"]; had {
 						delete(r, "summary")
+						retried = true
+					} else {
+						delete(bodyMap, "reasoning")
 						retried = true
 					}
 				}

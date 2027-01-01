@@ -128,39 +128,40 @@ type TurnSubStep struct {
 
 // ScannedTurn holds per-turn speed and token telemetry for telemetry popovers and session audit.
 type ScannedTurn struct {
-	StepIndex         int                  `json:"stepIndex"`
-	UserStepIndex     int                  `json:"userStepIndex"`
-	TSMs              int64                `json:"tsMs,omitempty"`
-	StartedAtMs       int64                `json:"startedAtMs,omitempty"`
-	EndedAtMs         int64                `json:"endedAtMs,omitempty"`
-	AccountEmail      string               `json:"accountEmail,omitempty"`
-	Provider          string               `json:"provider,omitempty"`
-	Model             string               `json:"model"`
-	Steps             int                  `json:"steps,omitempty"`
-	InputTokens       int                  `json:"inputTokens"`
-	CacheReadTokens   int                  `json:"cacheReadTokens"`
-	OutputTokens      int                  `json:"outputTokens"`
-	ThoughtsTokens    int                  `json:"thoughtsTokens,omitempty"`
-	CacheHitPct       float64              `json:"cacheHitPct"`
-	CacheStatus       string               `json:"cacheStatus"` // hit | miss | below_min
-	TokPerSec         float64              `json:"tokPerSec"`
-	E2ETokPerSec      float64              `json:"e2eTokPerSec,omitempty"`
-	TTFTMs            int64                `json:"ttftMs,omitempty"`
-	GenMs             int64                `json:"genMs,omitempty"`
-	ToolWaitMs        int64                `json:"toolWaitMs,omitempty"`
-	DurationMs        int64                `json:"durationMs,omitempty"`
-	PromptWallMs      int64                `json:"promptWallMs,omitempty"`
-	AISumMs           int64                `json:"aiSumMs,omitempty"`
-	ToolExecMs        int64                `json:"toolExecMs,omitempty"`
-	ToolsCount        int                  `json:"toolsCount,omitempty"`
-	ToolBreakdown     []NameCount          `json:"toolBreakdown,omitempty"`
-	RateQuality       string               `json:"rateQuality,omitempty"`
-	CostUSD           float64              `json:"costUsd"`
-	SavingsUSD        float64              `json:"savingsUsd"`
-	CumulativeCostUSD float64              `json:"cumulativeCostUsd,omitempty"`
-	Anomaly           bool                 `json:"anomaly,omitempty"`
-	ModelBreakdown    []TurnModelBreakdown `json:"modelBreakdown,omitempty"`
-	SubSteps          []TurnSubStep        `json:"subSteps,omitempty"`
+	StepIndex           int                  `json:"stepIndex"`
+	UserStepIndex       int                  `json:"userStepIndex"`
+	TSMs                int64                `json:"tsMs,omitempty"`
+	StartedAtMs         int64                `json:"startedAtMs,omitempty"`
+	EndedAtMs           int64                `json:"endedAtMs,omitempty"`
+	AccountEmail        string               `json:"accountEmail,omitempty"`
+	AccountDisplayEmail string               `json:"accountDisplayEmail,omitempty"`
+	Provider            string               `json:"provider,omitempty"`
+	Model               string               `json:"model"`
+	Steps               int                  `json:"steps,omitempty"`
+	InputTokens         int                  `json:"inputTokens"`
+	CacheReadTokens     int                  `json:"cacheReadTokens"`
+	OutputTokens        int                  `json:"outputTokens"`
+	ThoughtsTokens      int                  `json:"thoughtsTokens,omitempty"`
+	CacheHitPct         float64              `json:"cacheHitPct"`
+	CacheStatus         string               `json:"cacheStatus"` // hit | miss | below_min
+	TokPerSec           float64              `json:"tokPerSec"`
+	E2ETokPerSec        float64              `json:"e2eTokPerSec,omitempty"`
+	TTFTMs              int64                `json:"ttftMs,omitempty"`
+	GenMs               int64                `json:"genMs,omitempty"`
+	ToolWaitMs          int64                `json:"toolWaitMs,omitempty"`
+	DurationMs          int64                `json:"durationMs,omitempty"`
+	PromptWallMs        int64                `json:"promptWallMs,omitempty"`
+	AISumMs             int64                `json:"aiSumMs,omitempty"`
+	ToolExecMs          int64                `json:"toolExecMs,omitempty"`
+	ToolsCount          int                  `json:"toolsCount,omitempty"`
+	ToolBreakdown       []NameCount          `json:"toolBreakdown,omitempty"`
+	RateQuality         string               `json:"rateQuality,omitempty"`
+	CostUSD             float64              `json:"costUsd"`
+	SavingsUSD          float64              `json:"savingsUsd"`
+	CumulativeCostUSD   float64              `json:"cumulativeCostUsd,omitempty"`
+	Anomaly             bool                 `json:"anomaly,omitempty"`
+	ModelBreakdown      []TurnModelBreakdown `json:"modelBreakdown,omitempty"`
+	SubSteps            []TurnSubStep        `json:"subSteps,omitempty"`
 }
 
 // NameCount ranks a tool, skill, or project frequency.

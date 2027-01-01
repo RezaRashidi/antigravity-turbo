@@ -155,6 +155,32 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 				mRestriction = mDec
 			}
 		}
+		if tierType == "" && len(lcaInfo.IneligibleTiers) > 0 {
+			for _, it := range lcaInfo.IneligibleTiers {
+				if it.TierID == "" {
+					continue
+				}
+				tid, pn, tt := mapTierIDToLabels(it.TierID, "", "")
+				if tt != "" {
+					tierType = tt
+					if planName == "" {
+						planName = pn
+					}
+					if lcaInfo.TierID == "" {
+						lcaInfo.TierID = tid
+					}
+					break
+				}
+			}
+		}
+		if lcaInfo.TierID == "" && tierType == "Free" {
+			for _, it := range lcaInfo.IneligibleTiers {
+				if it.TierID != "" {
+					lcaInfo.TierID = it.TierID
+					break
+				}
+			}
+		}
 
 		qCode, qRaw, qErr := doCC("/v1internal:retrieveUserQuotaSummary", projPayload)
 
@@ -271,7 +297,7 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 			if tierType != "" {
 				doc["tier_type"] = tierType
 				curTier, _ := doc["tier"].(string)
-				if status == "ok" && (curTier == "" || isErrorTierLabel(curTier) || strings.EqualFold(curTier, "Paid Pro") || strings.EqualFold(curTier, "Free") || strings.EqualFold(curTier, "Ultra") || strings.EqualFold(curTier, "Ultra Lite") || strings.EqualFold(curTier, "Plus")) {
+				if (status == "ok" || status == "exhausted") && (curTier == "" || isErrorTierLabel(curTier) || strings.EqualFold(curTier, "Paid Pro") || strings.EqualFold(curTier, "Free") || strings.EqualFold(curTier, "Ultra") || strings.EqualFold(curTier, "Ultra Lite") || strings.EqualFold(curTier, "Plus")) {
 					doc["tier"] = tierType
 				}
 			}

@@ -410,13 +410,61 @@ func TestG1TierTopLevelBucketsExtrasAndIneligibleFields(t *testing.T) {
 		}
 	}
 
-	mTier, _, _, _ := classifyCloudCodeModels([]byte(`{"models":{"gemini-4-hydrogen-high":{"displayName":"Hydrogen High"}}}`))
-	if mTier != "Paid Pro" {
-		t.Fatalf("expected hydrogen high model to classify Paid Pro, got %q", mTier)
+	// Free-tier accounts now include gemini-4-hydrogen-high and gemini-helium-high;
+	// only genuinely paid-tier families (Neon, Carbon, Claude 4/5/5.5) should classify as Paid Pro.
+	mTierFree, _, _, _ := classifyCloudCodeModels([]byte(`{"models":{"gemini-4-hydrogen-high":{"displayName":"Hydrogen High"},"gemini-helium-high":{"displayName":"Helium High"},"claude-opus-5-5-disabled":{"tagTitle":"Paid plan","disabled":true}}}`))
+	if mTierFree != "Free" {
+		t.Fatalf("expected hydrogen+helium free catalog with disabled paid claude to classify Free, got %q", mTierFree)
+	}
+	mTierNeon, _, _, _ := classifyCloudCodeModels([]byte(`{"models":{"gemini-4-neon-high":{"displayName":"Gemini 4 Neon High"}}}`))
+	if mTierNeon != "Paid Pro" {
+		t.Fatalf("expected gemini-4-neon-high to classify Paid Pro, got %q", mTierNeon)
 	}
 	mTierOpus, _, _, _ := classifyCloudCodeModels([]byte(`{"models":{"claude-opus-5-5":{"displayName":"Claude Opus 5.5"}}}`))
 	if mTierOpus != "Paid Pro" {
 		t.Fatalf("expected claude-opus-5-5 to classify Paid Pro, got %q", mTierOpus)
+	}
+
+	// Regression: geo-blocked Free account (UNSUPPORTED_LOCATION with stale Paid Pro on disk + exhausted 0% quota)
+	// must cleanly revert tier, tier_type, and plan to Free instead of staying Paid Pro.
+	geoFreeEmail := "geofree@example.com"
+	geoFreePath := filepath.Join(dir, sanitizeAccountFilename(geoFreeEmail)+".json")
+	geoFreeDoc, _ := json.Marshal(map[string]any{
+		"email":          geoFreeEmail,
+		"provider":       "google_oauth",
+		"tier":           "Paid Pro",
+		"tier_type":      "Paid Pro",
+		"plan":           "Google AI Pro",
+		"tier_id":        "free-tier",
+		"license_status": "ok",
+		"token": map[string]any{
+			"access_token":  "live-tok",
+			"refresh_token": "live-ref",
+			"expires_at":    time.Now().Add(time.Hour).UnixMilli(),
+		},
+	})
+	_ = os.WriteFile(geoFreePath, geoFreeDoc, 0o600)
+	InvalidateCache()
+	geoFreeClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			var body string
+			switch r.URL.Path {
+			case "/v1internal:loadCodeAssist":
+				body = `{"allowedTiers":[{"id":"standard-tier","isDefault":true}],"ineligibleTiers":[{"reasonCode":"UNSUPPORTED_LOCATION","tierId":"free-tier"}],"isWorkspaceUser":false}`
+			case "/v1internal:fetchAvailableModels":
+				body = `{"models":{"gemini-4-hydrogen-high":{"displayName":"Gemini Hydrogen (High)","quotaInfo":{"remainingFraction":0.0}},"gemini-helium-high":{"displayName":"Gemini Helium (High)","quotaInfo":{"remainingFraction":0.0}},"claude-opus-5-5-disabled":{"tagTitle":"Paid plan","disabled":true}}}`
+			case "/v1internal:retrieveUserQuotaSummary":
+				body = `{"groups":[{"displayName":"Gemini","buckets":[{"window":"weekly","remainingFraction":0.0,"resetTime":"2027-01-08T00:00:00Z"}]}]}`
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}),
+	}
+	if err := RefreshGoogleQuota(context.Background(), geoFreeClient, GetCachedStore().ByID[geoFreeEmail], true); err != nil {
+		t.Fatalf("RefreshGoogleQuota geoFree error: %v", err)
+	}
+	gotGeoFree := findSnapAccount(GetCachedStore().Snapshot.Accounts, geoFreeEmail)
+	if gotGeoFree == nil || gotGeoFree.Tier != "Free" || gotGeoFree.TierType != "Free" || gotGeoFree.Plan != "Free" || gotGeoFree.TierID != "free-tier" || !gotGeoFree.IsBypassed {
+		t.Fatalf("expected geo-blocked Free account reverted cleanly to Free even when exhausted, got %+v", gotGeoFree)
 	}
 
 	// Verify RefreshGoogleQuota sends metadata.platform, parses g1Tier + LoadCodeAssist extras + top-level buckets + bankedResets/modelAvailabilities.

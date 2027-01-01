@@ -1,4 +1,4 @@
-package gateway
+package netlab
 
 import (
 	"bufio"
@@ -42,7 +42,9 @@ func sleepContext(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-type chaosProxyInstance struct {
+// ChaosProxy is an ephemeral loopback HTTP/CONNECT proxy that injects configurable latency,
+// jitter, bandwidth throttling, drops, and half-open blackouts for non-invasive stress testing.
+type ChaosProxy struct {
 	mu            sync.RWMutex
 	cfg           ChaosConfig
 	ln            net.Listener
@@ -65,34 +67,14 @@ type chaosProxyInstance struct {
 	bytesForwarded atomic.Int64
 }
 
-var (
-	globalChaosMu   sync.RWMutex
-	globalChaosInst *chaosProxyInstance
-)
-
-// activeChaosRouterProxyURL returns the local Chaos Proxy URL only when the user explicitly enabled
-// ApplyToRouter so live Antigravity traffic can be tested without modifying proxy.json on disk.
-func activeChaosRouterProxyURL() string {
-	globalChaosMu.RLock()
-	inst := globalChaosInst
-	globalChaosMu.RUnlock()
-	if inst == nil {
-		return ""
-	}
-	inst.mu.RLock()
-	defer inst.mu.RUnlock()
-	if !inst.cfg.ApplyToRouter || time.Now().After(inst.expiresAt) {
-		return ""
-	}
-	return inst.listenURL
+// StartChaosProxy starts a loopback ChaosProxy in standard interactive mode.
+func StartChaosProxy(cfg ChaosConfig, upstreamProxy, upstreamLabel string, allowLoopback bool) (*ChaosProxy, error) {
+	return StartChaosProxyWithMode(cfg, upstreamProxy, upstreamLabel, allowLoopback, false)
 }
 
-func startChaosProxyInstance(cfg ChaosConfig, upstreamProxy, upstreamLabel string, allowLoopback bool) (*chaosProxyInstance, error) {
-	return startChaosProxyInstanceWithMode(cfg, upstreamProxy, upstreamLabel, allowLoopback, false)
-}
-
-func startChaosProxyInstanceWithMode(cfg ChaosConfig, upstreamProxy, upstreamLabel string, allowLoopback, benchmarkMode bool) (*chaosProxyInstance, error) {
-	cfg = sanitizeChaosConfig(cfg)
+// StartChaosProxyWithMode starts a loopback ChaosProxy with optional benchmark-bounded blackout timing.
+func StartChaosProxyWithMode(cfg ChaosConfig, upstreamProxy, upstreamLabel string, allowLoopback, benchmarkMode bool) (*ChaosProxy, error) {
+	cfg = SanitizeChaosConfig(cfg)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("listen chaos proxy: %w", err)
@@ -100,7 +82,7 @@ func startChaosProxyInstanceWithMode(cfg ChaosConfig, upstreamProxy, upstreamLab
 	ctx, cancel := context.WithCancel(context.Background())
 	now := time.Now()
 	exp := now.Add(time.Duration(cfg.AutoStopMin) * time.Minute)
-	inst := &chaosProxyInstance{
+	inst := &ChaosProxy{
 		cfg:           cfg,
 		ln:            ln,
 		ctx:           ctx,
@@ -121,7 +103,59 @@ func startChaosProxyInstanceWithMode(cfg ChaosConfig, upstreamProxy, upstreamLab
 	return inst, nil
 }
 
-func (c *chaosProxyInstance) stop() {
+// SetAutoStop registers a timer callback to auto-stop this ChaosProxy after AutoStopMin.
+func (c *ChaosProxy) SetAutoStop(d time.Duration, onExpire func()) {
+	if c == nil || d <= 0 {
+		return
+	}
+	c.mu.Lock()
+	if c.stopTimer != nil {
+		c.stopTimer.Stop()
+	}
+	c.stopTimer = time.AfterFunc(d, func() {
+		c.Stop()
+		if onExpire != nil {
+			onExpire()
+		}
+	})
+	c.mu.Unlock()
+}
+
+// ListenURL returns the http://127.0.0.1:<port> URL of this ChaosProxy.
+func (c *ChaosProxy) ListenURL() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.listenURL
+}
+
+// Config returns a copy of this ChaosProxy's active ChaosConfig.
+func (c *ChaosProxy) Config() ChaosConfig {
+	if c == nil {
+		return ChaosConfig{}
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.cfg
+}
+
+// ActiveRouterURL returns ListenURL only if ApplyToRouter is true and the proxy has not expired.
+func (c *ChaosProxy) ActiveRouterURL() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if !c.cfg.ApplyToRouter || c.ctx.Err() != nil || time.Now().After(c.expiresAt) {
+		return ""
+	}
+	return c.listenURL
+}
+
+// Stop shuts down the loopback listener and cancels any active impairment sleeps.
+func (c *ChaosProxy) Stop() {
 	if c == nil {
 		return
 	}
@@ -144,9 +178,10 @@ func (c *chaosProxyInstance) stop() {
 	}
 }
 
-func (c *chaosProxyInstance) status() ChaosStatus {
+// Status reports live running state and counters for this ChaosProxy.
+func (c *ChaosProxy) Status() ChaosStatus {
 	if c == nil {
-		return ChaosStatus{Config: sanitizeChaosConfig(ChaosConfig{Preset: "iran_weak_vpn", LatencyMs: 700, JitterMs: 1100, BandwidthKBps: 45, DropPreHeaderPct: 18, DropMidStreamPct: 12, BlackoutMs: 2500, WSDropEverySec: 15, AutoStopMin: 10})}
+		return ChaosStatus{Config: SanitizeChaosConfig(ChaosConfig{Preset: "iran_weak_vpn", LatencyMs: 700, JitterMs: 1100, BandwidthKBps: 45, DropPreHeaderPct: 18, DropMidStreamPct: 12, BlackoutMs: 2500, WSDropEverySec: 15, AutoStopMin: 10})}
 	}
 	c.mu.RLock()
 	cfg := c.cfg
@@ -177,7 +212,7 @@ func (c *chaosProxyInstance) status() ChaosStatus {
 	}
 }
 
-func (c *chaosProxyInstance) dialUpstreamTarget(ctx context.Context, targetAddr string) (net.Conn, error) {
+func (c *ChaosProxy) dialUpstreamTarget(ctx context.Context, targetAddr string) (net.Conn, error) {
 	dialOpts := netprobe.SafeDialOptions{
 		AllowLoopback: c.allowLoopback,
 		Timeout:       12 * time.Second,
@@ -208,7 +243,7 @@ func (c *chaosProxyInstance) dialUpstreamTarget(ctx context.Context, targetAddr 
 		return dc(ctx, "tcp", targetAddr)
 	}
 	if sc == "http" || sc == "https" {
-		pHost := normalizedProxyHostPort(u)
+		pHost := NormalizedProxyHostPort(u)
 		pDial := netprobe.NewSafeDialContext(netprobe.SafeDialOptions{
 			AllowLoopback:     true,
 			AllowedProxyAddrs: []string{pHost},
@@ -237,7 +272,7 @@ func (c *chaosProxyInstance) dialUpstreamTarget(ctx context.Context, targetAddr 
 	return nil, fmt.Errorf("unsupported upstream proxy scheme %q", sc)
 }
 
-func (c *chaosProxyInstance) handleProxyHTTP(w http.ResponseWriter, r *http.Request) {
+func (c *ChaosProxy) handleProxyHTTP(w http.ResponseWriter, r *http.Request) {
 	c.totalConns.Add(1)
 	c.mu.RLock()
 	cfg := c.cfg
@@ -269,7 +304,7 @@ func (c *chaosProxyInstance) handleProxyHTTP(w http.ResponseWriter, r *http.Requ
 	c.handlePlainHTTP(w, r, cfg)
 }
 
-func (c *chaosProxyInstance) handleConnectTunnel(w http.ResponseWriter, r *http.Request, cfg ChaosConfig) {
+func (c *ChaosProxy) handleConnectTunnel(w http.ResponseWriter, r *http.Request, cfg ChaosConfig) {
 	upConn, err := c.dialUpstreamTarget(r.Context(), r.Host)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
@@ -303,7 +338,7 @@ func (c *chaosProxyInstance) handleConnectTunnel(w http.ResponseWriter, r *http.
 	wg.Wait()
 }
 
-func (c *chaosProxyInstance) handlePlainHTTP(w http.ResponseWriter, r *http.Request, cfg ChaosConfig) {
+func (c *ChaosProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request, cfg ChaosConfig) {
 	targetHost := r.URL.Host
 	if targetHost == "" {
 		targetHost = r.Host
@@ -396,7 +431,7 @@ func (c *chaosProxyInstance) handlePlainHTTP(w http.ResponseWriter, r *http.Requ
 	}
 }
 
-func (c *chaosProxyInstance) pipeWithImpairment(dst, src net.Conn, cfg ChaosConfig, isDownstream bool) {
+func (c *ChaosProxy) pipeWithImpairment(dst, src net.Conn, cfg ChaosConfig, isDownstream bool) {
 	buf := make([]byte, 8192)
 	var moved int64
 	didBlackout := false

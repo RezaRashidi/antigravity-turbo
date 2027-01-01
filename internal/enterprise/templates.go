@@ -183,6 +183,7 @@ User=antigravity-hub
 Group=antigravity-hub
 WorkingDirectory=/var/lib/antigravity-hub
 ExecStart=/usr/local/bin/antigravity-turbo enterprise serve --data-dir /var/lib/antigravity-hub
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=3s
 

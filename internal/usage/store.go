@@ -130,8 +130,18 @@ func (s *Store) RecordTurn(rec TurnRecord) {
 	if fp != "" {
 		if err := os.MkdirAll(filepath.Dir(fp), 0o700); err == nil {
 			if line, mErr := json.Marshal(rec); mErr == nil {
+				written := append(line, '\n')
 				if f, oErr := os.OpenFile(fp, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); oErr == nil {
-					_, _ = f.Write(append(line, '\n'))
+					if n, wErr := f.Write(written); wErr == nil {
+						if fi, sErr := f.Stat(); sErr == nil {
+							s.mu.Lock()
+							if s.logOffset+int64(n) == fi.Size() {
+								s.logOffset = fi.Size()
+								s.logFileSize = fi.Size()
+							}
+							s.mu.Unlock()
+						}
+					}
 					_ = f.Close()
 				}
 			}

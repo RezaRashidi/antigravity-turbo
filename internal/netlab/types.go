@@ -1,6 +1,12 @@
-package gateway
+// Package netlab provides shared multi-stage network diagnostics, encrypted DNS/Fake-IP
+// detection, HTTP/2 vs HTTP/1.1 probing, chat-shaped MTU tests, sustained stream and
+// WebSocket resilience probes, optional loopback chaos simulation, and auto-tuning analysis
+// reused across both Desktop/Server Gateway and Enterprise Hub.
+package netlab
 
 import (
+	"context"
+
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/egress"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 )
@@ -44,8 +50,8 @@ type ChaosStatus struct {
 	BytesForwarded int64       `json:"bytesForwarded"`
 }
 
-// NetLabBenchRequest configures a multi-stage network & resilience stress test.
-type NetLabBenchRequest struct {
+// BenchRequest configures a multi-stage network and resilience stress test.
+type BenchRequest struct {
 	Samples           int         `json:"samples"`
 	TimeoutSec        int         `json:"timeoutSec"`
 	UseChaos          bool        `json:"useChaos"`
@@ -66,8 +72,8 @@ type NetLabBenchRequest struct {
 	TestControlIP string `json:"testControlIp,omitempty"`
 }
 
-// NetLabLatencyStats summarizes latency distribution across probe samples.
-type NetLabLatencyStats struct {
+// LatencyStats summarizes latency distribution across probe samples.
+type LatencyStats struct {
 	MinMs    int `json:"minMs"`
 	P50Ms    int `json:"p50Ms"`
 	P95Ms    int `json:"p95Ms"`
@@ -75,8 +81,8 @@ type NetLabLatencyStats struct {
 	JitterMs int `json:"jitterMs"`
 }
 
-// NetLabDNSSummary captures OS DNS vs Encrypted DNS (DoH) resolution and 4-signal Fake-IP diagnostics.
-type NetLabDNSSummary struct {
+// DNSSummary captures OS DNS vs Encrypted DNS (DoH) resolution and 4-signal Fake-IP diagnostics.
+type DNSSummary struct {
 	TargetHost         string   `json:"targetHost"`
 	SystemIP           string   `json:"systemIp,omitempty"`
 	SystemIPv6         string   `json:"systemIpv6,omitempty"`
@@ -97,28 +103,28 @@ type NetLabDNSSummary struct {
 	EstimatedRealRTTMs int      `json:"estimatedRealRttMs,omitempty"`
 }
 
-// NetLabProtoSummary compares HTTP/2 vs HTTP/1.1 stability, real negotiated protocol, and cold vs warm TTFB.
-type NetLabProtoSummary struct {
-	Samples               int                `json:"samples"`
-	Succeeded             int                `json:"succeeded"`
-	SuccessRatePct        int                `json:"successRatePct"`
-	PreHeaderDrops        int                `json:"preHeaderDrops"`
-	ProxyOrUpstreamErrors int                `json:"proxyOrUpstreamErrors"`
-	GeoBlocked            bool               `json:"geoBlocked"`
-	NegotiatedProto       string             `json:"negotiatedProto,omitempty"`
-	H2Downgraded          bool               `json:"h2Downgraded"`
-	TCPLocalHop           bool               `json:"tcpLocalHop"`
-	EstimatedRTTMs        int                `json:"estimatedRttMs,omitempty"`
-	StatusCodes           []int              `json:"statusCodes,omitempty"`
-	TCP                   NetLabLatencyStats `json:"tcp"`
-	TLS                   NetLabLatencyStats `json:"tls"`
-	TTFB                  NetLabLatencyStats `json:"ttfb"`
-	WarmTTFB              NetLabLatencyStats `json:"warmTtfb"`
-	Errors                []string           `json:"errors,omitempty"`
+// ProtoSummary compares HTTP/2 vs HTTP/1.1 stability, negotiated protocol, and cold vs warm TTFB.
+type ProtoSummary struct {
+	Samples               int          `json:"samples"`
+	Succeeded             int          `json:"succeeded"`
+	SuccessRatePct        int          `json:"successRatePct"`
+	PreHeaderDrops        int          `json:"preHeaderDrops"`
+	ProxyOrUpstreamErrors int          `json:"proxyOrUpstreamErrors"`
+	GeoBlocked            bool         `json:"geoBlocked"`
+	NegotiatedProto       string       `json:"negotiatedProto,omitempty"`
+	H2Downgraded          bool         `json:"h2Downgraded"`
+	TCPLocalHop           bool         `json:"tcpLocalHop"`
+	EstimatedRTTMs        int          `json:"estimatedRttMs,omitempty"`
+	StatusCodes           []int        `json:"statusCodes,omitempty"`
+	TCP                   LatencyStats `json:"tcp"`
+	TLS                   LatencyStats `json:"tls"`
+	TTFB                  LatencyStats `json:"ttfb"`
+	WarmTTFB              LatencyStats `json:"warmTtfb"`
+	Errors                []string     `json:"errors,omitempty"`
 }
 
-// NetLabChatProbeSummary tests realistic chat-sized JSON POST uploads (MTU/DPI/H2 flow control) and optional live AI stream turns.
-type NetLabChatProbeSummary struct {
+// ChatProbeSummary tests realistic chat-sized JSON POST uploads (MTU/DPI/H2 flow control) and optional live AI stream turns.
+type ChatProbeSummary struct {
 	Tested           bool    `json:"tested"`
 	PostBytes        int     `json:"postBytes"`
 	PostUploadMs     int     `json:"postUploadMs"`
@@ -138,8 +144,8 @@ type NetLabChatProbeSummary struct {
 	LiveAIError      string  `json:"liveAiError,omitempty"`
 }
 
-// NetLabStreamSummary captures sustained streaming endurance and retry recovery metrics.
-type NetLabStreamSummary struct {
+// StreamSummary captures sustained streaming endurance and retry recovery metrics.
+type StreamSummary struct {
 	Mode           string  `json:"mode,omitempty"`
 	TargetHost     string  `json:"targetHost,omitempty"`
 	Attempted      int     `json:"attempted"`
@@ -153,8 +159,8 @@ type NetLabStreamSummary struct {
 	Error          string  `json:"error,omitempty"`
 }
 
-// NetLabWSSummary captures WebSocket handshake, ping jitter, and reconnect recovery latency.
-type NetLabWSSummary struct {
+// WSSummary captures WebSocket handshake, ping jitter, and reconnect recovery latency.
+type WSSummary struct {
 	Tested         bool   `json:"tested"`
 	Mode           string `json:"mode,omitempty"`
 	TargetHost     string `json:"targetHost,omitempty"`
@@ -169,8 +175,8 @@ type NetLabWSSummary struct {
 	Error          string `json:"error,omitempty"`
 }
 
-// NetLabRecommendation holds auto-analyzed tuning values and plain-English reasoning.
-type NetLabRecommendation struct {
+// Recommendation holds auto-analyzed tuning values and plain-English reasoning.
+type Recommendation struct {
 	Score             int                  `json:"score"`
 	Grade             string               `json:"grade"`
 	Headline          string               `json:"headline"`
@@ -179,20 +185,38 @@ type NetLabRecommendation struct {
 	RecommendedTuning egress.NetworkTuning `json:"recommendedTuning"`
 }
 
-// NetLabReport is the complete benchmark result returned to the Network & Proxy tab.
-type NetLabReport struct {
-	OK             bool                   `json:"ok"`
-	RanAt          int64                  `json:"ranAt"`
-	DurationMs     int64                  `json:"durationMs"`
-	RouteLabel     string                 `json:"routeLabel"`
-	UsedChaos      bool                   `json:"usedChaos"`
-	ChaosPreset    string                 `json:"chaosPreset,omitempty"`
-	Diag           netprobe.DiagResult    `json:"diag"`
-	DNS            NetLabDNSSummary       `json:"dns"`
-	HTTP2          NetLabProtoSummary     `json:"http2"`
-	HTTP1          NetLabProtoSummary     `json:"http1"`
-	ChatProbe      NetLabChatProbeSummary `json:"chatProbe"`
-	Stream         NetLabStreamSummary    `json:"stream"`
-	WebSocket      NetLabWSSummary        `json:"websocket"`
-	Recommendation NetLabRecommendation   `json:"recommendation"`
+// Report is the complete benchmark result returned to Network & Proxy UIs.
+type Report struct {
+	OK             bool                `json:"ok"`
+	RanAt          int64               `json:"ranAt"`
+	DurationMs     int64               `json:"durationMs"`
+	RouteLabel     string              `json:"routeLabel"`
+	UsedChaos      bool                `json:"usedChaos"`
+	ChaosPreset    string              `json:"chaosPreset,omitempty"`
+	Diag           netprobe.DiagResult `json:"diag"`
+	DNS            DNSSummary          `json:"dns"`
+	HTTP2          ProtoSummary        `json:"http2"`
+	HTTP1          ProtoSummary        `json:"http1"`
+	ChatProbe      ChatProbeSummary    `json:"chatProbe"`
+	Stream         StreamSummary       `json:"stream"`
+	WebSocket      WSSummary           `json:"websocket"`
+	Recommendation Recommendation      `json:"recommendation"`
+}
+
+// RunOptions wires host-specific proxy, diagnostics, stage progress, and optional live AI probe callbacks.
+type RunOptions struct {
+	// BaseProxy is "direct", "auto", or an explicit http/https/socks5/socks5h proxy URL.
+	BaseProxy string
+	// RouteLabel is a redacted display label for the tested route.
+	RouteLabel string
+	// LiveChaosURL is an optional already-running loopback chaos proxy URL (Desktop/Gateway only).
+	LiveChaosURL string
+	// LiveChaosCfg is the config of LiveChaosURL when LiveChaosURL != "".
+	LiveChaosCfg *ChaosConfig
+	// DiagFn computes host connectivity preflight diagnostics.
+	DiagFn func(ctx context.Context) netprobe.DiagResult
+	// LiveAIFn executes an optional live AI stream turn probe when BenchRequest.IncludeLiveAIChat is true.
+	LiveAIFn func(ctx context.Context, out *ChatProbeSummary)
+	// OnStage receives progress stage updates (step, total, description).
+	OnStage func(step, total int, stage string)
 }

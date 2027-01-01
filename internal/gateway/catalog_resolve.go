@@ -211,3 +211,117 @@ func ResolveRequestedModelForAccountWithStore(rawModel string, rec *accounts.Raw
 
 	return clean, eff
 }
+
+// normalizeReasoningEffort maps Antigravity thinkingLevel strings/enums (e.g. "THINKING_LEVEL_HIGH", 3)
+// into canonical OpenAI/Codex reasoning effort keys ("low", "medium", "high", "xhigh").
+func normalizeReasoningEffort(raw any) string {
+	switch v := raw.(type) {
+	case float64:
+		switch int(v) {
+		case 1:
+			return "low"
+		case 2:
+			return "medium"
+		case 3:
+			return "high"
+		default:
+			if int(v) >= 4 {
+				return "xhigh"
+			}
+			return ""
+		}
+	case int:
+		return normalizeReasoningEffort(float64(v))
+	case string:
+		s := strings.ToLower(strings.TrimSpace(v))
+		s = strings.TrimPrefix(s, "thinking_level_")
+		switch s {
+		case "low", "minimal":
+			return "low"
+		case "medium", "med":
+			return "medium"
+		case "high":
+			return "high"
+		case "xhigh", "extra_high", "extra-high", "extra high", "max":
+			return "xhigh"
+		default:
+			return ""
+		}
+	}
+	return ""
+}
+
+// resolveAccountForModelPlaceholder routes provider-owned placeholder ranges (Codex M1450..M1529,
+// Custom M1250..M1449, Gemini BYOK M1530..M1650) and explicit OpenAI/Codex slugs to the owning
+// provider account when a brand-new child subagent cascadeId is not yet bound in bindings.json.
+func resolveAccountForModelPlaceholder(store *accounts.CachedStore, reqModel string, currentRec *accounts.RawAccountRecord) *accounts.RawAccountRecord {
+	if store == nil || strings.TrimSpace(reqModel) == "" {
+		return currentRec
+	}
+	// Strict Cross-Provider Isolation: never reroute enterprise_hub into personal accounts.
+	if currentRec != nil && currentRec.Provider == "enterprise_hub" {
+		return currentRec
+	}
+	clean := strings.TrimSpace(strings.TrimPrefix(reqModel, "models/"))
+	curProv := ""
+	if currentRec != nil {
+		curProv = strings.ToLower(strings.TrimSpace(currentRec.Provider))
+	}
+	findFirstProvider := func(provs ...string) *accounts.RawAccountRecord {
+		for _, rec := range store.Ordered {
+			if rec == nil {
+				continue
+			}
+			rp := strings.ToLower(strings.TrimSpace(rec.Provider))
+			for _, want := range provs {
+				if rp == want {
+					return rec
+				}
+			}
+		}
+		return nil
+	}
+	if pNum, ok := parsePlaceholderNum(clean); ok {
+		switch {
+		case pNum >= 1450 && pNum <= 1529:
+			if curProv == "codex_oauth" || curProv == "codex" || curProv == "openai_api_key" {
+				return currentRec
+			}
+			if owned := findFirstProvider("codex_oauth", "codex", "openai_api_key"); owned != nil {
+				return owned
+			}
+		case pNum >= 1250 && pNum <= 1449:
+			for _, rec := range store.Ordered {
+				if rec == nil || rec.Provider != "custom_endpoint" {
+					continue
+				}
+				off := customEndpointSlotOffset(store, rec)
+				cnt := len(customEndpointCatalogEntries(rec))
+				if pNum >= 1250+off && pNum < 1250+off+cnt {
+					return rec
+				}
+			}
+			if curProv != "custom_endpoint" {
+				if owned := findFirstProvider("custom_endpoint"); owned != nil {
+					return owned
+				}
+			}
+		case pNum >= 1530 && pNum <= 1650:
+			if curProv == "gemini_api_key" {
+				return currentRec
+			}
+			if owned := findFirstProvider("gemini_api_key"); owned != nil {
+				return owned
+			}
+		}
+		return currentRec
+	}
+	low := strings.ToLower(clean)
+	if (curProv == "" || curProv == "google_oauth") &&
+		(strings.HasPrefix(low, "gpt-") || strings.HasPrefix(low, "codex-") || strings.HasPrefix(low, "o1") || strings.HasPrefix(low, "o3") || strings.HasPrefix(low, "o4-")) {
+		if owned := findFirstProvider("codex_oauth", "codex", "openai_api_key"); owned != nil {
+			return owned
+		}
+	}
+	return currentRec
+}

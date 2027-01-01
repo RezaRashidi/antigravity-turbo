@@ -1,4 +1,4 @@
-package gateway
+package netlab
 
 import (
 	"context"
@@ -30,15 +30,60 @@ var defaultDoHProviders = []dohProviderSpec{
 
 const fakeIPControlHost = "one.one.one.one"
 
-func newIsolatedNetLabClient(proxyURL string, timeout time.Duration, allowLoopback, insecureTLS, disableH2 bool, key string) (*http.Client, func(), error) {
+// IsLoopbackHost reports whether raw (host or host:port) targets loopback.
+func IsLoopbackHost(raw string) bool {
+	h := strings.TrimSpace(strings.ToLower(raw))
+	if h == "" {
+		return false
+	}
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		h = host
+	}
+	h = strings.Trim(h, "[]")
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// NormalizedProxyHostPort returns host:port with default ports filled for http/https/socks schemes.
+func NormalizedProxyHostPort(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	host := u.Hostname()
+	port := u.Port()
+	if port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "https":
+			port = "443"
+		case "socks5", "socks5h", "socks":
+			port = "1080"
+		default:
+			port = "80"
+		}
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// NewIsolatedClient constructs a dedicated HTTP client whose connection pool can be torn down without affecting live traffic.
+func NewIsolatedClient(proxyURL string, timeout time.Duration, allowLoopback, insecureTLS, disableH2 bool, key string) (*http.Client, func(), error) {
 	acctKey := strings.ToLower(strings.TrimSpace(key))
 	if acctKey == "" {
 		acctKey = "netlab-probe"
 	}
+	pTrim := strings.TrimSpace(proxyURL)
+	isDirect := strings.EqualFold(pTrim, "direct") || strings.EqualFold(pTrim, "tun")
+	isAuto := strings.EqualFold(pTrim, "auto") || pTrim == ""
+	actualProxy := pTrim
+	if isDirect || isAuto {
+		actualProxy = ""
+	}
 	cli, err := egress.NewHTTPClientWithOptions(egress.ClientOptions{
 		AccountKey:    acctKey,
-		ProxyURL:      proxyURL,
-		AutoProxy:     strings.EqualFold(strings.TrimSpace(proxyURL), "auto") || strings.TrimSpace(proxyURL) == "",
+		ProxyURL:      actualProxy,
+		AutoProxy:     isAuto,
 		Timeout:       timeout,
 		AllowLoopback: allowLoopback,
 		InsecureTLS:   insecureTLS,
@@ -56,21 +101,21 @@ func newIsolatedNetLabClient(proxyURL string, timeout time.Duration, allowLoopba
 	return cli, cleanup, nil
 }
 
-func probeEncryptedDNSAndFakeIP(ctx context.Context, targetURL, proxyURL string, allowLoopback, insecureTLS bool, req NetLabBenchRequest) NetLabDNSSummary {
+// ProbeEncryptedDNSAndFakeIP compares OS DNS against Encrypted DNS (DoH) and checks 4 Fake-IP signals.
+func ProbeEncryptedDNSAndFakeIP(ctx context.Context, targetURL, proxyURL string, allowLoopback, insecureTLS bool, req BenchRequest) DNSSummary {
 	host := "daily-cloudcode-pa.googleapis.com"
 	if u, err := url.Parse(strings.TrimSpace(targetURL)); err == nil && u.Hostname() != "" {
 		host = strings.TrimSpace(u.Hostname())
 	}
-	out := NetLabDNSSummary{
+	out := DNSSummary{
 		TargetHost:  host,
 		ControlHost: fakeIPControlHost,
 	}
 
 	isTest := os.Getenv("ANTIGRAVITY_TEST") == "1"
-	isLoopTarget := isLoopbackHost(host)
+	isLoopTarget := IsLoopbackHost(host)
 
 	var wg sync.WaitGroup
-	// 1. Resolve target & unrelated control host via OS DNS (or injected test fixtures).
 	if isTest && strings.TrimSpace(req.TestSystemIP) != "" {
 		out.SystemIP = strings.TrimSpace(req.TestSystemIP)
 	} else if !isTest || !isLoopTarget {
@@ -105,7 +150,6 @@ func probeEncryptedDNSAndFakeIP(ctx context.Context, targetURL, proxyURL string,
 		}()
 	}
 
-	// 2. Resolve real IP over Encrypted DNS (DoH) through the active proxy/VPN.
 	var dohProviders []dohProviderSpec
 	if isTest {
 		if strings.TrimSpace(req.TestDoHURL) != "" {
@@ -119,7 +163,7 @@ func probeEncryptedDNSAndFakeIP(ctx context.Context, targetURL, proxyURL string,
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			cli, cleanup, err := newIsolatedNetLabClient(proxyURL, 4*time.Second, allowLoopback || isTest, insecureTLS || isTest, false, "netlab-doh")
+			cli, cleanup, err := NewIsolatedClient(proxyURL, 4*time.Second, allowLoopback || isTest, insecureTLS || isTest, false, "netlab-doh")
 			if err != nil {
 				out.DoHError = err.Error()
 				return
@@ -150,15 +194,14 @@ func probeEncryptedDNSAndFakeIP(ctx context.Context, targetURL, proxyURL string,
 				}
 			}
 			if out.RealIP == "" && lastErr != "" {
-				out.DoHError = trimErrMsg(lastErr, 120)
+				out.DoHError = TrimErrMsg(lastErr, 120)
 			}
 		}()
 	}
 	wg.Wait()
 
-	// 3. Evaluate Fake-IP signals (Signals 1-3; Signal 4 is finalized once TCP/TLS timings complete).
 	if !isLoopTarget || (isTest && strings.TrimSpace(req.TestSystemIP) != "") {
-		evaluateFakeIPSignals(&out)
+		EvaluateFakeIPSignals(&out)
 	}
 	return out
 }
@@ -221,7 +264,8 @@ func queryDoHJSON(ctx context.Context, cli *http.Client, baseURL, host, qType st
 	return int(time.Since(started).Milliseconds()), ips, nil
 }
 
-func evaluateFakeIPSignals(d *NetLabDNSSummary) {
+// EvaluateFakeIPSignals evaluates CIDR, cross-domain /16 collision, and DoH real-IP contradiction signals.
+func EvaluateFakeIPSignals(d *DNSSummary) {
 	if d == nil {
 		return
 	}
@@ -238,7 +282,6 @@ func evaluateFakeIPSignals(d *NetLabDNSSummary) {
 	ctrlIP := net.ParseIP(strings.TrimSpace(d.ControlIP))
 	realIP := net.ParseIP(strings.TrimSpace(d.RealIP))
 
-	// Signal 1: Known Fake-IP / hijack / DNS-poison / private CIDR.
 	if isFake, code := bench.ClassifyFakeIP(d.SystemIP); isFake {
 		d.FakeIPDetected = true
 		if code == "dns_poison_10_10_34" {
@@ -249,7 +292,6 @@ func evaluateFakeIPSignals(d *NetLabDNSSummary) {
 		}
 	}
 
-	// Signal 2: Cross-domain /16 prefix collision (universal proof for any custom Fake-IP pool).
 	if sysIP != nil && ctrlIP != nil {
 		s4 := sysIP.To4()
 		c4 := ctrlIP.To4()
@@ -261,7 +303,6 @@ func evaluateFakeIPSignals(d *NetLabDNSSummary) {
 		}
 	}
 
-	// Signal 3: Encrypted DNS (DoH) Real-IP cross-check (skipping false positives across Google's own CDN ranges).
 	if sysIP != nil && realIP != nil && !sysIP.Equal(realIP) {
 		s4 := sysIP.To4()
 		r4 := realIP.To4()
@@ -280,19 +321,18 @@ func evaluateFakeIPSignals(d *NetLabDNSSummary) {
 	}
 }
 
-func finalizeDNSAndHopSignals(dns *NetLabDNSSummary, h2, h1 *NetLabProtoSummary) {
+// FinalizeDNSAndHopSignals correlates TCP vs TLS timings to detect local proxy/TUN hops and estimate real RTT.
+func FinalizeDNSAndHopSignals(dns *DNSSummary, h2, h1 *ProtoSummary) {
 	if dns == nil {
 		return
 	}
-	applyHop := func(p *NetLabProtoSummary) {
+	applyHop := func(p *ProtoSummary) {
 		if p == nil || p.Succeeded == 0 {
 			return
 		}
-		// Signal 4: Physics RTT anomaly — TCP <= 3ms while TLS >= 80ms proves TCP terminated at a local proxy/TUN hop.
 		if (p.TCP.P50Ms <= 3 && p.TLS.P50Ms >= 80) || (dns.FakeIPDetected && p.TCP.P50Ms <= 5 && p.TLS.P50Ms >= 20) {
 			p.TCPLocalHop = true
 			dns.LocalProxyHop = true
-			// Prefer Warm Keep-Alive TTFB (genuine 1-RTT over the open TLS tunnel) over TLS/2 when available.
 			est := p.WarmTTFB.P50Ms
 			if est <= 0 {
 				est = p.TLS.P50Ms / 2
@@ -344,7 +384,8 @@ func isKnownGoogleIPv4(ip4 net.IP) bool {
 	}
 }
 
-func trimErrMsg(s string, maxLen int) string {
+// TrimErrMsg strips whitespace and truncates error text safely for JSON reports.
+func TrimErrMsg(s string, maxLen int) string {
 	s = strings.TrimSpace(s)
 	if maxLen > 0 && len(s) > maxLen {
 		return s[:maxLen]

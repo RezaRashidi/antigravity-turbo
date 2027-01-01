@@ -553,10 +553,58 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
         }
         return null;
     }
-    function updateTurnMeta(turnsList) {
-        if (!isEnabledFn() || !Array.isArray(turnsList) || !turnsList.length) return;
-        const nodes = Array.from(document.querySelectorAll('[data-testid="agent-response"]'));
+    const AUX_VIEW_SELECTOR = '[data-testid="subagent-tab-conversation"][data-cascade-id], [data-testid="side-question-tab-conversation"][data-cascade-id]';
+    const auxInFlight = new Set();
+    const auxLastFetchAt = new Map();
+
+    function resolveTurnAccountLabel(t, sessionData) {
+        const clean = (v) => {
+            const s = String(v || '').trim();
+            if (!s) return '';
+            const low = s.toLowerCase();
+            if (low === 'unbound' || low === 'unattributed (legacy)' || low === 'default') return '';
+            return s;
+        };
+        const direct = clean(t?.accountDisplayEmail) || clean(formatUsageAccountLabel(t?.accountEmail, sessionData?.accounts));
+        if (direct) return direct;
+        return clean(sessionData?.accountDisplayEmail) || clean(formatUsageAccountLabel(sessionData?.accountEmail, sessionData?.accounts));
+    }
+
+    function formatTurnAccountShort(label) {
+        const s = String(label || '').trim();
+        if (!s) return '';
+        return s.replace(/([^\s@]+)@[^\s@]+/g, '$1').trim();
+    }
+
+    function updateTurnMetaForContainer(container, data, isAux) {
+        if (!isEnabledFn() || !container) return;
+        const turnsList = Array.isArray(data?.turnsList) ? data.turnsList : [];
+        const rawNodes = Array.from(container.querySelectorAll('[data-testid="agent-response"]'));
+        const nodes = isAux
+            ? rawNodes
+            : rawNodes.filter((n) => !(typeof n.closest === 'function' && n.closest(AUX_VIEW_SELECTOR)));
         if (!nodes.length) return;
+        if (!turnsList.length) {
+            if (!isAux) return;
+            // Live/unflushed subagent view: show model + account when available so subagent header/turn is never blank.
+            const liveModel = (data?.model && String(data.model).toLowerCase() !== 'unknown') ? String(data.model) : '';
+            const liveAcc = resolveTurnAccountLabel(null, data);
+            const liveShortAcc = formatTurnAccountShort(liveAcc);
+            if (!liveModel && !liveShortAcc) return;
+            const tail = nodes[nodes.length - 1];
+            const liveLabel = [liveModel || 'model', liveShortAcc || null, data?.isStreaming ? 'streaming...' : null].filter(Boolean).join(' · ');
+            const sig = `live|${liveLabel}`;
+            if (tail.dataset.suiteTurnMeta === sig) return;
+            tail.dataset.suiteTurnMeta = sig;
+            let badge = tail.querySelector(':scope > .suite-turn-telemetry-row');
+            if (!badge) {
+                badge = el('div', 'opacity:0.62;', null, { className: 'suite-turn-telemetry-row' });
+                tail.appendChild(badge);
+            }
+            badge.textContent = liveLabel;
+            badge.title = liveAcc ? `Account: ${liveAcc}` : liveLabel;
+            return;
+        }
 
         const turnsByUserStep = new Map();
         for (const t of turnsList) {
@@ -567,16 +615,14 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
 
         const hasStepAttrs = turnsByUserStep.size > 0 && nodes.some((n) => n.parentElement?.querySelector?.('[data-testid="user-message"][data-step-index]'));
         const completedIndexMap = new Map();
-        if (!hasStepAttrs) {
-            let cIdx = 0;
-            for (let i = 0; i < nodes.length; i++) {
-                const n = nodes[i];
-                const h6 = n.querySelector(':scope > h6');
-                const working = h6 && h6.textContent === 'Agent working';
-                const hasSteps = Boolean(n.querySelector('[data-step-rows] > *'));
-                if (!(working && !hasSteps)) {
-                    completedIndexMap.set(n, cIdx++);
-                }
+        let cIdx = 0;
+        for (let i = 0; i < nodes.length; i++) {
+            const n = nodes[i];
+            const h6 = n.querySelector(':scope > h6');
+            const working = h6 && h6.textContent === 'Agent working';
+            const hasSteps = Boolean(n.querySelector('[data-step-rows] > *'));
+            if (!(working && !hasSteps)) {
+                completedIndexMap.set(n, cIdx++);
             }
         }
         const fallbackOffset = Math.max(0, turnsList.length - completedIndexMap.size);
@@ -607,6 +653,9 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
                 const userStepIdx = rawIdx != null ? Number(rawIdx) : NaN;
                 if (Number.isFinite(userStepIdx)) {
                     t = turnsByUserStep.get(userStepIdx) || null;
+                } else if (isAux) {
+                    const cPos = completedIndexMap.get(n);
+                    if (cPos !== undefined) t = turnsList[fallbackOffset + cPos] || null;
                 }
             } else {
                 const cPos = completedIndexMap.get(n);
@@ -620,10 +669,12 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
                 continue;
             }
             const dispModel = (t.model && String(t.model).toLowerCase() !== 'unknown') ? t.model : 'model';
+            const accLabel = resolveTurnAccountLabel(t, data);
+            const shortAcc = formatTurnAccountShort(accLabel);
             const speedBadge = t.tokPerSec > 0
                 ? `${t.tokPerSec} t/s${t.e2eTokPerSec > 0 ? ` (${t.e2eTokPerSec} e2e)` : ''}`
                 : (t.e2eTokPerSec > 0 ? `~${t.e2eTokPerSec} t/s${t.rateQuality === 'buffered' ? ' (buffered e2e)' : ' e2e'}` : null);
-            const sig = `${dispModel}|${t.outputTokens}|${t.thoughtsTokens || 0}|${t.cacheHitPct}|${t.tokPerSec}|${t.e2eTokPerSec || 0}|${t.rateQuality || ''}|${t.genMs || 0}|${t.ttftMs || 0}|${t.promptWallMs || 0}|${t.toolsCount || 0}|${t.steps || 0}|${t.anomaly ? 1 : 0}`;
+            const sig = `${dispModel}|${shortAcc}|${t.outputTokens}|${t.thoughtsTokens || 0}|${t.cacheHitPct}|${t.tokPerSec}|${t.e2eTokPerSec || 0}|${t.rateQuality || ''}|${t.genMs || 0}|${t.ttftMs || 0}|${t.promptWallMs || 0}|${t.toolsCount || 0}|${t.steps || 0}|${t.anomaly ? 1 : 0}`;
             if (n.dataset.suiteTurnMeta === sig) continue;
             ensureScrollerBaseline();
             n.dataset.suiteTurnMeta = sig;
@@ -643,12 +694,14 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
             const parts = isNarrow
                 ? [
                     dispModel.replace(/\s*\((?:Medium|High|Low|XHigh)\)\s*$/i, ''),
+                    shortAcc || null,
                     mobileSpeed,
                     `${fmtTok(t.inputTokens + t.cacheReadTokens)}/${fmtTok(t.outputTokens)}`,
                     t.cacheHitPct > 0 ? `${t.cacheHitPct}%` : null,
                 ].filter(Boolean)
                 : [
                     dispModel,
+                    shortAcc || null,
                     speedBadge,
                     `${fmtTok(t.inputTokens + t.cacheReadTokens)} in / ${fmtTok(t.outputTokens)} out${(t.thoughtsTokens || 0) > 0 ? ` (${fmtTok(t.thoughtsTokens)} think)` : ''}`,
                     cacheBadge,
@@ -656,6 +709,7 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
                 ].filter(Boolean);
             badge.textContent = parts.join(' · ');
             const tipParts = [];
+            if (accLabel) tipParts.push(`Account: ${accLabel}`);
             if (t.tokPerSec > 0) tipParts.push(`Stream Decode: ${t.tokPerSec} t/s (${(Number(t.genMs || 0) / 1000).toFixed(1)}s)`);
             if (t.e2eTokPerSec > 0) tipParts.push(`Wall E2E: ${t.e2eTokPerSec} t/s (${(Number(t.durationMs || 0) / 1000).toFixed(1)}s)`);
             if (t.ttftMs > 0) tipParts.push(`TTFT: ${(t.ttftMs / 1000).toFixed(2)}s`);
@@ -679,11 +733,76 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
             }
         }
     }
+
+    function updateTurnMeta(dataOrTurnsList) {
+        if (!isEnabledFn()) return;
+        const data = Array.isArray(dataOrTurnsList) ? { turnsList: dataOrTurnsList } : dataOrTurnsList;
+        if (!data) return;
+        const mainView =
+            document.querySelector('[data-testid="conversation-view"]:not([hidden])') ||
+            document.querySelector('[data-testid="conversation-view"]') ||
+            document;
+        updateTurnMetaForContainer(mainView, data, false);
+    }
+
+    async function refreshAuxiliaryViews(force) {
+        if (!isEnabledFn() || document.hidden || typeof document.querySelectorAll !== 'function') return false;
+        const auxViews = Array.from(document.querySelectorAll(AUX_VIEW_SELECTOR));
+        if (!auxViews.length) return false;
+        let anyStreaming = false;
+        const now = Date.now();
+        await Promise.all(auxViews.map(async (view) => {
+            const subCid = String(view.getAttribute('data-cascade-id') || '').trim();
+            if (!subCid || subCid === 'conversation') return;
+            const cached = cidCache.get(subCid);
+            if (cached) {
+                if (cached.isStreaming) anyStreaming = true;
+                updateTurnMetaForContainer(view, cached, true);
+            }
+            if (auxInFlight.has(subCid)) return;
+            const lastAt = auxLastFetchAt.get(subCid) || 0;
+            if (!force && (now - lastAt) < 1200) return;
+            auxInFlight.add(subCid);
+            auxLastFetchAt.set(subCid, now);
+            try {
+                const headers = {};
+                const prevEtag = cidEtag.get(subCid);
+                if (prevEtag) headers['If-None-Match'] = prevEtag;
+                const res = await agyExpFetch(`${getRouterBase()}/api/usage/active?cascadeId=${encodeURIComponent(subCid)}`, { headers });
+                if (res.status === 304) {
+                    const curCached = cidCache.get(subCid);
+                    if (curCached) {
+                        if (curCached.isStreaming) anyStreaming = true;
+                        updateTurnMetaForContainer(view, curCached, true);
+                    }
+                    return;
+                }
+                if (!res.ok) return;
+                const newEtag = res.headers?.get?.('etag') || res.headers?.get?.('ETag') || '';
+                const d = await res.json();
+                if (newEtag) {
+                    if (cidEtag.size >= 32) cidEtag.delete(cidEtag.keys().next().value);
+                    cidEtag.set(subCid, newEtag);
+                }
+                if (cidCache.size >= 32) cidCache.delete(cidCache.keys().next().value);
+                cidCache.set(subCid, d);
+                if (d && d.isStreaming) anyStreaming = true;
+                if (view.isConnected !== false) updateTurnMetaForContainer(view, d, true);
+            } catch (_) {
+            } finally {
+                auxInFlight.delete(subCid);
+            }
+        }));
+        return anyStreaming;
+    }
+
     const origRefresh = refresh;
-    const wrappedRefresh = async () => {
+    let lastAuxStreaming = false;
+    const wrappedRefresh = async (forceAux) => {
         if (document.hidden) return;
         await origRefresh();
-        if (lastData && Array.isArray(lastData.turnsList)) updateTurnMeta(lastData.turnsList);
+        if (lastData && Array.isArray(lastData.turnsList)) updateTurnMeta(lastData);
+        lastAuxStreaming = await refreshAuxiliaryViews(Boolean(forceAux));
     };
     let lastObservedCid = detectActiveCascadeId(pill) || '';
     let wasWorking = false;
@@ -693,7 +812,7 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
         const now = Date.now();
         if (!force && (now - lastImmediateAt) < 450) return;
         lastImmediateAt = now;
-        void wrappedRefresh();
+        void wrappedRefresh(Boolean(force));
     };
     const onDomActivity = () => {
         attach();
@@ -710,7 +829,7 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
             const cached = cidCache.get(cid);
             if (cached) {
                 applyPillData(cached);
-                if (Array.isArray(cached.turnsList)) updateTurnMeta(cached.turnsList);
+                if (Array.isArray(cached.turnsList)) updateTurnMeta(cached);
             } else {
                 lastData = null;
             }
@@ -730,7 +849,11 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
             const tail = nodes[nodes.length - 1];
             if (tail && !tail.dataset.suiteTurnMeta) {
                 triggerImmediateRefresh(false);
+            } else if (document.querySelector(AUX_VIEW_SELECTOR)) {
+                void refreshAuxiliaryViews(false);
             }
+        } else if (document.querySelector(AUX_VIEW_SELECTOR)) {
+            void refreshAuxiliaryViews(false);
         }
         wasWorking = workingNow;
     };
@@ -750,7 +873,7 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
             if (isScopeDisposed() || (typeof document !== 'undefined' && document.hidden)) return;
             await wrappedRefresh();
             if (isScopeDisposed()) return;
-            scheduleUsagePoll(lastData?.isStreaming ? 3500 : 12000);
+            scheduleUsagePoll((lastData?.isStreaming || lastAuxStreaming) ? 3500 : 12000);
         }, delayMs);
     };
     scheduleUsagePoll(lastData ? 3500 : 400);

@@ -202,8 +202,12 @@ func MergeCloudCodeCatalogJSONForAccount(raw []byte, cs *accounts.CachedStore, a
 			if defID, ok := synth["defaultAgentModelId"]; ok {
 				doc["defaultAgentModelId"] = defID
 			}
+			if tiered, ok := synth["tieredModelIds"]; ok {
+				doc["tieredModelIds"] = tiered
+			} else {
+				delete(doc, "tieredModelIds")
+			}
 			for _, staleKey := range []string{
-				"tieredModelIds",
 				"tabModelIds",
 				"commandModelIds",
 				"commitMessageModelIds",

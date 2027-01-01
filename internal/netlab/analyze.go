@@ -1,4 +1,4 @@
-package gateway
+package netlab
 
 import (
 	"fmt"
@@ -10,7 +10,8 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 )
 
-func defaultChaosPresets() []ChaosPreset {
+// DefaultChaosPresets returns the standard one-click impairment presets for Network Lab UIs.
+func DefaultChaosPresets() []ChaosPreset {
 	return []ChaosPreset{
 		{
 			ID:          "normal",
@@ -51,7 +52,8 @@ func defaultChaosPresets() []ChaosPreset {
 	}
 }
 
-func sanitizeChaosConfig(in ChaosConfig) ChaosConfig {
+// SanitizeChaosConfig bounds chaos simulator parameters to safe values.
+func SanitizeChaosConfig(in ChaosConfig) ChaosConfig {
 	clamp := func(v, lo, hi int) int {
 		if v < lo {
 			return lo
@@ -82,7 +84,8 @@ func sanitizeChaosConfig(in ChaosConfig) ChaosConfig {
 	return out
 }
 
-func sanitizeBenchRequest(in NetLabBenchRequest) NetLabBenchRequest {
+// SanitizeBenchRequest bounds sample counts, timeouts, and stream sizes safely.
+func SanitizeBenchRequest(in BenchRequest) BenchRequest {
 	if in.Samples <= 0 {
 		in.Samples = 5
 	}
@@ -119,13 +122,14 @@ func sanitizeBenchRequest(in NetLabBenchRequest) NetLabBenchRequest {
 		in.IncludeStreamTest = true
 		in.IncludeWSProbe = true
 	}
-	in.Chaos = sanitizeChaosConfig(in.Chaos)
+	in.Chaos = SanitizeChaosConfig(in.Chaos)
 	return in
 }
 
-func computeLatencyStats(vals []int) NetLabLatencyStats {
+// ComputeLatencyStats computes min, p50, p95, max, and MAD jitter in milliseconds.
+func ComputeLatencyStats(vals []int) LatencyStats {
 	if len(vals) == 0 {
-		return NetLabLatencyStats{}
+		return LatencyStats{}
 	}
 	cp := append([]int(nil), vals...)
 	sort.Ints(cp)
@@ -146,7 +150,7 @@ func computeLatencyStats(vals []int) NetLabLatencyStats {
 	for _, v := range cp {
 		mad += math.Abs(float64(v) - mean)
 	}
-	return NetLabLatencyStats{
+	return LatencyStats{
 		MinMs:    cp[0],
 		P50Ms:    p50,
 		P95Ms:    p95IdxVal(cp, p95Idx),
@@ -168,8 +172,9 @@ func p95IdxVal(sorted []int, idx int) int {
 	return sorted[idx]
 }
 
-func analyzeNetLabReport(diag netprobe.DiagResult, dns NetLabDNSSummary, h2, h1 NetLabProtoSummary, chat NetLabChatProbeSummary, stream NetLabStreamSummary, ws NetLabWSSummary, req NetLabBenchRequest) NetLabRecommendation {
-	rec := NetLabRecommendation{
+// AnalyzeReport scores benchmark telemetry and produces recommended network resilience tuning.
+func AnalyzeReport(diag netprobe.DiagResult, dns DNSSummary, h2, h1 ProtoSummary, chat ChatProbeSummary, stream StreamSummary, ws WSSummary, req BenchRequest) Recommendation {
+	rec := Recommendation{
 		Score: 100,
 		RecommendedTuning: egress.NetworkTuning{
 			DialTimeoutSec:   15,
@@ -183,7 +188,6 @@ func analyzeNetLabReport(diag netprobe.DiagResult, dns NetLabDNSSummary, h2, h1 
 		},
 	}
 
-	// Explicit Geo-Block (HTTP 403) diagnosis: timeout tuning cannot bypass an exit-IP block.
 	if h2.GeoBlocked || h1.GeoBlocked || chat.GeoBlocked {
 		rec.Score = 15
 		rec.Grade = "Blocked"
@@ -403,7 +407,7 @@ func analyzeNetLabReport(diag netprobe.DiagResult, dns NetLabDNSSummary, h2, h1 
 	return rec
 }
 
-func appendDNSFindings(rec *NetLabRecommendation, dns NetLabDNSSummary, h2 NetLabProtoSummary) {
+func appendDNSFindings(rec *Recommendation, dns DNSSummary, h2 ProtoSummary) {
 	if dns.DNSPoisoned {
 		if dns.RealIP != "" {
 			rec.Findings = append(rec.Findings, fmt.Sprintf("System DNS poisoned (%s); Encrypted %s resolved real Google IP %s (%dms).", dns.SystemIP, dns.DoHProvider, dns.RealIP, dns.DoHMs))

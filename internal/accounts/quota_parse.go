@@ -9,6 +9,7 @@ import (
 )
 
 type ineligibleTierInfo struct {
+	TierID                 string
 	ReasonCode             string
 	ReasonMessage          string
 	ValidationErrorMessage string
@@ -299,16 +300,17 @@ func isPaidCloudCodeModel(id string, m gjson.Result) bool {
 		return true
 	}
 	idLow := strings.ToLower(id)
+	// Note: gemini-4-hydrogen-* and gemini-helium-* are included on Free-tier accounts;
+	// only genuinely paid-tier families (Claude 4/5/5.5, Gemini 4 Neon/Carbon, Gemini 5) imply Paid Pro.
 	if strings.Contains(idLow, "5-5") ||
 		strings.Contains(idLow, "gemini-4-neon") ||
 		strings.Contains(idLow, "gemini-4-carbon") ||
 		strings.Contains(idLow, "claude-opus-4") ||
 		strings.Contains(idLow, "claude-opus-5") ||
+		strings.Contains(idLow, "claude-sonnet-4") ||
+		strings.Contains(idLow, "claude-sonnet-5") ||
 		strings.Contains(idLow, "claude-5") ||
 		strings.Contains(idLow, "gemini-5") {
-		return true
-	}
-	if strings.Contains(idLow, "hydrogen") && (strings.Contains(idLow, "high") || strings.Contains(idLow, "tiered") || strings.Contains(idLow, "pro") || strings.Contains(idLow, "ultra") || strings.Contains(idLow, "max")) {
 		return true
 	}
 	return false
@@ -325,7 +327,7 @@ func classifyCloudCodeModels(raw []byte) (tierType string, modelNames, modelIDs 
 		id := k.String()
 		tt := strings.ToLower(m.Get("tagTitle").String())
 		td := strings.ToLower(m.Get("tagDescription").String())
-		if strings.HasSuffix(id, "-disabled") || tt == "paid pro" ||
+		if strings.HasSuffix(id, "-disabled") || strings.Contains(tt, "paid") ||
 			strings.Contains(td, "not included with your current plan") ||
 			strings.Contains(td, "available on paid") {
 			hasFreeNotice = true
@@ -445,6 +447,7 @@ func parseLoadCodeAssistInfo(lcaRaw []byte) loadCodeAssistInfo {
 	}
 	gjson.GetBytes(lcaRaw, "ineligibleTiers").ForEach(func(_, item gjson.Result) bool {
 		info.IneligibleTiers = append(info.IneligibleTiers, ineligibleTierInfo{
+			TierID:                 strings.TrimSpace(item.Get("tierId").String()),
 			ReasonCode:             strings.ToUpper(strings.TrimSpace(item.Get("reasonCode").String())),
 			ReasonMessage:          strings.TrimSpace(item.Get("reasonMessage").String()),
 			ValidationErrorMessage: strings.TrimSpace(item.Get("validationErrorMessage").String()),

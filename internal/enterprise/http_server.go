@@ -2,8 +2,6 @@ package enterprise
 
 import (
 	"context"
-	"crypto/tls"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -64,9 +62,11 @@ type Hub struct {
 	modelCache *ModelCatalogCache
 	logger     *slog.Logger
 	hubLog     *HubLogger
+	dataDir    string
 
 	cfgMu         sync.Mutex
 	closing       atomic.Bool
+	draining      atomic.Bool
 	cfgPtr        atomic.Pointer[Config]
 	activeStreams atomic.Int64
 	isoPool       *IsolatedUpstreamPool
@@ -77,11 +77,29 @@ type Hub struct {
 	pendingUser2FAMu sync.Mutex
 	pendingUser2FA   map[string]*pendingTOTPSetup
 
-	srvMu     sync.Mutex
-	publicSrv *http.Server
-	adminSrv  *http.Server
-	bgCancel  context.CancelFunc
-	bgGroup   *errgroup.Group
+	srvMu          sync.Mutex
+	publicSrv      *http.Server
+	adminSrv       *http.Server
+	publicLn       net.Listener
+	adminLn        net.Listener
+	bgTasksCancel  context.CancelFunc
+	reqBaseCancel  context.CancelFunc
+	bgGroup        *errgroup.Group
+	reloadMu       sync.RWMutex
+	reloadFn       ReloadTriggerFn
+	zeroDowntimeOK bool
+
+	updateMu         sync.Mutex
+	updateRunning    bool
+	updateCheckCache *entUpdateCheckCache
+
+	netLabMu      sync.Mutex
+	netLabRunning bool
+	netLabStage   string
+	netLabStep    int
+	netLabTotal   int
+	netLabCancel  context.CancelFunc
+	netLabLast    *entNetLabLastResult
 }
 
 // NewHub initializes Store, KeyRing, LedgerBatcher, QuotaEngine, BoostEngine, and IsolatedUpstreamPool.
@@ -135,6 +153,7 @@ func NewHub(ctx context.Context, opts HubOptions) (*Hub, error) {
 		countSem:       make(chan struct{}, 8),
 		modelCache:     NewModelCatalogCache(60 * time.Second),
 		logger:         logger,
+		dataDir:        dataDir,
 		pendingUser2FA: make(map[string]*pendingTOTPSetup),
 	}
 	h.cfgPtr.Store(&cfg)
@@ -161,10 +180,10 @@ func NewHub(ctx context.Context, opts HubOptions) (*Hub, error) {
 	if initialUp, uErr := store.ListUpstreamAccountsCached(ctx); uErr == nil && len(initialUp) > 0 {
 		qe.SetUpstreamAccounts(initialUp)
 	}
-	if cfg.ProxyMode != "" && cfg.ProxyMode != "direct" {
+	if (cfg.ProxyMode != "" && cfg.ProxyMode != "direct") || cfg.ResilientNetwork || cfg.NetworkTuning != nil {
 		pass, _ := store.GetSecret(ctx, secretKeyUpstreamProxyPass)
-		if _, pErr := isoPool.ApplyProxy(cfg.ProxyMode, cfg.ProxyHost, cfg.ProxyPort, cfg.ProxyUsername, string(pass)); pErr != nil {
-			hubLog.Warn("proxy", "failed to apply saved upstream proxy on startup", map[string]any{"error": pErr.Error()})
+		if _, pErr := isoPool.ApplyProxyWithTuning(cfg.ProxyMode, cfg.ProxyHost, cfg.ProxyPort, cfg.ProxyUsername, string(pass), cfg.ResilientNetwork, cfg.NetworkTuning); pErr != nil {
+			hubLog.Warn("proxy", "failed to apply saved upstream proxy/tuning on startup", map[string]any{"error": pErr.Error()})
 		}
 		pass.Clear()
 	}
@@ -309,191 +328,23 @@ func (h *Hub) SetupAdmin(ctx context.Context, username, password, orgName string
 	return sec, BuildOTPAuthURI(cfg.OrgName, uname, sec), recCodes, nil
 }
 
-// Start binds the Enterprise Hub HTTP(S) listener(s) with fail-closed TLS validation, ALPN h2, and bounded TCP slots.
-func (h *Hub) Start(ctx context.Context) error {
-	cfg := h.GetConfig()
-	if err := ValidateBindSafety(cfg); err != nil {
-		return err
-	}
-	var tlsCfg *tls.Config
-	if cfg.TLSCertFile != "" && cfg.TLSKeyFile != "" {
-		cert, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
-		if err != nil {
-			return fmt.Errorf("enterprise.hub load TLS keypair: %w", err)
-		}
-		tlsCfg = &tls.Config{
-			MinVersion:   tls.VersionTLS12,
-			Certificates: []tls.Certificate{cert},
-			NextProtos:   []string{"h2", "http/1.1"},
-			CurvePreferences: []tls.CurveID{
-				tls.X25519, tls.CurveP256,
-			},
-		}
-	}
+// DataDir returns the isolated Enterprise Hub data directory.
+func (h *Hub) DataDir() string { return h.dataDir }
 
-	h.srvMu.Lock()
-	defer h.srvMu.Unlock()
+// IsDraining reports whether this Hub worker is gracefully draining in-flight requests after handoff.
+func (h *Hub) IsDraining() bool { return h.draining.Load() }
 
-	addr := net.JoinHostPort(cfg.BindIP, fmt.Sprintf("%d", cfg.Port))
-	rawLn, err := net.Listen("tcp", addr)
-	if err != nil {
-		return fmt.Errorf("enterprise.hub listen %s: %w", addr, err)
-	}
-	ln := newLimitedListener(rawLn, maxPublicTCPConnections)
-	bgCtx, cancel := context.WithCancel(ctx)
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           h.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    32 << 10,
-		TLSConfig:         tlsCfg,
-		BaseContext:       func(net.Listener) context.Context { return bgCtx },
-	}
-	h.publicSrv = srv
-	h.bgCancel = cancel
-	g, gCtx := errgroup.WithContext(bgCtx)
-	h.bgGroup = g
-
-	g.Go(func() error {
-		var sErr error
-		if tlsCfg != nil {
-			sErr = srv.ServeTLS(ln, "", "")
-		} else {
-			sErr = srv.Serve(ln)
-		}
-		if errors.Is(sErr, http.ErrServerClosed) {
-			return nil
-		}
-		return sErr
-	})
-
-	if strings.TrimSpace(cfg.AdminBindIP) != "" && cfg.AdminPort > 0 {
-		admAddr := net.JoinHostPort(cfg.AdminBindIP, fmt.Sprintf("%d", cfg.AdminPort))
-		rawAdmLn, aErr := net.Listen("tcp", admAddr)
-		if aErr != nil {
-			_ = srv.Close()
-			cancel()
-			return fmt.Errorf("enterprise.hub admin listen %s: %w", admAddr, aErr)
-		}
-		admLn := newLimitedListener(rawAdmLn, 128)
-		var admTLS *tls.Config
-		if tlsCfg != nil {
-			admTLS = tlsCfg.Clone()
-		}
-		admSrv := &http.Server{
-			Addr:              admAddr,
-			Handler:           h.AdminHandler(),
-			ReadHeaderTimeout: 10 * time.Second,
-			ReadTimeout:       30 * time.Second,
-			WriteTimeout:      60 * time.Second,
-			IdleTimeout:       120 * time.Second,
-			MaxHeaderBytes:    32 << 10,
-			TLSConfig:         admTLS,
-			BaseContext:       func(net.Listener) context.Context { return bgCtx },
-		}
-		h.adminSrv = admSrv
-		g.Go(func() error {
-			var sErr error
-			if admTLS != nil {
-				sErr = admSrv.ServeTLS(admLn, "", "")
-			} else {
-				sErr = admSrv.Serve(admLn)
-			}
-			if errors.Is(sErr, http.ErrServerClosed) {
-				return nil
-			}
-			return sErr
-		})
-	}
-
-	g.Go(func() error {
-		ticker := time.NewTicker(5 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-gCtx.Done():
-				return nil
-			case <-ticker.C:
-				now := time.Now().UTC()
-				h.rateLimit.PruneExpired()
-				h.userRL.PruneExpired()
-				h.bearerRL.PruneExpired()
-				h.inviteRL.PruneExpired()
-				if h.quota != nil {
-					h.quota.PruneIdle(now)
-				}
-				h.prunePending2FA(now)
-				c := h.GetConfig()
-				_ = h.store.PruneRetention(gCtx, c.LedgerRetentionDays)
-				_ = h.store.CheckpointWAL(gCtx)
-				if h.isoPool != nil && waitBackgroundRefreshJitter(gCtx, 45000) {
-					h.isoPool.RefreshActiveAccountsBackground(gCtx)
-				}
-			}
-		}
-	})
-	return nil
+// SetReloadHandler registers the supervisor reload callback and zero-downtime capability flag.
+func (h *Hub) SetReloadHandler(fn ReloadTriggerFn, zeroDowntime bool) {
+	h.reloadMu.Lock()
+	h.reloadFn = fn
+	h.zeroDowntimeOK = zeroDowntime
+	h.reloadMu.Unlock()
 }
 
-// Wait blocks until all server listeners and background goroutines exit, returning any fatal server error.
-func (h *Hub) Wait() error {
-	h.srvMu.Lock()
-	g := h.bgGroup
-	h.srvMu.Unlock()
-	if g == nil {
-		return nil
-	}
-	return g.Wait()
-}
-
-// Shutdown cancels active SSE streams, drains HTTP listeners, flushes LedgerBatcher, and closes pools, SQLite, and KeyRing.
-func (h *Hub) Shutdown(ctx context.Context) error {
-	h.srvMu.Lock()
-	pub := h.publicSrv
-	adm := h.adminSrv
-	cancel := h.bgCancel
-	g := h.bgGroup
-	h.publicSrv = nil
-	h.adminSrv = nil
-	h.bgCancel = nil
-	h.bgGroup = nil
-	h.srvMu.Unlock()
-
-	if h.quota != nil {
-		h.quota.CancelAllStreams()
-	}
-	if cancel != nil {
-		cancel()
-	}
-	if pub != nil {
-		_ = pub.Shutdown(ctx)
-	}
-	if adm != nil {
-		_ = adm.Shutdown(ctx)
-	}
-	if g != nil {
-		_ = g.Wait()
-	}
-	h.stopConfigPersistence()
-	if h.isoPool != nil {
-		h.isoPool.Close()
-	}
-	if h.audit != nil {
-		h.audit.Close()
-	}
-	if h.batcher != nil {
-		h.batcher.Close()
-	}
-	var err error
-	if h.store != nil {
-		err = h.store.Close()
-		if h.store.keys != nil {
-			h.store.keys.Close()
-		}
-	}
-	if h.hubLog != nil {
-		_ = h.hubLog.Close()
-	}
-	return err
+// ZeroDowntimeCapable reports whether this process is managed by a socket-inheriting zero-downtime supervisor.
+func (h *Hub) ZeroDowntimeCapable() bool {
+	h.reloadMu.RLock()
+	defer h.reloadMu.RUnlock()
+	return h.zeroDowntimeOK && h.reloadFn != nil
 }

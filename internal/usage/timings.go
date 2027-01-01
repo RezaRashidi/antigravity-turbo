@@ -93,7 +93,10 @@ type timingStepCandidate struct {
 
 func timingModelFamilyKey(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(DisplayModelName(raw)))
-	for _, fam := range []string{"hydrogen", "neon", "savant", "sol", "astra", "luna", "opus", "sonnet", "haiku", "gemini-2.5", "gemini-3", "gpt-5", "codex"} {
+	if strings.HasPrefix(s, "model_placeholder_m") {
+		return ""
+	}
+	for _, fam := range []string{"hydrogen", "neon", "helium", "carbon", "savant", "sol", "astra", "luna", "opus", "sonnet", "haiku", "gemini-2.5", "gemini-3", "gpt-5", "gpt-6", "codex"} {
 		if strings.Contains(s, fam) {
 			return fam
 		}

@@ -26,7 +26,7 @@ func inferProvider(doc map[string]any, email string) string {
 		switch strings.ToLower(strings.TrimSpace(p)) {
 		case "codex":
 			return "codex_oauth"
-		case "codex_oauth", "openai_api_key", "gemini_api_key", "custom_endpoint", "google_oauth":
+		case "codex_oauth", "openai_api_key", "gemini_api_key", "custom_endpoint", "enterprise_hub", "google_oauth":
 			return strings.ToLower(strings.TrimSpace(p))
 		}
 	}
@@ -79,7 +79,7 @@ func loadAccountsMetaAndBindings() (map[string]AccountMeta, map[string]string) {
 					disp = rec.Email
 					if prov == "codex_oauth" && strings.HasPrefix(strings.ToLower(rec.Email), "codex-") && strings.Contains(rec.Email[6:], "@") {
 						disp = rec.Email[6:]
-					} else if (prov == "gemini_api_key" || prov == "openai_api_key" || prov == "custom_endpoint") && strings.TrimSpace(rec.Label) != "" {
+					} else if (prov == "codex_oauth" || prov == "enterprise_hub" || prov == "gemini_api_key" || prov == "openai_api_key" || prov == "custom_endpoint") && strings.TrimSpace(rec.Label) != "" {
 						disp = strings.TrimSpace(rec.Label)
 					}
 				}
@@ -164,7 +164,7 @@ func loadAccountsMetaAndBindings() (map[string]AccountMeta, map[string]string) {
 			disp = em
 			if prov == "codex_oauth" && strings.HasPrefix(strings.ToLower(em), "codex-") && strings.Contains(em[6:], "@") {
 				disp = em[6:]
-			} else if (prov == "gemini_api_key" || prov == "openai_api_key" || prov == "custom_endpoint") && label != "" {
+			} else if (prov == "codex_oauth" || prov == "enterprise_hub" || prov == "gemini_api_key" || prov == "openai_api_key" || prov == "custom_endpoint") && label != "" {
 				disp = label
 			}
 		}

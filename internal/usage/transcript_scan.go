@@ -322,6 +322,10 @@ func scanTranscriptFileWithMemCached(cid, tPath, boundEmail string, mtimeMs, siz
 		if stepEnded <= 0 {
 			stepEnded = tsMs
 		}
+		turnDispAcc := ""
+		if turnAcc != "" && turnAcc != "unbound" {
+			_, turnDispAcc, _ = resolveSessionAccountMeta(metaMap, turnAcc)
+		}
 		subStep := buildTurnSubStep(stepIdx, tsMs, dispModel, turnAcc, turnAccMeta.Provider, inp, cr, out, think, hitPct, cacheStatus, rt, st.Tools, turnCost, turnSave)
 		if existingIdx, exists := visibleIdxMap[groupKey]; exists {
 			vIdx = existingIdx
@@ -336,6 +340,7 @@ func scanTranscriptFileWithMemCached(cid, tPath, boundEmail string, mtimeMs, siz
 			}
 			if turnAcc != "" && turnAcc != "unbound" {
 				vt.AccountEmail = turnAcc
+				vt.AccountDisplayEmail = turnDispAcc
 			}
 			if turnAccMeta.Provider != "" {
 				vt.Provider = turnAccMeta.Provider
@@ -379,32 +384,33 @@ func scanTranscriptFileWithMemCached(cid, tPath, boundEmail string, mtimeMs, siz
 			visibleIdxMap[groupKey] = vIdx
 			groupSpeed[vIdx] = &groupSpeedState{}
 			nt := ScannedTurn{
-				StepIndex:       stepIdx,
-				UserStepIndex:   uStep,
-				TSMs:            effMs,
-				StartedAtMs:     stepStarted,
-				EndedAtMs:       stepEnded,
-				AccountEmail:    turnAcc,
-				Provider:        turnAccMeta.Provider,
-				Model:           dispModel,
-				InputTokens:     inp,
-				CacheReadTokens: cr,
-				OutputTokens:    out,
-				ThoughtsTokens:  think,
-				CacheHitPct:     hitPct,
-				CacheStatus:     cacheStatus,
-				TokPerSec:       subStep.TokPerSec,
-				E2ETokPerSec:    subStep.E2ETokPerSec,
-				TTFTMs:          rt.TTFTMs,
-				GenMs:           effStreamMs,
-				ToolWaitMs:      rt.StallMs,
-				DurationMs:      effTotMs,
-				AISumMs:         effTotMs,
-				RateQuality:     subStep.RateQuality,
-				CostUSD:         turnCost,
-				SavingsUSD:      turnSave,
-				Anomaly:         isAnomaly,
-				SubSteps:        []TurnSubStep{subStep},
+				StepIndex:           stepIdx,
+				UserStepIndex:       uStep,
+				TSMs:                effMs,
+				StartedAtMs:         stepStarted,
+				EndedAtMs:           stepEnded,
+				AccountEmail:        turnAcc,
+				AccountDisplayEmail: turnDispAcc,
+				Provider:            turnAccMeta.Provider,
+				Model:               dispModel,
+				InputTokens:         inp,
+				CacheReadTokens:     cr,
+				OutputTokens:        out,
+				ThoughtsTokens:      think,
+				CacheHitPct:         hitPct,
+				CacheStatus:         cacheStatus,
+				TokPerSec:           subStep.TokPerSec,
+				E2ETokPerSec:        subStep.E2ETokPerSec,
+				TTFTMs:              rt.TTFTMs,
+				GenMs:               effStreamMs,
+				ToolWaitMs:          rt.StallMs,
+				DurationMs:          effTotMs,
+				AISumMs:             effTotMs,
+				RateQuality:         subStep.RateQuality,
+				CostUSD:             turnCost,
+				SavingsUSD:          turnSave,
+				Anomaly:             isAnomaly,
+				SubSteps:            []TurnSubStep{subStep},
 			}
 			appendPromptToolCalls(&nt, st.Tools)
 			sess.Turns = append(sess.Turns, nt)

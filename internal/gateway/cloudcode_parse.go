@@ -179,8 +179,8 @@ func parseCloudCodeRequest(r *http.Request, body map[string]any) GenerateRequest
 			req.MaxOutputTokens = int(mo)
 		}
 		if tc, ok := gc["thinkingConfig"].(map[string]any); ok {
-			if tl, _ := tc["thinkingLevel"].(string); tl != "" {
-				req.ReasoningEffort = strings.ToLower(strings.TrimSpace(tl))
+			if norm := normalizeReasoningEffort(tc["thinkingLevel"]); norm != "" {
+				req.ReasoningEffort = norm
 			} else if tb, ok := tc["thinkingBudget"].(float64); ok && tb > 0 {
 				switch {
 				case tb <= 2500:
@@ -303,6 +303,15 @@ func parseCloudCodeRequest(r *http.Request, body map[string]any) GenerateRequest
 						if respObj := fr["response"]; respObj != nil {
 							if b, err := json.Marshal(respObj); err == nil {
 								respTxt = string(b)
+							}
+						}
+						if extraParts, ok := fr["parts"].([]any); ok && len(extraParts) > 0 {
+							if pt := extractPartsText(extraParts); pt != "" {
+								if respTxt != "" {
+									respTxt += "\n" + pt
+								} else {
+									respTxt = pt
+								}
 							}
 						}
 						parts = append(parts, ContentPart{Type: "tool_result", ID: id, Name: name, Text: respTxt})

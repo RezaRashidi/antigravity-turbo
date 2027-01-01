@@ -49,9 +49,28 @@ func validateUpdateFetchURL(ctx context.Context, rawURL string) error {
 	return nil
 }
 
+func resolveUpdateProxyFunc(proxyURL string) func(*http.Request) (*url.URL, error) {
+	p := strings.TrimSpace(proxyURL)
+	if p == "" {
+		return netprobe.ResolveProxyFunc()
+	}
+	if strings.EqualFold(p, "direct") || strings.EqualFold(p, "none") || strings.EqualFold(p, "off") {
+		return nil
+	}
+	parsed, err := url.Parse(p)
+	if err != nil || parsed.Host == "" {
+		return netprobe.ResolveProxyFunc()
+	}
+	return func(_ *http.Request) (*url.URL, error) { return parsed, nil }
+}
+
 func newSafeUpdateHTTPClient(timeout time.Duration) *http.Client {
+	return newSafeUpdateHTTPClientWithProxy(timeout, "")
+}
+
+func newSafeUpdateHTTPClientWithProxy(timeout time.Duration, proxyURL string) *http.Client {
 	tr := &http.Transport{}
-	_ = netprobe.ConfigureTransportProxy(tr, netprobe.ResolveProxyFunc(), netprobe.SafeDialOptions{Timeout: 15 * time.Second})
+	_ = netprobe.ConfigureTransportProxy(tr, resolveUpdateProxyFunc(proxyURL), netprobe.SafeDialOptions{Timeout: 15 * time.Second})
 	return &http.Client{
 		Timeout:       timeout,
 		Transport:     tr,
@@ -106,9 +125,13 @@ type safeGitHubSource struct {
 }
 
 func newSafeGitHubSource() *safeGitHubSource {
+	return newSafeGitHubSourceWithProxy("")
+}
+
+func newSafeGitHubSourceWithProxy(proxyURL string) *safeGitHubSource {
 	return &safeGitHubSource{
-		apiClient:      newSafeUpdateHTTPClient(20 * time.Second),
-		downloadClient: newSafeUpdateHTTPClient(3 * time.Minute),
+		apiClient:      newSafeUpdateHTTPClientWithProxy(20*time.Second, proxyURL),
+		downloadClient: newSafeUpdateHTTPClientWithProxy(3*time.Minute, proxyURL),
 		apiBaseURL:     "https://api.github.com",
 	}
 }

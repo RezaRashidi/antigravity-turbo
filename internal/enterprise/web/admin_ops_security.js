@@ -1162,6 +1162,7 @@
         scanBox,
         testBox,
       ]),
+      NS.renderNetLabSection ? NS.renderNetLabSection() : null,
       el('div', { className: 'ent-card ent-col' }, [
         el('h3', { text: 'Organization Display Name' }),
         el('div', { className: 'ent-row' }, [

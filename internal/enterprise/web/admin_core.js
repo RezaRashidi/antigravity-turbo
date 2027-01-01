@@ -106,6 +106,27 @@
     logSearch: '',
     logAutoRefresh: false,
     logTimer: null,
+    updateInfo: null,
+    updateBusy: false,
+    updateDrainSec: '120',
+    updateForce: false,
+    updatePollTimer: null,
+    netlabState: null,
+    netlabBusy: false,
+    netlabPollTimer: null,
+    netlabDraft: {
+      route_source: 'active',
+      samples: 5,
+      timeoutSec: 10,
+      streamBytesKB: 128,
+      includeH2Compare: true,
+      includeChatProbe: true,
+      includeStreamTest: true,
+      includeWSProbe: true,
+      includeLiveAIChat: false,
+      useChaos: false,
+      chaosPreset: 'iran_weak_vpn',
+    },
   };
   document.body.setAttribute('data-theme', state.theme);
 
@@ -117,6 +138,7 @@
     ['usage', 'Usage & Audit'],
     ['security', 'Security'],
     ['network', 'Network & Proxy'],
+    ['updates', 'System & Updates'],
     ['logs', 'Logs'],
   ];
 
@@ -182,10 +204,26 @@
     }
   }
 
+  function stopUpdateTimer() {
+    if (state.updatePollTimer) {
+      clearInterval(state.updatePollTimer);
+      state.updatePollTimer = null;
+    }
+  }
+
+  function stopNetLabTimer() {
+    if (state.netlabPollTimer) {
+      clearInterval(state.netlabPollTimer);
+      state.netlabPollTimer = null;
+    }
+  }
+
   function stopAllPollTimers() {
     stopLogTimer();
     stopOverviewTimer();
     stopUsageTurnsTimer();
+    stopUpdateTimer();
+    stopNetLabTimer();
   }
 
   function turnRowKey(r) {
@@ -604,9 +642,10 @@
       if (cfg.data.ok) state.config = cfg.data.config;
       if (px.data.ok) state.proxy = px.data;
     } else if (state.tab === 'network') {
-      const [px, cfg] = await Promise.all([
+      const [px, cfg, nl] = await Promise.all([
         api('/enterprise/api/admin/proxy', 'GET'),
         api('/enterprise/api/admin/config', 'GET'),
+        api('/enterprise/api/admin/netlab/state', 'GET'),
       ]);
       if (cfg.data.ok) {
         state.config = cfg.data.config;
@@ -623,6 +662,21 @@
           password: '',
           clearPassword: false,
         };
+      }
+      if (nl.data.ok) {
+        state.netlabState = nl.data;
+      }
+    } else if (state.tab === 'updates') {
+      const [cfg, upd] = await Promise.all([
+        api('/enterprise/api/admin/config', 'GET'),
+        api('/enterprise/api/admin/update', 'GET'),
+      ]);
+      if (cfg.data.ok) {
+        state.config = cfg.data.config;
+        state.adminTotpEnabled = Boolean(cfg.data.config && cfg.data.config.admin_totp_enabled);
+      }
+      if (upd.data.ok) {
+        state.updateInfo = upd.data;
       }
     } else if (state.tab === 'logs') {
       await fetchLogsOnly();
@@ -695,9 +749,15 @@
       NS.syncOverviewTimer();
     } else if (state.authed && state.tab === 'usage' && state.usageSubTab === 'turns' && NS.syncUsageTurnsTimer) {
       NS.syncUsageTurnsTimer();
+    } else if (state.authed && state.tab === 'network' && NS.syncNetLabTimer) {
+      NS.syncNetLabTimer();
+    } else if (state.authed && state.tab === 'updates' && NS.syncUpdateTimer) {
+      NS.syncUpdateTimer();
     } else {
       stopOverviewTimer();
       stopUsageTurnsTimer();
+      stopNetLabTimer();
+      stopUpdateTimer();
     }
   }
 
@@ -757,10 +817,17 @@
       return;
     }
 
+    const hasUpdateAvail = Boolean(
+      (state.updateInfo && state.updateInfo.update_available) ||
+      (state.overview && state.overview.server_update && state.overview.server_update.update_available)
+    );
+    const curVerLabel = (state.updateInfo && state.updateInfo.current_version)
+      || (state.overview && state.overview.server_update && state.overview.server_update.current_version)
+      || '';
+
     const navList = el('nav', { className: 'ent-nav-list' }, NAV_ITEMS.map(([id, label]) => el('button', {
       className: 'ent-nav-btn' + (state.tab === id ? ' active' : ''),
       'data-nav-id': id,
-      text: label,
       onClick: async () => {
         stopAllPollTimers();
         state.tab = id;
@@ -770,14 +837,17 @@
         syncRouteHash(true);
         await loadTabData();
       },
-    })));
+    }, [
+      el('span', { text: label }),
+      id === 'updates' && hasUpdateAvail ? el('span', { className: 'ent-nav-dot', title: 'Update available' }) : null,
+    ])));
 
     const sidebar = el('aside', { className: 'ent-sidebar' }, [
       el('div', { className: 'ent-sidebar-brand' }, [
         el('div', { className: 'ent-sidebar-logo', text: 'A' }),
         el('div', {}, [
           el('div', { className: 'ent-sidebar-org', text: state.orgName }),
-          el('div', { className: 'ent-sidebar-role', text: 'Enterprise Admin' }),
+          el('div', { className: 'ent-sidebar-role', text: curVerLabel ? `Enterprise v${curVerLabel}` : 'Enterprise Admin' }),
         ]),
       ]),
       navList,
@@ -813,6 +883,7 @@
       if (state.tab === 'usage' && NS.renderUsage) return NS.renderUsage();
       if (state.tab === 'security' && NS.renderSecurity) return NS.renderSecurity();
       if (state.tab === 'network' && NS.renderNetworkProxy) return NS.renderNetworkProxy();
+      if (state.tab === 'updates' && NS.renderUpdates) return NS.renderUpdates();
       if (state.tab === 'logs' && NS.renderLogs) return NS.renderLogs();
       return el('div', { className: 'ent-muted', text: 'Loading view...' });
     };
@@ -897,6 +968,8 @@
     stopLogTimer,
     stopOverviewTimer,
     stopUsageTurnsTimer,
+    stopUpdateTimer,
+    stopNetLabTimer,
     stopAllPollTimers,
     turnRowKey,
     fetchUsageTurns,

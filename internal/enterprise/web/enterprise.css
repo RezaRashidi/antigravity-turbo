@@ -1125,6 +1125,121 @@ progress.ent-progress.err::-moz-progress-bar { background: var(--err); opacity: 
   margin-bottom: 10px;
 }
 
+/* System Updates & NetLab */
+.ent-nav-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ent-nav-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--warn);
+  flex-shrink: 0;
+}
+
+.ent-wrap-anywhere {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ent-code-box {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.ent-prog-wrap {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--track);
+  overflow: hidden;
+}
+
+.ent-prog-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-solid);
+  transition: width 240ms ease;
+}
+
+.ent-prog-bar.ok { background: var(--ok); }
+.ent-prog-bar.warn { background: var(--warn); }
+.ent-prog-bar.err { background: var(--err); }
+
+.ent-netlab-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.ent-netlab-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ent-netlab-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.ent-netlab-val {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.ent-netlab-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.ent-tuning-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.ent-tuning-item {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.ent-tuning-item.changed {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.ent-findings-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text);
+}
+
 @media (max-width: 720px) {
   .ent-user-quota-grid {
     grid-template-columns: 1fr;

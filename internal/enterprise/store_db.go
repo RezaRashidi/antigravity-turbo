@@ -169,6 +169,11 @@ func (s *Store) KeyRing() *KeyRing { return s.keys }
 
 // Close cleanly checkpoints WAL (for server mode) and closes both reader and writer pools.
 func (s *Store) Close() error {
+	return s.CloseWithOptions(true)
+}
+
+// CloseWithOptions closes reader and writer pools; skipTruncateCheckpoint avoids blocking a sibling worker during zero-downtime handoff.
+func (s *Store) CloseWithOptions(truncateCheckpoint bool) error {
 	var firstErr error
 	if s.readerDB != nil {
 		if err := s.readerDB.Close(); err != nil && firstErr == nil {
@@ -176,7 +181,7 @@ func (s *Store) Close() error {
 		}
 	}
 	if s.writerDB != nil {
-		if !s.readOnlyCLI {
+		if !s.readOnlyCLI && truncateCheckpoint {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			_, _ = s.writerDB.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE);")
 			cancel()

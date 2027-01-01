@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/egress"
 	"github.com/tidwall/gjson"
 	"golang.org/x/sync/singleflight"
 )
@@ -50,6 +51,8 @@ type IsolatedUpstreamPool struct {
 	clientMu     sync.RWMutex
 	httpClient   *http.Client
 	proxySummary string
+	resilientNet bool
+	netTuning    *egress.NetworkTuning
 	sf           singleflight.Group
 	rrCounter    atomic.Uint64
 	lastTraffic  atomic.Int64

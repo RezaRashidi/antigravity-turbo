@@ -17,6 +17,7 @@ func (h *Hub) mountNetworkAndLogRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/enterprise/api/admin/logs/clear", h.handleAdminLogsClear)
 	mux.HandleFunc("/enterprise/api/admin/logs/download", h.handleAdminLogsDownload)
 	h.mountQuotaProfileRoutes(mux)
+	h.mountUpdateAndNetLabRoutes(mux)
 }
 
 func (h *Hub) handleAdminOrgUpdate(w http.ResponseWriter, r *http.Request) {

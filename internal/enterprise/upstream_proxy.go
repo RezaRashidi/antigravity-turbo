@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/egress"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"golang.org/x/net/http2"
 )
@@ -103,34 +104,67 @@ func BuildProxyURL(mode, host string, port int, username, password string) (*url
 }
 
 func buildUpstreamHTTPClient(mode, host string, port int, username, password string, responseHeaderTimeout time.Duration) (*http.Client, string, error) {
+	return buildUpstreamHTTPClientWithTuning(mode, host, port, username, password, responseHeaderTimeout, false, nil)
+}
+
+func buildUpstreamHTTPClientWithTuning(mode, host string, port int, username, password string, responseHeaderTimeout time.Duration, resilient bool, tuning *egress.NetworkTuning) (*http.Client, string, error) {
 	pURL, summary, err := BuildProxyURL(mode, host, port, username, password)
 	if err != nil {
 		return nil, "", err
 	}
+	var rawTun egress.NetworkTuning
+	if tuning != nil {
+		rawTun = *tuning
+	}
+	eff := rawTun.Normalized(resilient)
+	dialTimeout := time.Duration(eff.DialTimeoutSec) * time.Second
+	if dialTimeout <= 0 {
+		dialTimeout = 10 * time.Second
+	}
+	tlsTimeout := time.Duration(eff.TLSTimeoutSec) * time.Second
+	if tlsTimeout <= 0 {
+		tlsTimeout = 10 * time.Second
+	}
 	if responseHeaderTimeout <= 0 {
 		responseHeaderTimeout = 300 * time.Second
 	}
+	if hdr := time.Duration(eff.HeaderTimeoutSec) * time.Second; hdr > responseHeaderTimeout {
+		responseHeaderTimeout = hdr
+	}
 	tr := &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		DialContext:           (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext,
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
 		MaxIdleConns:          128,
 		MaxIdleConnsPerHost:   64,
 		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
+		TLSHandshakeTimeout:   tlsTimeout,
 		ExpectContinueTimeout: 1 * time.Second,
 		ResponseHeaderTimeout: responseHeaderTimeout,
 		DisableCompression:    true,
-		ForceAttemptHTTP2:     true,
+		ForceAttemptHTTP2:     !eff.PreferHTTP1,
+	}
+	if eff.PreferHTTP1 {
+		tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 	}
 	if pURL != nil {
 		pFn := func(_ *http.Request) (*url.URL, error) { return pURL, nil }
-		if err := netprobe.ConfigureTransportProxy(tr, pFn, netprobe.SafeDialOptions{Timeout: 12 * time.Second}); err != nil {
+		if err := netprobe.ConfigureTransportProxy(tr, pFn, netprobe.SafeDialOptions{Timeout: dialTimeout}); err != nil {
 			return nil, "", fmt.Errorf("configure proxy transport: %w", err)
 		}
 	}
-	if h2Tr, hErr := http2.ConfigureTransports(tr); hErr == nil && h2Tr != nil {
-		h2Tr.ReadIdleTimeout = 30 * time.Second
-		h2Tr.PingTimeout = 15 * time.Second
+	if !eff.PreferHTTP1 {
+		if h2Tr, hErr := http2.ConfigureTransports(tr); hErr == nil && h2Tr != nil {
+			h2Idle := time.Duration(eff.H2IdleSec) * time.Second
+			if h2Idle <= 0 {
+				h2Idle = 30 * time.Second
+			}
+			h2Ping := time.Duration(eff.H2PingSec) * time.Second
+			if h2Ping <= 0 {
+				h2Ping = 15 * time.Second
+			}
+			h2Tr.ReadIdleTimeout = h2Idle
+			h2Tr.PingTimeout = h2Ping
+		}
 	}
 	return &http.Client{
 		Transport: tr,
@@ -143,21 +177,40 @@ func buildUpstreamHTTPClient(mode, host string, port int, username, password str
 
 // ApplyProxy atomically swaps the live outbound HTTP client used for Google OAuth, refresh, and CloudCode calls.
 func (p *IsolatedUpstreamPool) ApplyProxy(mode, host string, port int, username, password string) (string, error) {
-	cli, summary, err := buildUpstreamHTTPClient(mode, host, port, username, password, 300*time.Second)
+	p.clientMu.RLock()
+	resilient := p.resilientNet
+	tun := p.netTuning
+	p.clientMu.RUnlock()
+	return p.ApplyProxyWithTuning(mode, host, port, username, password, resilient, tun)
+}
+
+// ApplyProxyWithTuning atomically swaps the live outbound HTTP client using both proxy and NetworkTuning parameters.
+func (p *IsolatedUpstreamPool) ApplyProxyWithTuning(mode, host string, port int, username, password string, resilient bool, tuning *egress.NetworkTuning) (string, error) {
+	cli, summary, err := buildUpstreamHTTPClientWithTuning(mode, host, port, username, password, 300*time.Second, resilient, tuning)
 	if err != nil {
 		return "", err
+	}
+	var tunCopy *egress.NetworkTuning
+	if tuning != nil {
+		cp := *tuning
+		tunCopy = &cp
 	}
 	p.clientMu.Lock()
 	old := p.httpClient
 	p.httpClient = cli
 	p.proxySummary = summary
+	p.resilientNet = resilient
+	p.netTuning = tunCopy
 	p.clientMu.Unlock()
 	if old != nil {
 		if tr, ok := old.Transport.(*http.Transport); ok {
 			tr.CloseIdleConnections()
 		}
 	}
-	p.hubLog.Info("proxy", "outbound upstream proxy updated", map[string]any{"proxy": summary})
+	p.hubLog.Info("proxy", "outbound upstream transport updated", map[string]any{
+		"proxy":             summary,
+		"resilient_network": resilient,
+	})
 	return summary, nil
 }
 

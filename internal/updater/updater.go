@@ -32,7 +32,21 @@ const (
 	DefaultVersionURL = "https://raw.githubusercontent.com/" + RepoSlug + "/main/VERSION"
 )
 
+// Options customizes update checks and downloads (for isolated servers with explicit outbound proxies).
+type Options struct {
+	// ProxyURL overrides proxy selection: "" = auto/env, "direct" = no proxy, or http/https/socks5/socks5h URL.
+	ProxyURL string
+	// SkipPatchCheck skips remote patch_versions.json comparison (used by headless Enterprise Hub).
+	SkipPatchCheck bool
+	// SkipLocalRepo skips inspecting a host git checkout (used by isolated Enterprise Hub).
+	SkipLocalRepo bool
+}
+
 func fetchRemoteURLBytes(ctx context.Context, envKey, defaultURL string, maxBytes int64) ([]byte, error) {
+	return fetchRemoteURLBytesWithProxy(ctx, envKey, defaultURL, maxBytes, "")
+}
+
+func fetchRemoteURLBytesWithProxy(ctx context.Context, envKey, defaultURL string, maxBytes int64, proxyURL string) ([]byte, error) {
 	rawURL := strings.TrimSpace(os.Getenv(envKey))
 	if rawURL == "" {
 		if os.Getenv("ANTIGRAVITY_TEST") == "1" {
@@ -52,7 +66,7 @@ func fetchRemoteURLBytes(ctx context.Context, envKey, defaultURL string, maxByte
 	req.Header.Set("User-Agent", "antigravity-turbo/"+version.Current())
 	req.Header.Set("Cache-Control", "no-cache")
 	tr := &http.Transport{}
-	_ = netprobe.ConfigureTransportProxy(tr, netprobe.ResolveProxyFunc(), netprobe.SafeDialOptions{Timeout: 8 * time.Second})
+	_ = netprobe.ConfigureTransportProxy(tr, resolveUpdateProxyFunc(proxyURL), netprobe.SafeDialOptions{Timeout: 8 * time.Second})
 	client := &http.Client{
 		Timeout:       8 * time.Second,
 		Transport:     tr,
@@ -142,6 +156,11 @@ type SelfCheckResult struct {
 
 // CheckSelf checks GitHub Releases, GitHub main/VERSION, remote patch registry, and local git commits.
 func CheckSelf(ctx context.Context) SelfCheckResult {
+	return CheckSelfWithOptions(ctx, Options{})
+}
+
+// CheckSelfWithOptions checks for newer releases using explicit proxy and isolation options.
+func CheckSelfWithOptions(ctx context.Context, opts Options) SelfCheckResult {
 	cur := version.Current()
 	res := SelfCheckResult{CurrentVersion: cur}
 
@@ -153,13 +172,13 @@ func CheckSelf(ctx context.Context) SelfCheckResult {
 		remoteReg map[string]version.PatchMeta
 		wg        sync.WaitGroup
 	)
-	wg.Add(3)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		if os.Getenv("ANTIGRAVITY_TEST") == "1" {
 			return
 		}
-		src := newSafeGitHubSource()
+		src := newSafeGitHubSourceWithProxy(opts.ProxyURL)
 		up, err := selfupdate.NewUpdater(selfupdate.Config{Source: src})
 		if err != nil {
 			relErr = err
@@ -169,12 +188,22 @@ func CheckSelf(ctx context.Context) SelfCheckResult {
 	}()
 	go func() {
 		defer wg.Done()
-		repoVer, _ = FetchRemoteSuiteVersion(ctx)
+		if raw, err := fetchRemoteURLBytesWithProxy(ctx, "ANTIGRAVITY_REMOTE_VERSION_URL", DefaultVersionURL, 1024, opts.ProxyURL); err == nil && len(raw) > 0 {
+			repoVer = strings.TrimPrefix(strings.TrimSpace(string(raw)), "v")
+		}
 	}()
-	go func() {
-		defer wg.Done()
-		remoteReg, _ = FetchRemotePatchRegistry(ctx)
-	}()
+	if !opts.SkipPatchCheck {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if raw, err := fetchRemoteURLBytesWithProxy(ctx, "ANTIGRAVITY_PATCH_REGISTRY_URL", DefaultPatchRegistryURL, 512*1024, opts.ProxyURL); err == nil && len(raw) > 0 {
+				var parsed version.PatchRegistryFile
+				if json.Unmarshal(raw, &parsed) == nil {
+					remoteReg = parsed.Patches
+				}
+			}
+		}()
+	}
 	wg.Wait()
 
 	if found && latest != nil {
@@ -196,33 +225,35 @@ func CheckSelf(ctx context.Context) SelfCheckResult {
 
 	if isVersionGreater(res.LatestVersion, cur) {
 		res.UpdateAvailable = true
-		res.Reason = fmt.Sprintf("Newer GUI version v%s available (current v%s)", res.LatestVersion, cur)
+		res.Reason = fmt.Sprintf("Newer version v%s available (current v%s)", res.LatestVersion, cur)
 		return res
 	}
 
-	if len(remoteReg) > 0 {
+	if !opts.SkipPatchCheck && len(remoteReg) > 0 {
 		embeddedReg, _ := version.LoadPatchRegistry()
 		for id, rm := range remoteReg {
 			em, ok := embeddedReg[id]
 			if !ok || isVersionGreater(rm.Version, em.Version) {
 				res.UpdateAvailable = true
-				res.Reason = fmt.Sprintf("Updated patches (%s v%s) available — update GUI binary", id, rm.Version)
+				res.Reason = fmt.Sprintf("Updated patches (%s v%s) available — update binary", id, rm.Version)
 				return res
 			}
 		}
 	}
 
-	if repoDir := FindSuiteRepoDir(); repoDir != "" {
-		gitCtx, gitCancel := context.WithTimeout(ctx, 5*time.Second)
-		rawHead, err := exec.CommandContext(gitCtx, "git", "-C", repoDir, "rev-parse", "HEAD").Output()
-		gitCancel()
-		if err == nil {
-			head := strings.TrimSpace(string(rawHead))
-			recBytes, recErr := os.ReadFile(filepath.Join(paths.ConfigDir(), ".turbo_installed_commit"))
-			recHead := strings.TrimSpace(string(recBytes))
-			if recErr == nil && recHead != "" && head != "" && head != recHead {
-				res.UpdateAvailable = true
-				res.Reason = "Local repository updated — rebuild/update GUI binary"
+	if !opts.SkipLocalRepo {
+		if repoDir := FindSuiteRepoDir(); repoDir != "" {
+			gitCtx, gitCancel := context.WithTimeout(ctx, 5*time.Second)
+			rawHead, err := exec.CommandContext(gitCtx, "git", "-C", repoDir, "rev-parse", "HEAD").Output()
+			gitCancel()
+			if err == nil {
+				head := strings.TrimSpace(string(rawHead))
+				recBytes, recErr := os.ReadFile(filepath.Join(paths.ConfigDir(), ".turbo_installed_commit"))
+				recHead := strings.TrimSpace(string(recBytes))
+				if recErr == nil && recHead != "" && head != "" && head != recHead {
+					res.UpdateAvailable = true
+					res.Reason = "Local repository updated — rebuild/update GUI binary"
+				}
 			}
 		}
 	}

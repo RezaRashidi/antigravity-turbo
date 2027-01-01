@@ -5,7 +5,11 @@
     const BOTTOM_TOLERANCE_PX = 72;
     const MAX_TRACKED_CHATS = 250;
     const SCROLL_SAVE_ACTION = 'conversation/setConversationScrollPosition';
-    const REATTACH_DELAYS_MS = [32, 140, 380, 800, 1400];
+    const REATTACH_DELAYS_MS = [16, 80, 220, 500, 1000, 1800, 2600];
+    const USER_INTENT_WINDOW_MS = 1200;
+    const HEAL_COOLDOWN_MS = 80;
+    const MAX_CONSECUTIVE_HEALS = 6;
+    const VIEW_SELECTOR = '[data-testid="conversation-view"], [data-testid="subagent-tab-conversation"], [data-testid="side-question-tab-conversation"]';
 
     function findReactFiber(el) {
         if (!el || typeof el !== 'object') return null;
@@ -43,28 +47,29 @@
         // First walk upward (fast path for mounted conversation-view elements).
         let fiber = start;
         let hops = 0;
-        while (fiber && hops < 400) {
+        while (fiber && hops < 500) {
             hops++;
             const s = extractStoreFromFiber(fiber);
             if (s) return s;
             fiber = fiber.return;
         }
-        // Also BFS downward from #root/__reactContainer$ so store is patched BEFORE any chat mounts.
-        const queue = [start];
+        // DFS downward (child before sibling) from #root/__reactContainer$ so <Provider>
+        // near the root is found quickly even when outer sibling trees have hundreds of nodes.
+        const stack = [start];
         const seen = new Set();
         let visited = 0;
-        while (queue.length > 0 && visited < 220) {
-            const cur = queue.shift();
+        while (stack.length > 0 && visited < 4000) {
+            const cur = stack.pop();
             if (!cur || seen.has(cur)) continue;
             seen.add(cur);
             visited++;
             const s = extractStoreFromFiber(cur);
             if (s) return s;
+            if (cur.sibling) stack.push(cur.sibling);
+            if (cur.child) stack.push(cur.child);
             if (cur.stateNode && cur.stateNode.current && !seen.has(cur.stateNode.current)) {
-                queue.push(cur.stateNode.current);
+                stack.push(cur.stateNode.current);
             }
-            if (cur.child) queue.push(cur.child);
-            if (cur.sibling) queue.push(cur.sibling);
         }
         return null;
     }
@@ -100,6 +105,16 @@
         return false;
     }
 
+    function findNativeBottomButton(view, doc) {
+        const sel = '[data-autoscroll-overlay-host] button.agy-scroll-bottom.bottom-4, button.agy-scroll-bottom.bottom-4';
+        const scope = (view && typeof view.querySelector === 'function') ? view : doc;
+        const btn = (scope && typeof scope.querySelector === 'function' ? scope.querySelector(sel) : null) ||
+            (doc && typeof doc.querySelector === 'function' ? doc.querySelector(sel) : null);
+        if (!btn || typeof btn.click !== 'function') return null;
+        if (btn.classList && typeof btn.classList.contains === 'function' && btn.classList.contains('top-4')) return null;
+        return btn;
+    }
+
     function installStreamingScrollFix(win, doc) {
         win = win || (typeof window !== 'undefined' ? window : null);
         doc = doc || (win && win.document) || (typeof document !== 'undefined' ? document : null);
@@ -108,7 +123,7 @@
 
         const wasFollowingByCid = new Map();
         const setFollowing = (cid, val) => {
-            if (!cid || typeof val !== 'boolean') return;
+            if (!cid || cid === 'conversation' || typeof val !== 'boolean') return;
             if (wasFollowingByCid.has(cid)) wasFollowingByCid.delete(cid);
             wasFollowingByCid.set(cid, val);
             if (wasFollowingByCid.size > MAX_TRACKED_CHATS) {
@@ -117,32 +132,148 @@
             }
         };
 
-        // Track every mounted conversation-view viewport (supports split-view & side panels).
-        const trackedByVp = new Map(); // vp -> { cid, view, attrObs, scrollFn, reattachCancel }
+        // Track every mounted conversation-view / subagent / side-question viewport.
+        const trackedByVp = new Map();
         let lastActiveCid = '';
         let patchedStore = null;
         let unsubStore = null;
         let inSubSanitize = false;
 
-        const syncViewport = (cid, vp, rec) => {
-            if (!cid || !vp) return;
-            const following = isViewportFollowingBottom(vp);
-            if (following === null) return;
-            if (rec && rec.reattaching) {
-                if (following === true) {
+        const hasRecentUserIntent = (rec) => {
+            if (!rec) return false;
+            const now = Date.now();
+            return (now - (rec.lastUserUpAt || 0) < USER_INTENT_WINDOW_MS) ||
+                (now - (rec.lastUserPointerAt || 0) < USER_INTENT_WINDOW_MS);
+        };
+
+        const engageNativeBottomFollow = (rec, vp) => {
+            if (!rec || !vp || vp.isConnected === false) return false;
+            const btn = findNativeBottomButton(rec.view, doc);
+            if (btn) {
+                btn.click();
+                return true;
+            }
+            if (typeof vp.scrollTo === 'function') {
+                try {
+                    vp.scrollTo({ top: Number(vp.scrollHeight || 0), behavior: 'instant' });
+                    return true;
+                } catch (_) {}
+            }
+            return false;
+        };
+
+        // Auto-heal Antigravity YO's false auto-scroll detach during live streaming:
+        // YO ignores XO (its own programmatic scrollTo) and never checks user input when
+        // scrollHeight >= prevScrollHeight, so layout/markdown/thinking-block shifts with qa < 0
+        // silently flip overflowAnchor 'none' -> 'auto' without any user wheel/touch/key input.
+        const maybeHealFalseDetach = (cid, vp, rec) => {
+            if (!cid || !vp || !rec || vp.isConnected === false) return false;
+            if (rec.reattaching || rec.userDetached || hasRecentUserIntent(rec)) return false;
+            if (wasFollowingByCid.get(cid) !== true) return false;
+            if (hasActiveSearchJumpAnimation(doc)) return false;
+            const anchor = String((vp.style && vp.style.overflowAnchor) || '').toLowerCase();
+            if (anchor !== 'auto') return false;
+            const ch = Number(vp.clientHeight || 0);
+            const sh = Number(vp.scrollHeight || 0);
+            if (ch <= 0 || sh <= ch + 4) return false;
+            const now = Date.now();
+            if (now - (rec.lastHealAt || 0) < HEAL_COOLDOWN_MS) return true;
+            if ((rec.consecutiveHeals || 0) >= MAX_CONSECUTIVE_HEALS) return false;
+            rec.lastHealAt = now;
+            rec.consecutiveHeals = (rec.consecutiveHeals || 0) + 1;
+            const didEngage = engageNativeBottomFollow(rec, vp);
+            if (didEngage) {
+                // Re-verify on next frame in case V4b/YO flips anchor back before paint.
+                if (rec.healTimer) { clearTimeout(rec.healTimer); rec.healTimer = null; }
+                rec.healTimer = setTimeout(() => {
+                    rec.healTimer = null;
+                    if (!trackedByVp.has(vp) || vp.isConnected === false || rec.userDetached || hasRecentUserIntent(rec)) return;
+                    const aNow = String((vp.style && vp.style.overflowAnchor) || '').toLowerCase();
+                    if (aNow === 'none') {
+                        rec.consecutiveHeals = 0;
+                        return;
+                    }
+                    const dNow = Number(vp.scrollHeight || 0) - Number(vp.scrollTop || 0) - Number(vp.clientHeight || 0);
+                    if (aNow === 'auto' && dNow > 4 && (rec.consecutiveHeals || 0) < MAX_CONSECUTIVE_HEALS) {
+                        rec.consecutiveHeals = (rec.consecutiveHeals || 0) + 1;
+                        engageNativeBottomFollow(rec, vp);
+                    }
+                }, 120);
+            }
+            return didEngage;
+        };
+
+        const syncViewport = (cid, vp, rec, reason) => {
+            if (!cid || cid === 'conversation' || !vp) return;
+            const anchor = String((vp.style && vp.style.overflowAnchor) || '').toLowerCase();
+            const ch = Number(vp.clientHeight || 0);
+            const sh = Number(vp.scrollHeight || 0);
+            const st = Number(vp.scrollTop || 0);
+            const dist = sh - st - ch;
+
+            if (anchor === 'none') {
+                rec && (rec.seenFollowingNone = true);
+                rec && (rec.userDetached = false);
+                rec && (rec.consecutiveHeals = 0);
+                if (rec && rec.reattaching) {
                     if (rec.reattachCancel) { try { rec.reattachCancel(); } catch (_) {} }
                     rec.reattachCancel = null;
                     rec.reattaching = false;
-                    setFollowing(cid, true);
                 }
+                setFollowing(cid, true);
+                rec && (rec.lastScrollTop = st);
                 return;
             }
+
+            const following = isViewportFollowingBottom(vp);
+            if (following === null) return;
+
+            if (rec && rec.reattaching) {
+                if (following === true) {
+                    // Keep reattach active until overflowAnchor === 'none' so V4b's 2s timer cannot jump back.
+                    setFollowing(cid, true);
+                }
+                rec.lastScrollTop = st;
+                return;
+            }
+
+            // Detect user scroll-up from pointer/touch/scrollbar drag (scrollTop dropped right after pointer interaction).
+            if (rec && rec.lastScrollTop !== null && st < rec.lastScrollTop - 2 && hasRecentUserIntent(rec)) {
+                rec.userDetached = true;
+                setFollowing(cid, false);
+                rec.lastScrollTop = st;
+                return;
+            }
+
+            // If we were actively following bottom (saw overflowAnchor='none') and it flipped to 'auto'
+            // with NO user upward gesture, heal YO's false detach instead of losing auto-scroll.
+            if (rec && anchor === 'auto' && rec.seenFollowingNone && wasFollowingByCid.get(cid) === true && !rec.userDetached && !hasRecentUserIntent(rec)) {
+                if (maybeHealFalseDetach(cid, vp, rec)) {
+                    rec.lastScrollTop = st;
+                    return;
+                }
+            }
+
+            // If user explicitly scrolled back down to the bottom while YO stayed stuck at overflowAnchor='auto'
+            // (happens when content grows on the same frame as user's downward scroll), re-engage native auto-scroll.
+            if (rec && anchor === 'auto' && reason === 'user_down' && sh > ch + 4 && dist <= BOTTOM_TOLERANCE_PX && !rec.userDetached) {
+                rec.consecutiveHeals = 0;
+                setFollowing(cid, true);
+                engageNativeBottomFollow(rec, vp);
+                rec.lastScrollTop = st;
+                return;
+            }
+
+            if (following === false && rec && !rec.userDetached && anchor === 'auto' && !rec.seenFollowingNone) {
+                rec.userDetached = true;
+            }
             setFollowing(cid, following);
+            if (rec) rec.lastScrollTop = st;
         };
 
         const sanitizeActionPayload = (payload) => {
             const cid = String(payload.cascadeId || payload.conversationId || payload.id || lastActiveCid || '').trim();
-            if (!cid) return null;
+            if (!cid || cid === 'conversation') return null;
             const trackedFollow = wasFollowingByCid.get(cid);
             // Rewrite whenever user was following bottom (both streaming AND idle-at-bottom so
             // new steps arriving while away never restore stale scrollTop via totalStepsLength mismatch).
@@ -235,12 +366,21 @@
 
         const triggerDomReattachFallback = (cid, vp, view, rec) => {
             if (!cid || !vp || wasFollowingByCid.get(cid) !== true) return () => {};
-            if (rec) rec.reattaching = true;
+            if (rec) {
+                rec.reattaching = true;
+                rec.userDetached = false;
+            }
             let canceled = false;
             const timers = [];
+            let resizeObs = null;
+
             const onKeyDown = (e) => {
                 const k = e && e.key;
-                if (k === 'ArrowUp' || k === 'PageUp' || k === 'Home') onUserInput();
+                if (k === 'ArrowUp' || k === 'PageUp' || k === 'Home') onUserInput(e);
+            };
+            const onWheel = (e) => {
+                if (e && typeof e.deltaY === 'number' && e.deltaY > 0) return;
+                onUserInput(e);
             };
             const cancel = (fromUser) => {
                 if (canceled) return;
@@ -248,48 +388,72 @@
                 if (rec) rec.reattaching = false;
                 for (let i = 0; i < timers.length; i++) clearTimeout(timers[i]);
                 timers.length = 0;
+                if (resizeObs) { try { resizeObs.disconnect(); } catch (_) {} resizeObs = null; }
                 if (typeof vp.removeEventListener === 'function') {
-                    for (const evName of ['wheel', 'touchstart', 'pointerdown']) {
+                    try { vp.removeEventListener('wheel', onWheel); } catch (_) {}
+                    for (const evName of ['touchstart', 'pointerdown']) {
                         try { vp.removeEventListener(evName, onUserInput); } catch (_) {}
                     }
                     try { vp.removeEventListener('keydown', onKeyDown); } catch (_) {}
                 }
-                if (fromUser) syncViewport(cid, vp, rec);
+                if (fromUser) {
+                    if (rec) {
+                        rec.lastUserUpAt = Date.now();
+                        rec.userDetached = true;
+                    }
+                    setFollowing(cid, false);
+                }
             };
             const onUserInput = () => cancel(true);
             if (typeof vp.addEventListener === 'function') {
-                for (const evName of ['wheel', 'touchstart', 'pointerdown']) {
+                try { vp.addEventListener('wheel', onWheel, { passive: true }); } catch (_) {}
+                for (const evName of ['touchstart', 'pointerdown']) {
                     try { vp.addEventListener(evName, onUserInput, { passive: true, once: true }); } catch (_) {}
                 }
                 try { vp.addEventListener('keydown', onKeyDown, { passive: true }); } catch (_) {}
             }
-            const findBottomButton = () => {
-                const sel = '[data-autoscroll-overlay-host] button.agy-scroll-bottom.bottom-4, button.agy-scroll-bottom.bottom-4';
-                const scope = (view && typeof view.querySelector === 'function') ? view : doc;
-                const btn = scope.querySelector(sel) || doc.querySelector(sel);
-                if (!btn || typeof btn.click !== 'function') return null;
-                if (btn.classList && typeof btn.classList.contains === 'function' && btn.classList.contains('top-4')) return null;
-                return btn;
-            };
+
+            let clickAttempts = 0;
             const runCheck = (isLast) => {
                 try {
                     if (canceled || vp.isConnected === false || !trackedByVp.has(vp)) return;
                     if (wasFollowingByCid.get(cid) !== true) { cancel(false); return; }
                     if (hasActiveSearchJumpAnimation(doc)) { cancel(false); return; }
                     const anchor = String((vp.style && vp.style.overflowAnchor) || '').toLowerCase();
-                    if (anchor === 'none') { cancel(false); return; }
-                    const dist = Number(vp.scrollHeight || 0) - Number(vp.scrollTop || 0) - Number(vp.clientHeight || 0);
-                    if (anchor === 'auto' && dist > BOTTOM_TOLERANCE_PX) {
-                        const btn = findBottomButton();
+                    if (anchor === 'none') {
+                        if (rec) rec.seenFollowingNone = true;
+                        cancel(false);
+                        return;
+                    }
+                    const ch = Number(vp.clientHeight || 0);
+                    const sh = Number(vp.scrollHeight || 0);
+                    const dist = sh - Number(vp.scrollTop || 0) - ch;
+                    if (anchor === 'auto' && ch > 0 && sh > ch + 4 && dist > 4) {
+                        const btn = findNativeBottomButton(view, doc);
                         if (btn) {
+                            clickAttempts++;
                             btn.click();
-                            cancel(false);
-                            return;
+                            // In real DOM, btn.click() triggers YO.forceScrollToBottom() -> overflowAnchor='none'.
+                            // Keep timers alive if anchor is still 'auto' (e.g. V4b 2s restore still running),
+                            // but stop after repeated attempts if followDisabled genuinely keeps anchor='auto'.
+                            const postAnchor = String((vp.style && vp.style.overflowAnchor) || '').toLowerCase();
+                            if (postAnchor === 'none' || clickAttempts >= 4) {
+                                cancel(false);
+                                return;
+                            }
                         }
                     }
                     if (isLast) cancel(false);
                 } catch (_) {}
             };
+
+            if (typeof win.ResizeObserver === 'function') {
+                try {
+                    resizeObs = new win.ResizeObserver(() => runCheck(false));
+                    resizeObs.observe(vp);
+                    if (vp.firstElementChild) resizeObs.observe(vp.firstElementChild);
+                } catch (_) {}
+            }
             if (typeof win.requestAnimationFrame === 'function') {
                 win.requestAnimationFrame(() => win.requestAnimationFrame(() => runCheck(false)));
             }
@@ -303,10 +467,18 @@
         const detachOne = (vp) => {
             const rec = trackedByVp.get(vp);
             if (!rec) return;
+            if (rec.healTimer) { clearTimeout(rec.healTimer); rec.healTimer = null; }
+            if (rec.downTimer) { clearTimeout(rec.downTimer); rec.downTimer = null; }
             if (rec.reattachCancel) { try { rec.reattachCancel(); } catch (_) {} }
             if (rec.attrObs) { try { rec.attrObs.disconnect(); } catch (_) {} }
-            if (rec.scrollFn && typeof vp.removeEventListener === 'function') {
-                try { vp.removeEventListener('scroll', rec.scrollFn); } catch (_) {}
+            if (rec.resizeObs) { try { rec.resizeObs.disconnect(); } catch (_) {} }
+            if (typeof vp.removeEventListener === 'function') {
+                if (rec.scrollFn) { try { vp.removeEventListener('scroll', rec.scrollFn); } catch (_) {} }
+                if (rec.wheelFn) { try { vp.removeEventListener('wheel', rec.wheelFn, true); } catch (_) {} }
+                if (rec.touchStartFn) { try { vp.removeEventListener('touchstart', rec.touchStartFn, true); } catch (_) {} }
+                if (rec.touchMoveFn) { try { vp.removeEventListener('touchmove', rec.touchMoveFn, true); } catch (_) {} }
+                if (rec.pointerDownFn) { try { vp.removeEventListener('pointerdown', rec.pointerDownFn, true); } catch (_) {} }
+                if (rec.keyDownFn) { try { vp.removeEventListener('keydown', rec.keyDownFn, true); } catch (_) {} }
             }
             trackedByVp.delete(vp);
         };
@@ -315,7 +487,7 @@
             try {
                 let views = [];
                 if (typeof doc.querySelectorAll === 'function') {
-                    views = Array.from(doc.querySelectorAll('[data-testid="conversation-view"]'));
+                    views = Array.from(doc.querySelectorAll(VIEW_SELECTOR));
                 }
                 if (views.length === 0 && typeof doc.querySelector === 'function') {
                     const single = doc.querySelector('[data-testid="conversation-view"]');
@@ -327,32 +499,121 @@
                 for (let i = 0; i < views.length; i++) {
                     const view = views[i];
                     if (!view) continue;
-                    const cid = String((typeof view.getAttribute === 'function' ? view.getAttribute('data-cascade-id') : '') || (view.dataset && view.dataset.cascadeId) || '').trim();
+                    const rawCid = String((typeof view.getAttribute === 'function' ? view.getAttribute('data-cascade-id') : '') || (view.dataset && view.dataset.cascadeId) || '').trim();
+                    const cid = rawCid && rawCid !== 'conversation' ? rawCid : '';
                     const vp = typeof view.querySelector === 'function' ? view.querySelector('[data-testid="autoscroll-viewport"]') : null;
                     if (!vp) continue;
                     liveVps.add(vp);
                     if (cid) lastActiveCid = cid;
                     const existing = trackedByVp.get(vp);
                     if (existing && existing.cid === cid) {
-                        syncViewport(cid, vp, existing);
+                        syncViewport(cid, vp, existing, 'rebind');
                         continue;
                     }
                     const prevFollowing = cid ? wasFollowingByCid.get(cid) : undefined;
                     if (existing) detachOne(vp);
-                    const rec = { cid, view, attrObs: null, scrollFn: null, reattachCancel: null, reattaching: false };
+                    const rec = {
+                        cid,
+                        view,
+                        attrObs: null,
+                        resizeObs: null,
+                        scrollFn: null,
+                        wheelFn: null,
+                        touchStartFn: null,
+                        touchMoveFn: null,
+                        pointerDownFn: null,
+                        keyDownFn: null,
+                        reattachCancel: null,
+                        reattaching: false,
+                        userDetached: false,
+                        seenFollowingNone: false,
+                        lastUserUpAt: 0,
+                        lastUserPointerAt: 0,
+                        lastTouchY: null,
+                        lastScrollTop: null,
+                        lastHealAt: 0,
+                        consecutiveHeals: 0,
+                        healTimer: null,
+                        downTimer: null,
+                    };
                     if (typeof win.MutationObserver === 'function') {
-                        rec.attrObs = new win.MutationObserver(() => syncViewport(rec.cid, vp, rec));
+                        rec.attrObs = new win.MutationObserver(() => syncViewport(rec.cid, vp, rec, 'attr'));
                         rec.attrObs.observe(vp, { attributes: true, attributeFilter: ['style'] });
                     }
-                    rec.scrollFn = () => syncViewport(rec.cid, vp, rec);
+                    if (typeof win.ResizeObserver === 'function') {
+                        try {
+                            rec.resizeObs = new win.ResizeObserver(() => {
+                                if (!rec.cid || rec.reattaching || rec.userDetached || hasRecentUserIntent(rec)) return;
+                                const a = String((vp.style && vp.style.overflowAnchor) || '').toLowerCase();
+                                if (a === 'auto' && rec.seenFollowingNone && wasFollowingByCid.get(rec.cid) === true) {
+                                    maybeHealFalseDetach(rec.cid, vp, rec);
+                                }
+                            });
+                            if (vp.firstElementChild) rec.resizeObs.observe(vp.firstElementChild);
+                        } catch (_) {}
+                    }
+                    rec.scrollFn = () => syncViewport(rec.cid, vp, rec, 'scroll');
+                    rec.wheelFn = (e) => {
+                        const dy = e && typeof e.deltaY === 'number' ? e.deltaY : -1;
+                        if (dy < 0) {
+                            rec.lastUserUpAt = Date.now();
+                            rec.userDetached = true;
+                            setFollowing(rec.cid, false);
+                        } else if (dy > 0) {
+                            rec.userDetached = false;
+                            if (rec.downTimer) clearTimeout(rec.downTimer);
+                            rec.downTimer = setTimeout(() => {
+                                rec.downTimer = null;
+                                if (trackedByVp.has(vp)) syncViewport(rec.cid, vp, rec, 'user_down');
+                            }, 32);
+                        }
+                    };
+                    rec.touchStartFn = (e) => {
+                        rec.lastUserPointerAt = Date.now();
+                        rec.lastTouchY = (e && e.touches && e.touches[0]) ? e.touches[0].clientY : null;
+                    };
+                    rec.touchMoveFn = (e) => {
+                        const y = (e && e.touches && e.touches[0]) ? e.touches[0].clientY : null;
+                        if (y !== null && rec.lastTouchY !== null) {
+                            if (y - rec.lastTouchY > 6) {
+                                // Swiping finger down scrolls viewport UP.
+                                rec.lastUserUpAt = Date.now();
+                                rec.userDetached = true;
+                                setFollowing(rec.cid, false);
+                            } else if (rec.lastTouchY - y > 6) {
+                                rec.userDetached = false;
+                            }
+                            rec.lastTouchY = y;
+                        }
+                    };
+                    rec.pointerDownFn = () => {
+                        rec.lastUserPointerAt = Date.now();
+                    };
+                    rec.keyDownFn = (e) => {
+                        const k = e && e.key;
+                        if (k === 'ArrowUp' || k === 'PageUp' || k === 'Home' || (k === ' ' && e.shiftKey)) {
+                            rec.lastUserUpAt = Date.now();
+                            rec.userDetached = true;
+                            setFollowing(rec.cid, false);
+                        } else if (k === 'End') {
+                            rec.userDetached = false;
+                            setFollowing(rec.cid, true);
+                        }
+                    };
                     if (typeof vp.addEventListener === 'function') {
                         vp.addEventListener('scroll', rec.scrollFn, { passive: true });
+                        vp.addEventListener('wheel', rec.wheelFn, { passive: true, capture: true });
+                        vp.addEventListener('touchstart', rec.touchStartFn, { passive: true, capture: true });
+                        vp.addEventListener('touchmove', rec.touchMoveFn, { passive: true, capture: true });
+                        vp.addEventListener('pointerdown', rec.pointerDownFn, { passive: true, capture: true });
+                        vp.addEventListener('keydown', rec.keyDownFn, { passive: true, capture: true });
                     }
                     trackedByVp.set(vp, rec);
                     if (prevFollowing === true) {
+                        rec.seenFollowingNone = true;
                         rec.reattachCancel = triggerDomReattachFallback(cid, vp, view, rec);
                     } else {
-                        syncViewport(cid, vp, rec);
+                        syncViewport(cid, vp, rec, 'mount');
                     }
                 }
                 // Detach viewports that left the DOM (without overwriting last known following state).
@@ -361,6 +622,25 @@
                 });
             } catch (_) {}
         };
+
+        // Track clicks on Antigravity's custom overlay scrollbar track so dragging the thumb
+        // is always treated as intentional user scrolling, and lazily patch Redux store before switching chats.
+        const onDocPointerDown = (e) => {
+            if (!patchedStore) tryPatchStoreEarly(null);
+            try {
+                const target = e && e.target;
+                const track = target && typeof target.closest === 'function'
+                    ? target.closest('[data-overlay-scrollbar-track]')
+                    : null;
+                if (track) {
+                    const now = Date.now();
+                    trackedByVp.forEach((rec) => { rec.lastUserPointerAt = now; });
+                }
+            } catch (_) {}
+        };
+        if (typeof doc.addEventListener === 'function') {
+            try { doc.addEventListener('pointerdown', onDocPointerDown, { passive: true, capture: true }); } catch (_) {}
+        }
 
         // Early boot store-patch retries so store.dispatch is wrapped before the first chat mounts.
         const bootTimers = [];
@@ -400,6 +680,9 @@
                 if (domTimer) { clearTimeout(domTimer); domTimer = null; }
                 if (rootObs) { try { rootObs.disconnect(); } catch (_) {} rootObs = null; }
                 if (unsubStore) { try { unsubStore(); } catch (_) {} unsubStore = null; }
+                if (typeof doc.removeEventListener === 'function') {
+                    try { doc.removeEventListener('pointerdown', onDocPointerDown, true); } catch (_) {}
+                }
                 Array.from(trackedByVp.keys()).forEach(detachOne);
                 delete win.__agyScrollFixInstalled;
             },

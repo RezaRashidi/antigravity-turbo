@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/egress"
 )
 
 // Sentinel errors returned by Enterprise Hub services.
@@ -179,49 +181,51 @@ func DefaultBoostPolicy() BoostPolicy {
 
 // Config holds server-level Enterprise Hub configuration persisted in enterprise_config.
 type Config struct {
-	Enabled               bool           `json:"enabled"`
-	OrgName               string         `json:"org_name"`
-	BindIP                string         `json:"bind_ip"`
-	Port                  int            `json:"port"`
-	AdminBindIP           string         `json:"admin_bind_ip,omitempty"`
-	AdminPort             int            `json:"admin_port,omitempty"`
-	PublicURL             string         `json:"public_url"`
-	TLSCertFile           string         `json:"tls_cert_file,omitempty"`
-	TLSKeyFile            string         `json:"tls_key_file,omitempty"`
-	AllowInsecureHTTPLAN  bool           `json:"allow_insecure_http_lan,omitempty"`
-	TrustedProxyCIDRs     []string       `json:"trusted_proxy_cidrs"`
-	AdminAllowedCIDRs     []string       `json:"admin_allowed_cidrs"`
-	AdminUsername         string         `json:"admin_username"`
-	AdminPassHash         string         `json:"-"`
-	AdminTOTPSecretEnc    string         `json:"-"`
-	AdminTOTPEnabled      bool           `json:"admin_totp_enabled"`
-	AdminLastTOTPStep     int64          `json:"-"`
-	AdminRecoveryHashes   []string       `json:"-"`
-	AdminMustSetup2FA     bool           `json:"admin_must_setup_2fa"`
-	UpstreamMode          string         `json:"upstream_mode"` // "pinned", "pool_failover", "pool_distribute"
-	UpstreamAccounts      []string       `json:"upstream_accounts"`
-	ProxyMode             string         `json:"proxy_mode,omitempty"` // "direct", "socks5", "http"
-	ProxyHost             string         `json:"proxy_host,omitempty"`
-	ProxyPort             int            `json:"proxy_port,omitempty"`
-	ProxyUsername         string         `json:"proxy_username,omitempty"`
-	ProxyHasPassword      bool           `json:"proxy_has_password,omitempty"`
-	LogLevel              string         `json:"log_level,omitempty"`
-	GlobalMaxStreams      int            `json:"global_max_concurrent_streams"`
-	MaxStreamsPerUpstream int            `json:"max_streams_per_upstream,omitempty"`
-	UpstreamUserAgent     string         `json:"upstream_user_agent,omitempty"`
-	LearnedClientUA       string         `json:"learned_client_ua,omitempty"`
-	MaxRequestBodyMB      int            `json:"max_request_body_mb"`
-	MaxStreamDurationSec  int            `json:"max_stream_duration_sec"`
-	LedgerRetentionDays   int            `json:"ledger_retention_days"`
-	AdminSessionIdleHours int            `json:"admin_session_idle_hours"`
-	AdminSessionMaxDays   int            `json:"admin_session_max_days"`
-	WeeklyResetMode       string         `json:"weekly_reset_mode"` // "auto", "sync_upstream", "primary_anchor", "account_affinity", "rolling_7d"
-	Sync5hWithUpstream    bool           `json:"sync_5h_with_upstream"`
-	MaxTokenSubnets       int            `json:"max_token_subnets"` // 0 = alert only, >0 = reject when exceeded
-	WebhookAlertURL       string         `json:"webhook_alert_url,omitempty"`
-	Baseline              BaselinePolicy `json:"baseline_policy"`
-	Boost                 BoostPolicy    `json:"boost_policy"`
-	UpdatedAt             time.Time      `json:"updated_at"`
+	Enabled               bool                  `json:"enabled"`
+	OrgName               string                `json:"org_name"`
+	BindIP                string                `json:"bind_ip"`
+	Port                  int                   `json:"port"`
+	AdminBindIP           string                `json:"admin_bind_ip,omitempty"`
+	AdminPort             int                   `json:"admin_port,omitempty"`
+	PublicURL             string                `json:"public_url"`
+	TLSCertFile           string                `json:"tls_cert_file,omitempty"`
+	TLSKeyFile            string                `json:"tls_key_file,omitempty"`
+	AllowInsecureHTTPLAN  bool                  `json:"allow_insecure_http_lan,omitempty"`
+	TrustedProxyCIDRs     []string              `json:"trusted_proxy_cidrs"`
+	AdminAllowedCIDRs     []string              `json:"admin_allowed_cidrs"`
+	AdminUsername         string                `json:"admin_username"`
+	AdminPassHash         string                `json:"-"`
+	AdminTOTPSecretEnc    string                `json:"-"`
+	AdminTOTPEnabled      bool                  `json:"admin_totp_enabled"`
+	AdminLastTOTPStep     int64                 `json:"-"`
+	AdminRecoveryHashes   []string              `json:"-"`
+	AdminMustSetup2FA     bool                  `json:"admin_must_setup_2fa"`
+	UpstreamMode          string                `json:"upstream_mode"` // "pinned", "pool_failover", "pool_distribute"
+	UpstreamAccounts      []string              `json:"upstream_accounts"`
+	ProxyMode             string                `json:"proxy_mode,omitempty"` // "direct", "socks5", "http"
+	ProxyHost             string                `json:"proxy_host,omitempty"`
+	ProxyPort             int                   `json:"proxy_port,omitempty"`
+	ProxyUsername         string                `json:"proxy_username,omitempty"`
+	ProxyHasPassword      bool                  `json:"proxy_has_password,omitempty"`
+	ResilientNetwork      bool                  `json:"resilient_network,omitempty"`
+	NetworkTuning         *egress.NetworkTuning `json:"network_tuning,omitempty"`
+	LogLevel              string                `json:"log_level,omitempty"`
+	GlobalMaxStreams      int                   `json:"global_max_concurrent_streams"`
+	MaxStreamsPerUpstream int                   `json:"max_streams_per_upstream,omitempty"`
+	UpstreamUserAgent     string                `json:"upstream_user_agent,omitempty"`
+	LearnedClientUA       string                `json:"learned_client_ua,omitempty"`
+	MaxRequestBodyMB      int                   `json:"max_request_body_mb"`
+	MaxStreamDurationSec  int                   `json:"max_stream_duration_sec"`
+	LedgerRetentionDays   int                   `json:"ledger_retention_days"`
+	AdminSessionIdleHours int                   `json:"admin_session_idle_hours"`
+	AdminSessionMaxDays   int                   `json:"admin_session_max_days"`
+	WeeklyResetMode       string                `json:"weekly_reset_mode"` // "auto", "sync_upstream", "primary_anchor", "account_affinity", "rolling_7d"
+	Sync5hWithUpstream    bool                  `json:"sync_5h_with_upstream"`
+	MaxTokenSubnets       int                   `json:"max_token_subnets"` // 0 = alert only, >0 = reject when exceeded
+	WebhookAlertURL       string                `json:"webhook_alert_url,omitempty"`
+	Baseline              BaselinePolicy        `json:"baseline_policy"`
+	Boost                 BoostPolicy           `json:"boost_policy"`
+	UpdatedAt             time.Time             `json:"updated_at"`
 }
 
 // DefaultConfig returns secure Internet-ready defaults (loopback bind, trusted loopback proxy, 2FA required).

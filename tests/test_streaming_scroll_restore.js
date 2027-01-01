@@ -321,3 +321,132 @@ test('Tier 2 survives programmatic V4b restore scroll events, cancels on user wh
     assert.equal(api.wasFollowingByCid.get('chat-restore-race'), false, 'user wheel must update following state to false');
     api.dispose();
 });
+
+test('Auto-heals YO false detach during live streaming when zero user input occurred, but respects real wheel-up', () => {
+    const store = { getState() { return { conversation: { scrollPositions: {} } }; }, dispatch(a) { return a; } };
+    const listeners = {};
+    const vp = {
+        isConnected: true,
+        style: { overflowAnchor: 'none' },
+        scrollTop: 2400,
+        scrollHeight: 3000,
+        clientHeight: 600,
+        addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+        removeEventListener(ev, fn) {
+            if (!listeners[ev]) return;
+            const i = listeners[ev].indexOf(fn);
+            if (i >= 0) listeners[ev].splice(i, 1);
+        },
+        emit(ev, payload) { (listeners[ev] || []).slice().forEach((fn) => fn(payload)); },
+    };
+    const scrollBtn = {
+        clicks: 0,
+        click() {
+            this.clicks++;
+            vp.style.overflowAnchor = 'none';
+            vp.scrollTop = vp.scrollHeight - vp.clientHeight;
+        },
+    };
+    const view = {
+        dataset: { cascadeId: 'chat-live-stream' },
+        getAttribute(k) { return k === 'data-cascade-id' ? 'chat-live-stream' : null; },
+        querySelector(sel) {
+            if (sel.includes('autoscroll-viewport')) return vp;
+            if (sel.includes('agy-scroll-bottom')) return scrollBtn;
+            return null;
+        },
+        __reactFiber$test: { memoizedProps: {}, return: { memoizedProps: { value: { store } }, return: null } },
+    };
+    const doc = {
+        body: {},
+        documentElement: {},
+        querySelector(sel) {
+            if (sel.includes('conversation-view')) return view;
+            if (sel.includes('agy-scroll-bottom')) return scrollBtn;
+            return null;
+        },
+        querySelectorAll(sel) { return sel.includes('conversation-view') ? [view] : []; },
+    };
+    let attrCallback = null;
+    class FakeMutationObserver {
+        constructor(cb) { this.cb = cb; }
+        observe(target, opts) {
+            if (target === vp && opts && opts.attributeFilter && opts.attributeFilter.includes('style')) {
+                attrCallback = this.cb;
+            }
+        }
+        disconnect() {}
+    }
+    const win = { document: doc, MutationObserver: FakeMutationObserver };
+    const api = installStreamingScrollFix(win, doc);
+    assert.equal(api.wasFollowingByCid.get('chat-live-stream'), true);
+
+    // 1. Simulate Antigravity YO falsely flipping overflowAnchor to 'auto' mid-stream without user input
+    vp.style.overflowAnchor = 'auto';
+    vp.scrollHeight = 3300;
+    vp.scrollTop = 2390;
+    attrCallback();
+    assert.equal(scrollBtn.clicks, 1, 'false YO detach with zero user input must trigger native re-attach');
+    assert.equal(vp.style.overflowAnchor, 'none');
+    assert.equal(api.wasFollowingByCid.get('chat-live-stream'), true);
+
+    // 2. Now simulate real user scrolling UP with mouse wheel (deltaY < 0): MUST NOT auto-heal!
+    vp.emit('wheel', { deltaY: -120 });
+    vp.style.overflowAnchor = 'auto';
+    vp.scrollTop = 1800;
+    attrCallback();
+    assert.equal(scrollBtn.clicks, 1, 'intentional user wheel-up must NEVER be fought or auto-healed');
+    assert.equal(api.wasFollowingByCid.get('chat-live-stream'), false);
+    api.dispose();
+});
+
+test('Deep React tree (>250 siblings) finds Redux store via DFS and ignores placeholder cascadeId="conversation"', () => {
+    const dispatched = [];
+    const store = {
+        getState() { return { conversation: { scrollPositions: {} } }; },
+        dispatch(action) { dispatched.push(action); return action; },
+    };
+    // Build a wide 300-sibling branch that would starve a 220-node BFS, with Provider deep on child branch.
+    let sib = null;
+    for (let i = 0; i < 300; i++) {
+        sib = { memoizedProps: {}, child: null, sibling: sib };
+    }
+    const providerFiber = { memoizedProps: { store }, child: null, sibling: null };
+    const rootEl = {
+        __reactContainer$deep: {
+            child: { memoizedProps: {}, child: providerFiber, sibling: sib },
+            sibling: null,
+        },
+    };
+    const subVp = {
+        isConnected: true,
+        style: { overflowAnchor: 'none' },
+        scrollTop: 500,
+        scrollHeight: 1100,
+        clientHeight: 600,
+        addEventListener() {},
+        removeEventListener() {},
+    };
+    const subView = {
+        dataset: { cascadeId: 'subagent-cid-1' },
+        getAttribute(k) { return k === 'data-cascade-id' ? 'subagent-cid-1' : null; },
+        querySelector(sel) { return sel.includes('autoscroll-viewport') ? subVp : null; },
+    };
+    const placeholderView = {
+        dataset: { cascadeId: 'conversation' },
+        getAttribute(k) { return k === 'data-cascade-id' ? 'conversation' : null; },
+        querySelector(sel) { return sel.includes('autoscroll-viewport') ? { isConnected: true, style: { overflowAnchor: 'none' }, scrollTop: 0, scrollHeight: 600, clientHeight: 600, addEventListener() {}, removeEventListener() {} } : null; },
+    };
+    const doc = {
+        body: {},
+        documentElement: {},
+        getElementById(id) { return id === 'root' ? rootEl : null; },
+        querySelector() { return null; },
+        querySelectorAll(sel) { return sel.includes('subagent-tab-conversation') ? [placeholderView, subView] : []; },
+    };
+    const api = installStreamingScrollFix({ document: doc }, doc);
+    assert.equal(store.__agyScrollFixDispatchWrapped, true, 'DFS must find store past >250 siblings');
+    assert.equal(api.wasFollowingByCid.has('conversation'), false, 'placeholder cascadeId must be ignored');
+    assert.equal(api.wasFollowingByCid.get('subagent-cid-1'), true, 'subagent-tab-conversation viewport must be tracked');
+    api.dispose();
+});

@@ -157,6 +157,76 @@ func customEndpointSlotOffset(cs *accounts.CachedStore, target *accounts.RawAcco
 	return 0
 }
 
+func buildProviderTieredModelIDs(provider string, sortedIDs []string, models map[string]any) map[string][]string {
+	if len(sortedIDs) == 0 {
+		return nil
+	}
+	pickUnique := func(preferred ...string) []string {
+		var out []string
+		seen := map[string]bool{}
+		for _, id := range preferred {
+			if id == "" || seen[id] {
+				continue
+			}
+			if _, exists := models[id]; !exists {
+				continue
+			}
+			seen[id] = true
+			out = append(out, id)
+		}
+		if len(out) == 0 {
+			out = append(out, sortedIDs[0])
+		}
+		return out
+	}
+	findFirst := func(pred func(string) bool) string {
+		for _, id := range sortedIDs {
+			if pred(strings.ToLower(id)) {
+				return id
+			}
+		}
+		return ""
+	}
+	switch provider {
+	case "codex_oauth", "codex", "openai_api_key":
+		miniLow := findFirst(func(s string) bool {
+			return (strings.Contains(s, "mini") || strings.Contains(s, "nano")) && strings.HasSuffix(s, "-low")
+		})
+		anyLow := findFirst(func(s string) bool { return strings.HasSuffix(s, "-low") })
+		miniMed := findFirst(func(s string) bool {
+			return (strings.Contains(s, "mini") || strings.Contains(s, "nano")) && strings.HasSuffix(s, "-medium")
+		})
+		anyMed := findFirst(func(s string) bool { return strings.HasSuffix(s, "-medium") })
+		flagHigh := findFirst(func(s string) bool { return !strings.Contains(s, "mini") && strings.HasSuffix(s, "-high") })
+		anyHigh := findFirst(func(s string) bool { return strings.HasSuffix(s, "-high") })
+		anyXHigh := findFirst(func(s string) bool { return strings.HasSuffix(s, "-xhigh") })
+		return map[string][]string{
+			"flashLite": pickUnique(miniLow, anyLow, sortedIDs[0]),
+			"flash":     pickUnique(miniMed, anyMed, anyLow, sortedIDs[0]),
+			"pro":       pickUnique(flagHigh, anyHigh, anyXHigh, sortedIDs[0]),
+		}
+	case "gemini_api_key":
+		fl := findFirst(func(s string) bool { return strings.Contains(s, "flash-lite") })
+		f := findFirst(func(s string) bool { return strings.Contains(s, "flash") && !strings.Contains(s, "flash-lite") })
+		p := findFirst(func(s string) bool { return strings.Contains(s, "pro") || strings.Contains(s, "hydrogen") })
+		return map[string][]string{
+			"flashLite": pickUnique(fl, f, sortedIDs[0]),
+			"flash":     pickUnique(f, fl, sortedIDs[0]),
+			"pro":       pickUnique(p, sortedIDs[0]),
+		}
+	default:
+		fallback := sortedIDs
+		if len(fallback) > 3 {
+			fallback = fallback[:3]
+		}
+		return map[string][]string{
+			"flashLite": pickUnique(fallback...),
+			"flash":     pickUnique(fallback...),
+			"pro":       pickUnique(fallback...),
+		}
+	}
+}
+
 func buildProviderCatalogDocForStore(rec *accounts.RawAccountRecord, cs *accounts.CachedStore) map[string]any {
 	if rec == nil {
 		return nil
@@ -343,6 +413,9 @@ func buildProviderCatalogDocForStore(rec *accounts.RawAccountRecord, cs *account
 		"groupedModels":      grouped,
 		"agentModelSorts":    sorts,
 		"deprecatedModelIds": map[string]any{},
+	}
+	if tiered := buildProviderTieredModelIDs(rec.Provider, sortedIDs, models); len(tiered) > 0 {
+		out["tieredModelIds"] = tiered
 	}
 	if defaultID != "" {
 		out["defaultAgentModelId"] = defaultID

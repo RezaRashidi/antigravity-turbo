@@ -348,3 +348,235 @@ test('modular feature UI files contain zero innerHTML and single-line Thinking/S
     const modalSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/telemetry/parts/02_usage_dashboard_modal.js'), 'utf8');
     assert.ok(modalSrc.includes('By Account Breakdown') && modalSrc.includes('By Model Breakdown') && modalSrc.includes('Subagents / Swarm Activity'), 'expected enriched Session Audit breakdown sections');
 });
+
+test('mountSpeedTelemetry renders account name on main chat AND independent model+account telemetry inside subagent tabs', async () => {
+    const speedSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/telemetry/parts/03_speed_telemetry.js'), 'utf8');
+    const makeEl = (tag) => {
+        const node = {
+            tagName: String(tag || 'div').toUpperCase(),
+            id: '',
+            className: '',
+            textContent: '',
+            title: '',
+            attrs: {},
+            dataset: {},
+            style: {},
+            children: [],
+            parentElement: null,
+            isConnected: true,
+            scrollTop: 0,
+            scrollHeight: 100,
+            clientHeight: 100,
+            setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'id') this.id = String(v); if (k === 'class') this.className = String(v); },
+            getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
+            appendChild(ch) { if (ch && typeof ch === 'object') { ch.parentElement = this; this.children.push(ch); } return ch; },
+            insertBefore(ch, ref) {
+                if (ch && typeof ch === 'object') {
+                    ch.parentElement = this;
+                    const idx = ref ? this.children.indexOf(ref) : -1;
+                    if (idx >= 0) this.children.splice(idx, 0, ch);
+                    else this.children.push(ch);
+                }
+                return ch;
+            },
+            remove() {
+                if (!this.parentElement) return;
+                const i = this.parentElement.children.indexOf(this);
+                if (i >= 0) this.parentElement.children.splice(i, 1);
+                this.parentElement = null;
+            },
+            replaceChildren(...items) { this.children = []; items.forEach((c) => this.appendChild(c)); },
+            addEventListener() {},
+            removeEventListener() {},
+            getBoundingClientRect() { return { left: 10, top: 10, right: 50, bottom: 30, width: 40, height: 20 }; },
+            matches(sel) {
+                const parts = sel.split(',').map((s) => s.trim());
+                return parts.some((p) => {
+                    if (p === '[data-testid="agent-response"]') return this.attrs['data-testid'] === 'agent-response';
+                    if (p === '[data-testid="conversation-view"]' || p === '[data-testid="conversation-view"]:not([hidden])') return this.attrs['data-testid'] === 'conversation-view';
+                    if (p === '[data-testid="subagent-tab-conversation"][data-cascade-id]') return this.attrs['data-testid'] === 'subagent-tab-conversation' && Boolean(this.attrs['data-cascade-id']);
+                    if (p === '[data-testid="side-question-tab-conversation"][data-cascade-id]') return this.attrs['data-testid'] === 'side-question-tab-conversation' && Boolean(this.attrs['data-cascade-id']);
+                    if (p === '[data-testid="user-message"][data-step-index]') return this.attrs['data-testid'] === 'user-message' && this.attrs['data-step-index'] != null;
+                    if (p === ':scope > .suite-turn-telemetry-row' || p === '.suite-turn-telemetry-row') return this.className.includes('suite-turn-telemetry-row');
+                    if (p === ':scope > h6') return this.tagName === 'H6';
+                    if (p === '[data-step-rows] > *') return Boolean(this.parentElement && this.parentElement.attrs['data-step-rows']);
+                    return false;
+                });
+            },
+            closest(sel) {
+                let cur = this;
+                while (cur) { if (cur.matches(sel)) return cur; cur = cur.parentElement; }
+                return null;
+            },
+            querySelectorAll(sel) {
+                const out = [];
+                const walk = (n, depth) => {
+                    for (const ch of n.children) {
+                        if (sel.startsWith(':scope > ')) {
+                            if (depth === 0 && ch.matches(sel)) out.push(ch);
+                        } else {
+                            if (ch.matches(sel)) out.push(ch);
+                            walk(ch, depth + 1);
+                        }
+                    }
+                };
+                walk(this, 0);
+                return out;
+            },
+            querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+        };
+        return node;
+    };
+
+    const docRoot = makeEl('body');
+    const mainView = makeEl('div');
+    mainView.setAttribute('data-testid', 'conversation-view');
+    mainView.setAttribute('data-cascade-id', 'main-chat-1');
+    const mainTurnWrap = makeEl('div');
+    const mainUserMsg = makeEl('div');
+    mainUserMsg.setAttribute('data-testid', 'user-message');
+    mainUserMsg.setAttribute('data-step-index', '0');
+    const mainResp = makeEl('div');
+    mainResp.setAttribute('data-testid', 'agent-response');
+    mainTurnWrap.appendChild(mainUserMsg);
+    mainTurnWrap.appendChild(mainResp);
+    mainView.appendChild(mainTurnWrap);
+
+    const subView = makeEl('div');
+    subView.setAttribute('data-testid', 'subagent-tab-conversation');
+    subView.setAttribute('data-cascade-id', 'sub-codex-1');
+    const subTurnWrap = makeEl('div');
+    // Subagents start from SYSTEM_MESSAGE and have NO [data-testid="user-message"][data-step-index]!
+    const subResp = makeEl('div');
+    subResp.setAttribute('data-testid', 'agent-response');
+    subTurnWrap.appendChild(subResp);
+    subView.appendChild(subTurnWrap);
+
+    docRoot.appendChild(mainView);
+    docRoot.appendChild(subView);
+
+    const head = makeEl('head');
+    const doc = {
+        hidden: false,
+        head,
+        body: docRoot,
+        documentElement: { dataset: {}, appendChild(c) { head.appendChild(c); } },
+        createElement: makeEl,
+        createElementNS: (_ns, t) => makeEl(t),
+        createTextNode: (t) => t,
+        getElementById: () => null,
+        querySelector: (s) => docRoot.querySelector(s),
+        querySelectorAll: (s) => docRoot.querySelectorAll(s),
+    };
+
+    const payloads = {
+        'main-chat-1': {
+            cascadeId: 'main-chat-1',
+            model: 'Gemini Helium (Medium)',
+            accountEmail: 'user1@example.com',
+            accountDisplayEmail: 'user1@example.com',
+            turnsList: [{
+                userStepIndex: 0,
+                model: 'Gemini Helium (Medium)',
+                accountEmail: 'user1@example.com',
+                accountDisplayEmail: 'user1@example.com',
+                inputTokens: 37100,
+                cacheReadTokens: 32000,
+                outputTokens: 648,
+                thoughtsTokens: 32,
+                cacheHitPct: 46.3,
+                cacheStatus: 'hit',
+                tokPerSec: 0,
+                e2eTokPerSec: 76.6,
+                rateQuality: 'buffered',
+            }],
+        },
+        'sub-codex-1': {
+            cascadeId: 'sub-codex-1',
+            model: 'GPT-6.3-Astra',
+            accountEmail: 'codex-user2',
+            accountDisplayEmail: 'Codex (user2)',
+            turnsList: [{
+                userStepIndex: 0,
+                model: 'GPT-6.3-Astra',
+                accountEmail: 'codex-user2',
+                accountDisplayEmail: 'Codex (user2)',
+                inputTokens: 4000,
+                cacheReadTokens: 12000,
+                outputTokens: 510,
+                thoughtsTokens: 0,
+                cacheHitPct: 75,
+                cacheStatus: 'hit',
+                tokPerSec: 94.2,
+                e2eTokPerSec: 81.0,
+                rateQuality: 'ok',
+            }],
+        },
+    };
+
+    const fetchedURLs = [];
+    const scopeFns = [];
+    const ctx = {
+        window: { innerWidth: 1280, dispatchEvent() {}, addEventListener() {}, removeEventListener() {} },
+        document: doc,
+        CustomEvent: function CustomEvent(t, o) { this.type = t; this.detail = o?.detail; },
+        setTimeout,
+        clearTimeout,
+        el(tag, css, children, attrs) {
+            const node = makeEl(tag);
+            if (attrs) {
+                for (const [k, v] of Object.entries(attrs)) {
+                    if (k === 'className') node.className = v;
+                    else if (k === 'text') node.textContent = v;
+                    else if (v != null) node.setAttribute(k, v);
+                }
+            }
+            if (Array.isArray(children)) children.forEach((c) => c && node.appendChild(c));
+            else if (typeof children === 'string') node.textContent = children;
+            return node;
+        },
+        fmtTok: (v) => (v >= 1000 ? `${(v / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(v)),
+        fmtMs: (m) => `${m}ms`,
+        fmtUsd: (u) => `$${Number(u || 0).toFixed(2)}`,
+        formatUsageAccountLabel: (e) => String(e || '').replace(/^codex-/i, ''),
+        isDarkSurface: () => true,
+        detectActiveCascadeId: () => 'main-chat-1',
+        getRouterBase: () => 'http://127.0.0.1:41999',
+        agyExpFetch: async (url) => {
+            fetchedURLs.push(url);
+            const m = String(url).match(/cascadeId=([^&]+)/);
+            const cid = m ? decodeURIComponent(m[1]) : '';
+            const body = payloads[cid] || { turnsList: [] };
+            return { ok: true, status: 200, headers: { get: () => '' }, json: async () => body };
+        },
+        registerUiAttachCallback: () => {},
+        _suiteFeaturesScope: {
+            isDisposed: false,
+            add(fn) { scopeFns.push(fn); },
+            on() {},
+            interval() {},
+        },
+    };
+    vm.runInNewContext(speedSrc, ctx);
+    ctx.mountSpeedTelemetry(() => true);
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Clean up timers
+    ctx._suiteFeaturesScope.isDisposed = true;
+    while (scopeFns.length) scopeFns.pop()();
+
+    const mainBadge = mainResp.querySelector(':scope > .suite-turn-telemetry-row');
+    assert.ok(mainBadge, 'main conversation turn must render telemetry row');
+    assert.ok(mainBadge.textContent.includes('Gemini Helium (Medium)'), mainBadge.textContent);
+    assert.ok(mainBadge.textContent.includes('· user1 ·'), `main telemetry row must show username only, got: ${mainBadge.textContent}`);
+    assert.ok(!mainBadge.textContent.includes('@example.com'), `main telemetry row must omit email domain, got: ${mainBadge.textContent}`);
+    assert.ok(mainBadge.title.includes('Account: user1@example.com'), `tooltip must keep full email, got: ${mainBadge.title}`);
+    assert.ok(mainBadge.textContent.includes('~76.6 t/s (buffered e2e)'), mainBadge.textContent);
+
+    const subBadge = subResp.querySelector(':scope > .suite-turn-telemetry-row');
+    assert.ok(subBadge, 'subagent-tab-conversation turn must render telemetry row even without user-message[data-step-index]');
+    assert.ok(subBadge.textContent.includes('GPT-6.3-Astra'), `subagent row must show subagent model, got: ${subBadge.textContent}`);
+    assert.ok(subBadge.textContent.includes('Codex (user2)'), `subagent row must show subagent account, got: ${subBadge.textContent}`);
+    assert.ok(!subBadge.textContent.includes('Gemini Helium'), 'subagent row must NEVER inherit main chat model');
+    assert.ok(fetchedURLs.some((u) => u.includes('cascadeId=sub-codex-1')), `must fetch active usage for subagent cascadeId, got: ${fetchedURLs}`);
+});

@@ -25,6 +25,8 @@ var allowedWebAssets = map[string]string{
 	"admin_overview_upstream.js": "application/javascript; charset=utf-8",
 	"admin_users_profiles.js":    "application/javascript; charset=utf-8",
 	"admin_ops_security.js":      "application/javascript; charset=utf-8",
+	"admin_updates.js":           "application/javascript; charset=utf-8",
+	"admin_netlab.js":            "application/javascript; charset=utf-8",
 	"portal.js":                  "application/javascript; charset=utf-8",
 }
 

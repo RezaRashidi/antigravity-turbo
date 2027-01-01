@@ -1,4 +1,4 @@
-package gateway
+package netlab
 
 import (
 	"context"
@@ -22,17 +22,17 @@ var defaultRealWSEndpoints = []string{
 	"wss://echo.websocket.events",
 }
 
-// runSustainedStreamProbe measures genuine download stream throughput, chunk arrival jitter,
-// and mid-stream drop recovery through the active proxy/VPN (or through the Chaos Proxy when Chaos is active).
-func runSustainedStreamProbe(ctx context.Context, req NetLabBenchRequest, proxyURL string, allowLoopback, insecureTLS bool) NetLabStreamSummary {
-	useChaosMode := req.UseChaos || activeChaosRouterProxyURL() != ""
+// RunSustainedStreamProbe measures genuine download stream throughput, chunk arrival jitter,
+// and mid-stream drop recovery through the active proxy/VPN (or loopback Chaos proxy when enabled).
+func RunSustainedStreamProbe(ctx context.Context, req BenchRequest, proxyURL string, allowLoopback, insecureTLS bool, liveChaosURL string, liveChaosCfg *ChaosConfig) StreamSummary {
+	useChaosMode := req.UseChaos || strings.TrimSpace(liveChaosURL) != ""
 	isTest := os.Getenv("ANTIGRAVITY_TEST") == "1"
 
 	if useChaosMode {
-		return runChaosLoopbackStreamProbe(ctx, req, "chaos_loopback")
+		return runChaosLoopbackStreamProbe(ctx, req, "chaos_loopback", liveChaosCfg)
 	}
 	if isTest && strings.TrimSpace(req.TestStreamURL) == "" {
-		return runChaosLoopbackStreamProbe(ctx, req, "test_loopback")
+		return runChaosLoopbackStreamProbe(ctx, req, "test_loopback", nil)
 	}
 
 	started := time.Now()
@@ -40,7 +40,7 @@ func runSustainedStreamProbe(ctx context.Context, req NetLabBenchRequest, proxyU
 	if totalWant <= 0 {
 		totalWant = 128 * 1024
 	}
-	out := NetLabStreamSummary{
+	out := StreamSummary{
 		Mode:      "real_vpn",
 		Attempted: 2,
 	}
@@ -54,9 +54,9 @@ func runSustainedStreamProbe(ctx context.Context, req NetLabBenchRequest, proxyU
 	}
 
 	timeout := maxDuration(time.Duration(req.TimeoutSec)*time.Second, 8*time.Second)
-	cli, cleanup, err := newIsolatedNetLabClient(proxyURL, timeout, allowLoopback || isTest, insecureTLS || isTest, false, "netlab-stream")
+	cli, cleanup, err := NewIsolatedClient(proxyURL, timeout, allowLoopback || isTest, insecureTLS || isTest, false, "netlab-stream")
 	if err != nil {
-		out.Error = trimErrMsg(err.Error(), 120)
+		out.Error = TrimErrMsg(err.Error(), 120)
 		return out
 	}
 	defer cleanup()
@@ -118,6 +118,7 @@ func runSustainedStreamProbe(ctx context.Context, req NetLabBenchRequest, proxyU
 			}
 			_ = resp.Body.Close()
 			cancel()
+
 			out.TotalBytes += got
 			if readErr == nil && got >= totalWant {
 				okAttempt = true
@@ -143,18 +144,18 @@ func runSustainedStreamProbe(ctx context.Context, req NetLabBenchRequest, proxyU
 		out.BandwidthKBps = math.Round((float64(out.TotalBytes)/1024.0)/(float64(out.DurationMs)/1000.0)*10) / 10
 	}
 	if len(chunkGaps) > 1 {
-		out.ChunkJitterMs = computeLatencyStats(chunkGaps).JitterMs
+		out.ChunkJitterMs = ComputeLatencyStats(chunkGaps).JitterMs
 	}
 	if out.Completed == 0 && lastErr != "" {
-		out.Error = trimErrMsg(lastErr, 120)
+		out.Error = TrimErrMsg(lastErr, 120)
 	}
 	return out
 }
 
-func runChaosLoopbackStreamProbe(ctx context.Context, req NetLabBenchRequest, mode string) NetLabStreamSummary {
+func runChaosLoopbackStreamProbe(ctx context.Context, req BenchRequest, mode string, liveChaosCfg *ChaosConfig) StreamSummary {
 	started := time.Now()
 	totalWant := int64(req.StreamBytesKB) * 1024
-	out := NetLabStreamSummary{
+	out := StreamSummary{
 		Mode:       mode,
 		TargetHost: "127.0.0.1 (Chaos Lab)",
 		Attempted:  3,
@@ -184,17 +185,14 @@ func runChaosLoopbackStreamProbe(ctx context.Context, req NetLabBenchRequest, mo
 
 	streamProxy := ""
 	if req.UseChaos {
-		if ch, err := startChaosProxyInstanceWithMode(req.Chaos, "direct", "loopback-sse", true, true); err == nil {
-			defer ch.stop()
-			streamProxy = ch.listenURL
+		if ch, err := StartChaosProxyWithMode(req.Chaos, "direct", "loopback-sse", true, true); err == nil {
+			defer ch.Stop()
+			streamProxy = ch.ListenURL()
 		}
-	} else if liveChaos := activeChaosRouterProxyURL(); liveChaos != "" {
-		globalChaosMu.RLock()
-		cfgCopy := globalChaosInst.cfg
-		globalChaosMu.RUnlock()
-		if ch, err := startChaosProxyInstanceWithMode(cfgCopy, "direct", "loopback-sse", true, true); err == nil {
-			defer ch.stop()
-			streamProxy = ch.listenURL
+	} else if liveChaosCfg != nil {
+		if ch, err := StartChaosProxyWithMode(*liveChaosCfg, "direct", "loopback-sse", true, true); err == nil {
+			defer ch.Stop()
+			streamProxy = ch.ListenURL()
 		}
 	}
 
@@ -261,15 +259,15 @@ func runChaosLoopbackStreamProbe(ctx context.Context, req NetLabBenchRequest, mo
 		out.BandwidthKBps = math.Round((float64(out.TotalBytes)/1024.0)/(float64(out.DurationMs)/1000.0)*10) / 10
 	}
 	if len(chunkGaps) > 1 {
-		out.ChunkJitterMs = computeLatencyStats(chunkGaps).JitterMs
+		out.ChunkJitterMs = ComputeLatencyStats(chunkGaps).JitterMs
 	}
 	return out
 }
 
-// runWSResilienceProbe tests a real external WSS echo through the active proxy/VPN in Real-Network mode,
+// RunWSResilienceProbe tests a real external WSS echo through the active proxy/VPN in Real-Network mode,
 // or a chaos-impaired loopback WebSocket server when Chaos Mode is active.
-func runWSResilienceProbe(ctx context.Context, req NetLabBenchRequest, proxyURL string, allowLoopback, insecureTLS bool) NetLabWSSummary {
-	useChaosMode := req.UseChaos || activeChaosRouterProxyURL() != ""
+func RunWSResilienceProbe(ctx context.Context, req BenchRequest, proxyURL string, allowLoopback, insecureTLS bool, liveChaosURL string) WSSummary {
+	useChaosMode := req.UseChaos || strings.TrimSpace(liveChaosURL) != ""
 	isTest := os.Getenv("ANTIGRAVITY_TEST") == "1"
 
 	if useChaosMode {
@@ -279,7 +277,7 @@ func runWSResilienceProbe(ctx context.Context, req NetLabBenchRequest, proxyURL 
 		return runChaosLoopbackWSProbe(ctx, req, "test_loopback")
 	}
 
-	out := NetLabWSSummary{
+	out := WSSummary{
 		Tested: true,
 		Mode:   "real_vpn",
 	}
@@ -290,10 +288,10 @@ func runWSResilienceProbe(ctx context.Context, req NetLabBenchRequest, proxyURL 
 	}
 
 	timeout := minDuration(maxDuration(time.Duration(req.TimeoutSec)*time.Second, 5*time.Second), 8*time.Second)
-	cli, cleanup, err := newIsolatedNetLabClient(proxyURL, timeout, allowLoopback || isTest, insecureTLS || isTest, true, "netlab-ws")
+	cli, cleanup, err := NewIsolatedClient(proxyURL, timeout, allowLoopback || isTest, insecureTLS || isTest, true, "netlab-ws")
 	if err != nil {
 		out.SkippedReason = "Could not configure proxy dialer for WebSocket probe"
-		out.Error = trimErrMsg(err.Error(), 120)
+		out.Error = TrimErrMsg(err.Error(), 120)
 		return out
 	}
 	defer cleanup()
@@ -334,7 +332,7 @@ func runWSResilienceProbe(ctx context.Context, req NetLabBenchRequest, proxyURL 
 		out.Reachable = false
 		out.SkippedReason = "Public WSS echo unreachable or blocked by active proxy"
 		if lastErr != nil {
-			out.Error = trimErrMsg(lastErr.Error(), 120)
+			out.Error = TrimErrMsg(lastErr.Error(), 120)
 		}
 		return out
 	}
@@ -349,7 +347,7 @@ func runWSResilienceProbe(ctx context.Context, req NetLabBenchRequest, proxyURL 
 		pt := time.Now()
 		_ = conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
 		if wErr := conn.WriteMessage(websocket.TextMessage, []byte(payload)); wErr != nil {
-			out.Error = trimErrMsg(wErr.Error(), 120)
+			out.Error = TrimErrMsg(wErr.Error(), 120)
 			break
 		}
 		matched := false
@@ -357,7 +355,7 @@ func runWSResilienceProbe(ctx context.Context, req NetLabBenchRequest, proxyURL 
 			_ = conn.SetReadDeadline(time.Now().Add(4 * time.Second))
 			_, msg, rErr := conn.ReadMessage()
 			if rErr != nil {
-				out.Error = trimErrMsg(rErr.Error(), 120)
+				out.Error = TrimErrMsg(rErr.Error(), 120)
 				break
 			}
 			if strings.Contains(string(msg), payload) {
@@ -371,7 +369,6 @@ func runWSResilienceProbe(ctx context.Context, req NetLabBenchRequest, proxyURL 
 	}
 	_ = conn.Close()
 
-	// Measure genuine close -> fresh reconnect latency through the same proxy.
 	rcStart := time.Now()
 	if conn2, _, rErr := dialer.DialContext(ctx, activeURL, nil); rErr == nil {
 		out.ReconnectOk = true
@@ -379,16 +376,16 @@ func runWSResilienceProbe(ctx context.Context, req NetLabBenchRequest, proxyURL 
 		_ = conn2.Close()
 	} else {
 		out.ReconnectOk = false
-		out.Error = trimErrMsg(rErr.Error(), 120)
+		out.Error = TrimErrMsg(rErr.Error(), 120)
 	}
-	st := computeLatencyStats(rtts)
+	st := ComputeLatencyStats(rtts)
 	out.PingP50Ms = st.P50Ms
 	out.PingJitterMs = st.JitterMs
 	return out
 }
 
-func runChaosLoopbackWSProbe(ctx context.Context, req NetLabBenchRequest, mode string) NetLabWSSummary {
-	out := NetLabWSSummary{
+func runChaosLoopbackWSProbe(ctx context.Context, req BenchRequest, mode string) WSSummary {
+	out := WSSummary{
 		Tested:     true,
 		Mode:       mode,
 		TargetHost: "127.0.0.1 (Chaos Lab)",
@@ -472,7 +469,7 @@ func runChaosLoopbackWSProbe(ctx context.Context, req NetLabBenchRequest, mode s
 	if !dropOnce {
 		out.ReconnectOk = true
 	}
-	st := computeLatencyStats(rtts)
+	st := ComputeLatencyStats(rtts)
 	out.PingP50Ms = st.P50Ms
 	out.PingJitterMs = st.JitterMs
 	return out

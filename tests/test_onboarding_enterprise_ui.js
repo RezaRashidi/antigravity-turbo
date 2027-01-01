@@ -36,7 +36,8 @@ test('Turbo button avoids IDE floating duplicates, delays App floating fallback,
     assert.match(core, /suite-turbo-floating/);
     assert.match(modal, /!curWrap\.classList\.contains\('suite-turbo-floating'\)/);
     assert.match(modal, /_turboFloatingFallbackAllowed\s*=\s*true/);
-    assert.match(sel, /id:\s*'agy-acc-ent-direct'/);
+    assert.doesNotMatch(sel, /id:\s*'agy-acc-ent-direct'/);
+    assert.match(sel, /id:\s*'agy-provider-menu'[\s\S]*?'data-provider-tab':\s*'enterprise'/);
     assert.match(sel, /antigravity:open-turbo-tab/);
     assert.match(prov, /resp\.bridge_activated/);
     assert.match(prov, /restartLanguageServer\?\.\(\{\s*force:\s*true\s*\}\)/);

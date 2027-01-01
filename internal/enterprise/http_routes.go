@@ -3,9 +3,11 @@ package enterprise
 import (
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/redact"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
 
 type statusCapturingWriter struct {
@@ -56,7 +58,14 @@ func (h *Hub) AdminHandler() http.Handler {
 func (h *Hub) buildMux(includeAdmin bool) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/enterprise/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "service": "antigravity-enterprise-hub"})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":            true,
+			"service":       "antigravity-enterprise-hub",
+			"version":       version.Current(),
+			"pid":           os.Getpid(),
+			"draining":      h.IsDraining(),
+			"zero_downtime": h.ZeroDowntimeCapable(),
+		})
 	})
 
 	// Auth & User portal endpoints.

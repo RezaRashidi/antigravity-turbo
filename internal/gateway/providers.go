@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -215,18 +217,39 @@ func (a *OpenAIAdapter) StreamGenerate(ctx context.Context, acct AccountRef, req
 	return usage, err
 }
 
+func sanitizeOpenAICallID(raw, fallbackName string) string {
+	cid := strings.TrimSpace(raw)
+	if cid == "" {
+		cid = "call_" + strings.TrimSpace(fallbackName)
+	}
+	if len(cid) <= 64 {
+		return cid
+	}
+	sum := sha256.Sum256([]byte(cid))
+	return cid[:47] + "_" + hex.EncodeToString(sum[:8])
+}
+
 func buildOpenAIPayload(acct AccountRef, req GenerateRequest, useResponses bool) map[string]any {
-	eff := strings.TrimSpace(req.ReasoningEffort)
+	eff := normalizeReasoningEffort(req.ReasoningEffort)
 	if eff == "" {
-		eff = strings.TrimSpace(acct.ReasoningEffort)
+		eff = normalizeReasoningEffort(acct.ReasoningEffort)
 	}
 	if useResponses {
 		input := make([]map[string]any, 0, len(req.Messages))
+		seenCallIDs := map[string]bool{}
 		for _, m := range req.Messages {
+			role := strings.ToLower(strings.TrimSpace(m.Role))
+			switch role {
+			case "assistant", "user", "developer":
+			case "system":
+				role = "developer"
+			default:
+				role = "user"
+			}
 			var content []map[string]any
 			flushContent := func() {
 				if len(content) > 0 {
-					input = append(input, map[string]any{"role": m.Role, "content": content})
+					input = append(input, map[string]any{"role": role, "content": content})
 					content = nil
 				}
 			}
@@ -244,10 +267,8 @@ func buildOpenAIPayload(acct AccountRef, req GenerateRequest, useResponses bool)
 					if args == "" {
 						args = "{}"
 					}
-					cid := p.ID
-					if cid == "" {
-						cid = "call_" + p.Name
-					}
+					cid := sanitizeOpenAICallID(p.ID, p.Name)
+					seenCallIDs[cid] = true
 					input = append(input, map[string]any{
 						"type":      "function_call",
 						"call_id":   cid,
@@ -256,19 +277,29 @@ func buildOpenAIPayload(acct AccountRef, req GenerateRequest, useResponses bool)
 					})
 				case "tool_result":
 					flushContent()
-					cid := p.ID
-					if cid == "" {
-						cid = "call_" + p.Name
+					cid := sanitizeOpenAICallID(p.ID, p.Name)
+					if seenCallIDs[cid] {
+						input = append(input, map[string]any{
+							"type":    "function_call_output",
+							"call_id": cid,
+							"output":  p.Text,
+						})
+					} else {
+						// Prevent OpenAI Responses HTTP 400 ("No tool call found for function call output")
+						// when subagent handoff/compaction includes an orphan tool_result without prior function_call.
+						fallbackTxt := p.Text
+						if p.Name != "" {
+							fallbackTxt = fmt.Sprintf("[Tool result: %s]\n%s", p.Name, p.Text)
+						}
+						input = append(input, map[string]any{
+							"role":    "user",
+							"content": []map[string]any{{"type": "input_text", "text": fallbackTxt}},
+						})
 					}
-					input = append(input, map[string]any{
-						"type":    "function_call_output",
-						"call_id": cid,
-						"output":  p.Text,
-					})
 				default:
 					if p.Text != "" {
 						txtType := "input_text"
-						if m.Role == "assistant" {
+						if role == "assistant" {
 							txtType = "output_text"
 						}
 						content = append(content, map[string]any{"type": txtType, "text": p.Text})
@@ -276,6 +307,12 @@ func buildOpenAIPayload(acct AccountRef, req GenerateRequest, useResponses bool)
 				}
 			}
 			flushContent()
+		}
+		if len(input) == 0 {
+			input = append(input, map[string]any{
+				"role":    "user",
+				"content": []map[string]any{{"type": "input_text", "text": "Continue."}},
+			})
 		}
 		p := map[string]any{
 			"model":            req.Model,
@@ -289,17 +326,13 @@ func buildOpenAIPayload(acct AccountRef, req GenerateRequest, useResponses bool)
 		if req.MaxOutputTokens > 0 {
 			p["max_output_tokens"] = req.MaxOutputTokens
 		}
-		if eff != "" && eff != "none" {
+		if eff != "" {
 			p["reasoning"] = map[string]any{"effort": eff}
 		}
 		if len(req.Tools) > 0 {
 			tools := make([]map[string]any, 0, len(req.Tools))
 			for _, t := range req.Tools {
-				params, _ := CoerceProtobufSchemaTypes(t.Parameters).(map[string]any)
-				if params == nil {
-					params = map[string]any{"type": "object", "properties": map[string]any{}}
-				}
-				tools = append(tools, map[string]any{"type": "function", "name": t.Name, "description": t.Description, "parameters": params})
+				tools = append(tools, map[string]any{"type": "function", "name": t.Name, "description": t.Description, "parameters": ensureRootToolObjectSchema(t.Parameters)})
 			}
 			p["tools"] = tools
 		}
@@ -372,11 +405,7 @@ func buildOpenAIPayload(acct AccountRef, req GenerateRequest, useResponses bool)
 	if len(req.Tools) > 0 {
 		tools := make([]map[string]any, 0, len(req.Tools))
 		for _, t := range req.Tools {
-			params, _ := CoerceProtobufSchemaTypes(t.Parameters).(map[string]any)
-			if params == nil {
-				params = map[string]any{"type": "object", "properties": map[string]any{}}
-			}
-			tools = append(tools, map[string]any{"type": "function", "function": map[string]any{"name": t.Name, "description": t.Description, "parameters": params}})
+			tools = append(tools, map[string]any{"type": "function", "function": map[string]any{"name": t.Name, "description": t.Description, "parameters": ensureRootToolObjectSchema(t.Parameters)}})
 		}
 		out["tools"] = tools
 	}

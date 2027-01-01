@@ -249,6 +249,8 @@ describe('Enterprise Web UI & Antigravity Patch UI Hardening', () => {
             'admin_overview_upstream.js',
             'admin_users_profiles.js',
             'admin_ops_security.js',
+            'admin_netlab.js',
+            'admin_updates.js',
             'portal.js',
         ];
         const actualFiles = fs.readdirSync(ENT_WEB_DIR).filter((f) => f.endsWith('.js')).sort();
@@ -325,6 +327,7 @@ describe('Enterprise Web UI & Antigravity Patch UI Hardening', () => {
             ['usage', 'Usage & Audit'],
             ['security', 'Security'],
             ['network', 'Network & Proxy'],
+            ['updates', 'System & Updates'],
             ['logs', 'Logs'],
         ]);
 

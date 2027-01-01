@@ -67,6 +67,7 @@ func (h *Hub) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		"cost_usd_display":    sumWeekUSD,
 		"cache_hit_pct":       cacheHitPct,
 		"boost_policy":        cfg.Boost,
+		"server_update":       h.cachedUpdateMetaNonBlocking(),
 	})
 }
 

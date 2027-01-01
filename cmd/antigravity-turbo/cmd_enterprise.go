@@ -113,12 +113,19 @@ func newEnterpriseCmd() *cobra.Command {
 	setupCmd.Flags().BoolVar(&adminPassStdin, "password-stdin", false, "Read admin password from stdin instead of CLI flag")
 
 	// serve (uses strictly isolated enterprise_upstream_accounts inside enterprise.db)
+	var serveWorker, serveNoSupervisor bool
 	serveCmd := &cobra.Command{
 		Use:   "serve",
-		Short: "Run Antigravity Enterprise Hub server with isolated upstream pool and graceful shutdown",
+		Short: "Run Antigravity Enterprise Hub server with zero-downtime reload supervision and graceful shutdown",
 		RunE: func(_ *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
+			if serveWorker || enterprise.IsSupervisedWorker() {
+				return enterprise.RunSupervisedWorker(ctx, enterprise.HubOptions{DataDir: dataDir})
+			}
+			if !serveNoSupervisor {
+				return enterprise.RunSupervisor(ctx, enterprise.SupervisorOptions{DataDir: dataDir})
+			}
 			hub, err := enterprise.NewHub(ctx, enterprise.HubOptions{
 				DataDir: dataDir,
 			})
@@ -147,6 +154,9 @@ func newEnterpriseCmd() *cobra.Command {
 			}
 		},
 	}
+	serveCmd.Flags().BoolVar(&serveWorker, "worker", false, "Internal supervised worker mode")
+	_ = serveCmd.Flags().MarkHidden("worker")
+	serveCmd.Flags().BoolVar(&serveNoSupervisor, "no-supervisor", false, "Run directly without the zero-downtime reload supervisor")
 
 	// status
 	statusCmd := &cobra.Command{
@@ -430,6 +440,6 @@ func newEnterpriseCmd() *cobra.Command {
 	connectCmd.Flags().BoolVar(&cLAN, "allow-lan-http", false, "Allow plain HTTP strictly on RFC1918 LAN")
 	connectCmd.Flags().BoolVar(&cNoActivate, "no-activate", false, "Do not set this Enterprise account as the active default")
 
-	cmd.AddCommand(setupCmd, serveCmd, statusCmd, nginxCmd, systemdCmd, auditCmd, rotateCmd, adminCmd, userCmd, tokenCmd, loginCmd, connectCmd)
+	cmd.AddCommand(setupCmd, serveCmd, newEnterpriseUpdateCmd(&dataDir), statusCmd, nginxCmd, systemdCmd, auditCmd, rotateCmd, adminCmd, userCmd, tokenCmd, loginCmd, connectCmd)
 	return cmd
 }

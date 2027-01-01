@@ -405,9 +405,29 @@ func TestGatewayParityV240Fixes(t *testing.T) {
 	mergedRaw := MergeCloudCodeCatalogJSONForAccount([]byte(`{"models":{"gemini-3-flash":{"displayName":"G3"}},"tieredModelIds":{"flash":["gemini-3-flash"]},"tabModelIds":["x"],"commandModelIds":["x"],"commitMessageModelIds":["x"],"mqueryModelIds":["x"],"webSearchModelIds":["x"],"audioTranscriptionModelIds":["x"],"imageGenerationModelIds":["x"]}`), &accounts.CachedStore{Ordered: []*accounts.RawAccountRecord{codexRec}}, codexRec)
 	var mergedDoc map[string]any
 	_ = json.Unmarshal(mergedRaw, &mergedDoc)
-	for _, removedKey := range []string{"defaultOverrideModelConfig", "tieredModelIds", "tabModelIds", "commandModelIds", "commitMessageModelIds", "mqueryModelIds", "webSearchModelIds", "audioTranscriptionModelIds", "imageGenerationModelIds"} {
+	for _, removedKey := range []string{"defaultOverrideModelConfig", "tabModelIds", "commandModelIds", "commitMessageModelIds", "mqueryModelIds", "webSearchModelIds", "audioTranscriptionModelIds", "imageGenerationModelIds"} {
 		if _, exists := mergedDoc[removedKey]; exists {
 			t.Fatalf("expected %s removed when non-Google catalog active, got %s", removedKey, string(mergedRaw))
+		}
+	}
+	tieredDoc, _ := mergedDoc["tieredModelIds"].(map[string]any)
+	mergedModels, _ := mergedDoc["models"].(map[string]any)
+	if len(tieredDoc) == 0 {
+		t.Fatalf("expected synthesized tieredModelIds for Codex subagent tiers, got %s", string(mergedRaw))
+	}
+	for _, tierKey := range []string{"flashLite", "flash", "pro"} {
+		ids, _ := tieredDoc[tierKey].([]any)
+		if len(ids) == 0 {
+			t.Fatalf("expected non-empty tieredModelIds.%s for Codex, got %v", tierKey, tieredDoc)
+		}
+		for _, rawID := range ids {
+			idStr, _ := rawID.(string)
+			if strings.HasPrefix(idStr, "gemini-") {
+				t.Fatalf("stale Google model %q leaked into Codex tieredModelIds.%s", idStr, tierKey)
+			}
+			if _, ok := mergedModels[idStr]; !ok {
+				t.Fatalf("tieredModelIds.%s references %q missing from Codex models", tierKey, idStr)
+			}
 		}
 	}
 

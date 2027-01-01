@@ -172,6 +172,9 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 	if subModelOverride != "" {
 		reqMeta.Model = subModelOverride
 	}
+	if isGen {
+		primaryRec = resolveAccountForModelPlaceholder(store, reqMeta.Model, primaryRec)
+	}
 	distributed := false
 	persistDistBinding := false
 	if isGen && !isBgUtility && subModelOverride == "" {
@@ -261,8 +264,10 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 			if resolvedMod != "" {
 				candReq.Model = resolvedMod
 			}
-			if resolvedEff != "" && candReq.ReasoningEffort == "" {
+			if resolvedEff != "" {
 				candReq.ReasoningEffort = resolvedEff
+			} else {
+				candReq.ReasoningEffort = normalizeReasoningEffort(candReq.ReasoningEffort)
 			}
 			if (acctRef.Provider == "codex" || acctRef.Provider == "codex_oauth") && cand != nil && (cand.AccessToken.Raw() == "" || (!cand.Expiry.IsZero() && time.Until(cand.Expiry) < 2*time.Minute)) {
 				if fresh, rErr := accounts.RefreshCodexToken(r.Context(), nil, cand); rErr == nil && fresh != "" {

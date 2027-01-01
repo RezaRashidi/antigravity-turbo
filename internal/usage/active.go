@@ -198,6 +198,49 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 				lastCacheStatus = "unknown"
 			}
 		}
+		for idx, mt := range memTurns {
+			pTot := mt.PromptTok + mt.CachedTok
+			hit := 0.0
+			if pTot > 0 {
+				hit = float64(int(float64(mt.CachedTok)*1000.0/float64(pTot)+0.5)) / 10.0
+			}
+			cStat := strings.ToLower(mt.CacheStatus)
+			if cStat == "" {
+				if mt.CachedTok > 0 {
+					cStat = "hit"
+				} else if pTot < 1024 {
+					cStat = "below_min"
+				} else {
+					cStat = "miss"
+				}
+			}
+			tAcc := strings.TrimSpace(mt.Account)
+			tDisp := ""
+			if tAcc != "" && !strings.EqualFold(tAcc, "unbound") {
+				_, tDisp, _ = resolveSessionAccountMeta(metaMap, tAcc)
+			}
+			tTPS := float64(int(mt.TokPerSec*10+0.5)) / 10.0
+			turnsList = append(turnsList, ScannedTurn{
+				StepIndex:           idx,
+				UserStepIndex:       idx,
+				TSMs:                mt.TS,
+				AccountEmail:        tAcc,
+				AccountDisplayEmail: tDisp,
+				Provider:            mt.Provider,
+				Model:               DisplayModelName(mt.Model),
+				Steps:               1,
+				InputTokens:         mt.PromptTok,
+				CacheReadTokens:     mt.CachedTok,
+				OutputTokens:        mt.OutputTok,
+				ThoughtsTokens:      mt.ThoughtTok,
+				CacheHitPct:         hit,
+				CacheStatus:         cStat,
+				TokPerSec:           tTPS,
+				E2ETokPerSec:        tTPS,
+				DurationMs:          mt.DurationMs,
+				CostUSD:             mt.CostUSD,
+			})
+		}
 	}
 
 	if account == "" || account == "unbound" {
@@ -205,6 +248,13 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 			account = bAcc
 		} else if lastMem != nil && lastMem.Account != "" {
 			account = lastMem.Account
+		} else {
+			for i := len(turnsList) - 1; i >= 0; i-- {
+				if ta := strings.TrimSpace(turnsList[i].AccountEmail); ta != "" && !strings.EqualFold(ta, "unbound") {
+					account = ta
+					break
+				}
+			}
 		}
 	}
 	if accMeta := lookupAccountMeta(metaMap, account); accMeta.Provider != "" {
@@ -265,6 +315,18 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 	accDisplay := ""
 	if strings.TrimSpace(account) != "" {
 		_, accDisplay, _ = resolveSessionAccountMeta(metaMap, account)
+	}
+	for i := range turnsList {
+		ta := strings.TrimSpace(turnsList[i].AccountEmail)
+		if ta == "" || strings.EqualFold(ta, "unbound") {
+			if account != "" && !strings.EqualFold(account, "unbound") {
+				turnsList[i].AccountEmail = account
+				turnsList[i].AccountDisplayEmail = accDisplay
+			}
+		} else if strings.TrimSpace(turnsList[i].AccountDisplayEmail) == "" {
+			_, disp, _ := resolveSessionAccountMeta(metaMap, ta)
+			turnsList[i].AccountDisplayEmail = disp
+		}
 	}
 	if anomalies == nil {
 		anomalies = []CacheAnomaly{}
