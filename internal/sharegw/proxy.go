@@ -332,7 +332,7 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 					}
 					inject := buildGuestHTMLInjection(entry, isSrvSess, isRemote, bootTok)
 					if isSrvSess {
-						if wcvInfo, wcvReady := s.resolveWCVBridge(); wcvReady {
+						if wcvInfo, wcvReady := s.ensureWCVHubWindowID(origReq.Context()); wcvReady {
 							hubWinJS, _ := json.Marshal(wcvInfo.HubWindowID)
 							inject = "<script>window.__AGY_WCV_BRIDGE_READY__=true;window.__AGY_HUB_WINDOW_ID__=" + string(hubWinJS) + ";</script>\n" + inject
 						}

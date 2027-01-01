@@ -51,6 +51,7 @@ func TestServerBrowserEndpointsGuestIsolationAndWSSStream(t *testing.T) {
 	var mu sync.Mutex
 	navURLs := make([]string, 0)
 	inputEvents := make([]string, 0)
+	regConvos := make([]string, 0)
 	curURL := "https://example.org/initial"
 
 	mockWCV := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -65,10 +66,36 @@ func TestServerBrowserEndpointsGuestIsolationAndWSSStream(t *testing.T) {
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"ok": true,
+				"ok":          true,
+				"hubWindowId": "hub-win-auto-77",
 				"tabs": []map[string]any{
 					{"tabKey": "tab-1", "url": u, "title": "Example Page", "loading": false, "canGoBack": false, "canGoForward": false, "width": 800, "height": 600},
 				},
+			})
+		case "/wcv/register-convo":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			regConvos = append(regConvos, body["cascadeId"])
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"ok":true,"registered":true,"hubWindowId":"hub-win-auto-77"}`)
+		case "/wcv/inspect":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"element": map[string]any{
+					"tag":      "button",
+					"id":       "cta",
+					"selector": "button#cta",
+					"name":     "Continue",
+					"box":      map[string]any{"x": 10, "y": 20, "w": 120, "h": 36},
+					"norm":     map[string]any{"x": 0.1, "y": 0.2, "w": 0.15, "h": 0.06},
+					"url":      "https://example.org/docs",
+				},
+				"pngDataUrl": "data:image/png;base64,iVBORw0KGgo=",
 			})
 		case "/wcv/frame":
 			mu.Lock()
@@ -172,8 +199,21 @@ func TestServerBrowserEndpointsGuestIsolationAndWSSStream(t *testing.T) {
 	}
 	stBody, _ := io.ReadAll(stRes.Body)
 	_ = stRes.Body.Close()
-	if stRes.StatusCode != http.StatusOK || !strings.Contains(string(stBody), `"connected":true`) || !strings.Contains(string(stBody), `"electronBrowser":true`) {
-		t.Fatalf("unexpected browser-status: code=%d body=%s", stRes.StatusCode, string(stBody))
+	if stRes.StatusCode != http.StatusOK || !strings.Contains(string(stBody), `"connected":true`) || !strings.Contains(string(stBody), `"electronBrowser":true`) || !strings.Contains(string(stBody), `"hubWindowId":"hub-win-auto-77"`) {
+		t.Fatalf("unexpected browser-status (expected auto-healed hubWindowId): code=%d body=%s", stRes.StatusCode, string(stBody))
+	}
+
+	// Verify SendUserCascadeMessage auto-registers cascadeId on /wcv/register-convo and injects auto-healed hubWindowId.
+	wsSend := `{"streamId":"s9","type":"start","procedure":"/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage","payload":{"cascadeId":"convo-auto-88"}}`
+	patchedSend := srv.patchServerBrowserWSFrame([]byte(wsSend))
+	if !strings.Contains(string(patchedSend), `"senderWindowId":"hub-win-auto-77"`) {
+		t.Fatalf("expected auto-healed senderWindowId in patched WS frame, got %s", string(patchedSend))
+	}
+	mu.Lock()
+	gotReg := append([]string(nil), regConvos...)
+	mu.Unlock()
+	if len(gotReg) == 0 || gotReg[0] != "convo-auto-88" {
+		t.Fatalf("expected /wcv/register-convo called with convo-auto-88, got %v", gotReg)
 	}
 
 	jsRes, err := cli.Get(srvGW.URL + "/_suite/browser_panel.js")
@@ -228,26 +268,35 @@ func TestServerBrowserEndpointsGuestIsolationAndWSSStream(t *testing.T) {
 		t.Fatalf("expected both tabs JSON and binary JPEG frame, gotTabs=%v gotFrame=%v", gotTabs, gotFrame)
 	}
 
-	// Send blocked scheme (must reject) + valid URL + mouse input.
+	// Send blocked scheme (must reject) + valid URL + mouse input + element picker inspect.
 	_ = wsConn.WriteJSON(map[string]any{"type": "navigate", "url": "file:///etc/passwd"})
 	_ = wsConn.WriteJSON(map[string]any{"type": "navigate", "url": "https://example.org/docs"})
 	_ = wsConn.WriteJSON(map[string]any{"type": "input", "event": map[string]any{"kind": "mouseDown", "x": 50, "y": 60, "button": "left"}})
+	_ = wsConn.WriteJSON(map[string]any{"type": "inspect", "mode": "pick", "x": 40, "y": 50, "viewW": 800, "viewH": 600})
 
 	gotErrMsg := false
+	gotInspectMsg := false
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	for time.Now().Before(deadline) && (!gotErrMsg || !gotInspectMsg) {
 		_ = wsConn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
 		mt, payload, rErr := wsConn.ReadMessage()
 		if rErr != nil {
 			break
 		}
-		if mt == websocket.TextMessage && strings.Contains(string(payload), `"type":"error"`) {
-			gotErrMsg = true
-			break
+		if mt == websocket.TextMessage {
+			if strings.Contains(string(payload), `"type":"error"`) {
+				gotErrMsg = true
+			}
+			if strings.Contains(string(payload), `"type":"inspect_result"`) && strings.Contains(string(payload), `"button#cta"`) {
+				gotInspectMsg = true
+			}
 		}
 	}
 	if !gotErrMsg {
 		t.Fatal("expected error JSON message when navigating to disallowed file:// scheme")
+	}
+	if !gotInspectMsg {
+		t.Fatal("expected inspect_result JSON message from /wcv/inspect")
 	}
 
 	time.Sleep(150 * time.Millisecond)

@@ -16,16 +16,17 @@ import (
 )
 
 type browserStreamState struct {
-	mu            sync.Mutex
-	activeTab     string
-	quality       int
-	viewW         int
-	viewH         int
-	paused        bool
-	lastFrameHash uint64
-	lastTabsSig   string
-	lastMetaSig   string
-	lastActMs     atomic.Int64
+	mu             sync.Mutex
+	activeTab      string
+	quality        int
+	viewW          int
+	viewH          int
+	paused         bool
+	lastFrameHash  uint64
+	lastTabsSig    string
+	lastMetaSig    string
+	knownAgentTabs map[string]bool
+	lastActMs      atomic.Int64
 }
 
 func (s *Server) serveServerBrowserStreamWS(w http.ResponseWriter, r *http.Request, sid string, cfg Config) {
@@ -110,21 +111,50 @@ func (s *Server) serveServerBrowserStreamWS(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		var doc struct {
-			Tabs []map[string]any `json:"tabs"`
+			HubWindowID string           `json:"hubWindowId"`
+			Tabs        []map[string]any `json:"tabs"`
 		}
 		if json.Unmarshal(raw, &doc) != nil {
 			return
 		}
+		if strings.TrimSpace(doc.HubWindowID) != "" {
+			s.updateWCVHubWindowID(doc.HubWindowID)
+		}
 		st.mu.Lock()
+		if st.knownAgentTabs == nil {
+			st.knownAgentTabs = map[string]bool{}
+		}
 		curTab := st.activeTab
 		foundCur := false
+		newestAgentTab := ""
+		activeKeys := make(map[string]bool, len(doc.Tabs))
 		for _, t := range doc.Tabs {
-			if k, _ := t["tabKey"].(string); k != "" && k == curTab {
+			k, _ := t["tabKey"].(string)
+			if k == "" {
+				continue
+			}
+			activeKeys[k] = true
+			if k == curTab {
 				foundCur = true
-				break
+			}
+			if owned, _ := t["agentOwned"].(bool); owned {
+				if !st.knownAgentTabs[k] {
+					st.knownAgentTabs[k] = true
+					newestAgentTab = k
+				}
 			}
 		}
-		if !foundCur {
+		for k := range st.knownAgentTabs {
+			if !activeKeys[k] {
+				delete(st.knownAgentTabs, k)
+			}
+		}
+		if newestAgentTab != "" && newestAgentTab != curTab {
+			curTab = newestAgentTab
+			st.activeTab = curTab
+			st.lastFrameHash = 0
+			st.lastMetaSig = ""
+		} else if !foundCur {
 			if len(doc.Tabs) > 0 {
 				curTab, _ = doc.Tabs[0]["tabKey"].(string)
 			} else {
@@ -387,6 +417,39 @@ func (s *Server) handleBrowserStreamCommand(cmd map[string]any, st *browserStrea
 			cCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_, _, _ = callWCVBridgeJSON(cCtx, info, http.MethodPost, "/wcv/input", map[string]any{"tabKey": tab, "event": ev})
 			cancel()
+		}
+	case "inspect":
+		if !ok {
+			return
+		}
+		if tab := resolveTab(); tab != "" {
+			mode, _ := cmd["mode"].(string)
+			if mode != "pick" {
+				mode = "hover"
+			}
+			xNum, _ := cmd["x"].(float64)
+			yNum, _ := cmd["y"].(float64)
+			vwNum, _ := cmd["viewW"].(float64)
+			vhNum, _ := cmd["viewH"].(float64)
+			cCtx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+			code, raw, err := callWCVBridgeJSON(cCtx, info, http.MethodPost, "/wcv/inspect", map[string]any{
+				"tabKey": tab, "mode": mode, "x": xNum, "y": yNum, "viewW": vwNum, "viewH": vhNum,
+			})
+			cancel()
+			if err == nil && code == http.StatusOK {
+				var res struct {
+					Element    any    `json:"element"`
+					PngDataUrl string `json:"pngDataUrl"`
+				}
+				if json.Unmarshal(raw, &res) == nil {
+					_ = writeJSONMsg(map[string]any{
+						"type":       "inspect_result",
+						"mode":       mode,
+						"element":    res.Element,
+						"pngDataUrl": res.PngDataUrl,
+					})
+				}
+			}
 		}
 	}
 }

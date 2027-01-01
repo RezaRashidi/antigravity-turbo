@@ -55,8 +55,87 @@ func ParseRegisterWCV(r io.Reader) (WCVBridgeInfo, error) {
 // RegisterWCV binds the live Electron main-process WebContentsView bridge for Server Mode streaming.
 func (s *Server) RegisterWCV(info WCVBridgeInfo) {
 	s.mu.Lock()
+	if s.wcvBridge.Port != info.Port || s.wcvBridge.Token != info.Token || s.wcvBridge.PID != info.PID {
+		s.wcvRegConvos = nil
+	}
+	if info.HubWindowID == "" && s.wcvBridge.Port == info.Port && s.wcvBridge.Token == info.Token && s.wcvBridge.HubWindowID != "" {
+		info.HubWindowID = s.wcvBridge.HubWindowID
+	}
 	s.wcvBridge = info
 	s.mu.Unlock()
+}
+
+func (s *Server) updateWCVHubWindowID(hubWinID string) {
+	id := strings.TrimSpace(hubWinID)
+	if id == "" || len(id) > 128 {
+		return
+	}
+	s.mu.Lock()
+	if s.wcvBridge.Port >= 1024 && s.wcvBridge.Token != "" && s.wcvBridge.HubWindowID != id {
+		s.wcvBridge.HubWindowID = id
+	}
+	s.mu.Unlock()
+}
+
+func (s *Server) ensureWCVHubWindowID(ctx context.Context) (WCVBridgeInfo, bool) {
+	info, ok := s.resolveWCVBridge()
+	if !ok || info.HubWindowID != "" {
+		return info, ok
+	}
+	tCtx, cancel := context.WithTimeout(ctx, 600*time.Millisecond)
+	code, raw, err := callWCVBridgeJSON(tCtx, info, http.MethodGet, "/wcv/tabs", nil)
+	cancel()
+	if err == nil && code == http.StatusOK {
+		var doc struct {
+			HubWindowID string `json:"hubWindowId"`
+		}
+		if json.Unmarshal(raw, &doc) == nil && strings.TrimSpace(doc.HubWindowID) != "" {
+			s.updateWCVHubWindowID(doc.HubWindowID)
+			info.HubWindowID = strings.TrimSpace(doc.HubWindowID)
+		}
+	}
+	return info, true
+}
+
+func (s *Server) registerRemoteConvoOnWCV(info WCVBridgeInfo, cascadeID string) {
+	cid := strings.TrimSpace(cascadeID)
+	if cid == "" || len(cid) > 128 || info.Port < 1024 || info.Token == "" {
+		return
+	}
+	now := time.Now().UnixMilli()
+	s.mu.Lock()
+	if s.wcvRegConvos == nil {
+		s.wcvRegConvos = map[string]int64{}
+	}
+	if ts, ok := s.wcvRegConvos[cid]; ok && now-ts < 60_000 {
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	code, raw, err := callWCVBridgeJSON(ctx, info, http.MethodPost, "/wcv/register-convo", map[string]any{"cascadeId": cid})
+	cancel()
+	if err != nil || code != http.StatusOK {
+		return
+	}
+	var res struct {
+		Registered  bool   `json:"registered"`
+		HubWindowID string `json:"hubWindowId"`
+	}
+	if json.Unmarshal(raw, &res) == nil {
+		if res.HubWindowID != "" {
+			s.updateWCVHubWindowID(res.HubWindowID)
+		}
+		if res.Registered {
+			s.mu.Lock()
+			if s.wcvRegConvos == nil {
+				s.wcvRegConvos = map[string]int64{}
+			}
+			s.wcvRegConvos[cid] = now
+			s.mu.Unlock()
+		}
+	}
 }
 
 func (s *Server) resolveWCVBridge() (WCVBridgeInfo, bool) {
@@ -174,13 +253,21 @@ func (s *Server) patchSendUserCascadePayload(pl map[string]any) bool {
 	if pl == nil {
 		return false
 	}
-	info, ok := s.resolveWCVBridge()
+	info, ok := s.ensureWCVHubWindowID(context.Background())
 	if !ok {
 		return false
 	}
+	if cid, _ := pl["cascadeId"].(string); strings.TrimSpace(cid) != "" {
+		s.registerRemoteConvoOnWCV(info, cid)
+		if info.HubWindowID == "" {
+			if fresh, fOk := s.resolveWCVBridge(); fOk {
+				info = fresh
+			}
+		}
+	}
 	changed := false
 	if info.HubWindowID != "" {
-		if cur, _ := pl["senderWindowId"].(string); strings.TrimSpace(cur) == "" {
+		if cur, _ := pl["senderWindowId"].(string); strings.TrimSpace(cur) != info.HubWindowID {
 			pl["senderWindowId"] = info.HubWindowID
 			changed = true
 		}
@@ -264,10 +351,17 @@ func (s *Server) handleBrowserStatusAPI(w http.ResponseWriter, r *http.Request) 
 		cancel()
 		if err == nil && code == http.StatusOK {
 			var doc struct {
-				Tabs any `json:"tabs"`
+				HubWindowID string `json:"hubWindowId"`
+				Tabs        any    `json:"tabs"`
 			}
-			if json.Unmarshal(raw, &doc) == nil && doc.Tabs != nil {
-				tabs = doc.Tabs
+			if json.Unmarshal(raw, &doc) == nil {
+				if strings.TrimSpace(doc.HubWindowID) != "" {
+					s.updateWCVHubWindowID(doc.HubWindowID)
+					info.HubWindowID = strings.TrimSpace(doc.HubWindowID)
+				}
+				if doc.Tabs != nil {
+					tabs = doc.Tabs
+				}
 			}
 		} else {
 			connected = false

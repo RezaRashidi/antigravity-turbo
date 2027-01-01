@@ -146,6 +146,7 @@ type Server struct {
 	history           []ShareHistoryEvent
 	lsAuth            LSAuthInfo
 	wcvBridge         WCVBridgeInfo
+	wcvRegConvos      map[string]int64
 	limiter           *RateLimiter
 	userLimiter       *RateLimiter
 	upgrader          websocket.Upgrader

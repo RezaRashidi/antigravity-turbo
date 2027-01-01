@@ -72,7 +72,7 @@ test('network settings tab exposes Poor-Network Mode toggle and diagnostic state
     assert.match(src, /diagState/);
 });
 
-test('server_browser_panel and share_app_hook enforce pure-DOM native pane rendering (zero floating button) and strict WCV security', () => {
+test('server_browser_panel and share_app_hook enforce pure-DOM native YAc host mode, Element Picker, and strict WCV security', () => {
     const panel = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/server_browser_panel.js'), 'utf8');
     assert.ok(!panel.includes('.innerHTML'), 'server_browser_panel.js must remain Pure-DOM with zero innerHTML');
     assert.ok(!panel.includes('agy-server-browser-btn'), 'server_browser_panel.js must NOT render a floating Browser popup button');
@@ -81,11 +81,40 @@ test('server_browser_panel and share_app_hook enforce pure-DOM native pane rende
     assert.match(panel, /\/api\/server\/browser-status/);
     assert.match(panel, /\/api\/server\/browser-stream-ws/);
     assert.match(panel, /createImageBitmap/);
+    assert.match(panel, /captureDataUrl/);
+    assert.match(panel, /toggleInspect/);
+    assert.match(panel, /inspect_result/);
+    assert.match(panel, /onPickElement/);
+
+    // Verify formatPickedElement escapes HTML/backticks and strips sensitive text cleanly.
+    const fmtMatch = panel.match(/function formatPickedElement\(elem\)\s*\{[\s\S]*?\n    \}/);
+    assert.ok(fmtMatch, 'missing formatPickedElement');
+    const formatPickedElement = vm.runInContext(`(${fmtMatch[0]})`, vm.createContext({ URL }));
+    const picked = formatPickedElement({
+        url: 'https://example.org/login?tok=1',
+        selector: 'button#submit',
+        tag: 'button',
+        role: 'button',
+        name: 'Sign In <now>',
+        sensitive: false,
+        box: { x: 10.4, y: 20.6, w: 100, h: 40 },
+        styles: { color: 'rgb(0,0,0)' },
+    });
+    assert.match(picked, /origin: https:\/\/example\.org/);
+    assert.match(picked, /selector: button#submit/);
+    assert.match(picked, /name: Sign In &lt;now>/);
+    const sensPicked = formatPickedElement({ url: 'https://example.org', selector: 'input#pw', tag: 'input', name: 'my-secret', sensitive: true });
+    assert.ok(!sensPicked.includes('my-secret'), 'sensitive element text must never leak into chat');
+    assert.match(sensPicked, /sensitive: true/);
 
     const hook = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/share_app_hook.js'), 'utf8');
     assert.match(hook, /timingSafeEqual/);
     assert.match(hook, /x-agy-wcv-token/);
     assert.match(hook, /\/api\/share\/register-wcv/);
+    assert.match(hook, /\/wcv\/register-convo/);
+    assert.match(hook, /\/wcv\/inspect/);
+    assert.match(hook, /listHubWebContents/);
+    assert.match(hook, /isBrowserTabWc/);
     assert.match(hook, /u\.protocol === 'http:' \|\| u\.protocol === 'https:'/);
 });
 

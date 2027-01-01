@@ -83,6 +83,122 @@ function ensureWcvLoopbackBridge() {
     const token = crypto.randomBytes(32).toString('hex');
     const fallbackTabs = new Map();
 
+    const isBrowserTabWc = (wc) => {
+        if (!wc) return false;
+        const reg = getWcvRegistry();
+        if (reg && reg.entries && typeof reg.entries.values === 'function') {
+            for (const entry of reg.entries.values()) {
+                if (entry?.view?.webContents === wc) return true;
+            }
+        }
+        for (const win of fallbackTabs.values()) {
+            if (win && !win.isDestroyed() && win.webContents === wc) return true;
+        }
+        return false;
+    };
+
+    const listHubWebContents = () => {
+        const out = [];
+        const seen = new Set();
+        const lsInfo = readActiveAuthBootLs();
+        const lsPortStr = lsInfo.port > 0 ? `:${lsInfo.port}` : '';
+        const pushWc = (wc) => {
+            if (!wc || seen.has(wc) || (typeof wc.isDestroyed === 'function' && wc.isDestroyed())) return;
+            if (isBrowserTabWc(wc)) return;
+            seen.add(wc);
+            out.push(wc);
+        };
+        try {
+            const all = typeof electronMod.webContents?.getAllWebContents === 'function'
+                ? electronMod.webContents.getAllWebContents() : [];
+            const preferred = [];
+            const secondary = [];
+            for (const wc of all) {
+                if (!wc || wc.isDestroyed() || isBrowserTabWc(wc)) continue;
+                const curUrl = String(typeof wc.getURL === 'function' ? wc.getURL() : '');
+                if (!/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+/i.test(curUrl)) continue;
+                if (lsPortStr && curUrl.includes(lsPortStr)) preferred.push(wc);
+                else secondary.push(wc);
+            }
+            for (const wc of preferred) pushWc(wc);
+            for (const wc of secondary) pushWc(wc);
+        } catch (_) {}
+        const win = getMainElectronWindow();
+        if (win && win.webContents) pushWc(win.webContents);
+        return out;
+    };
+
+    const inspectTabElement = async (target, xRaw, yRaw, viewWRaw, viewHRaw, mode) => {
+        const xIn = Math.max(0, Math.min(8192, Number(xRaw) || 0));
+        const yIn = Math.max(0, Math.min(8192, Number(yRaw) || 0));
+        const vwIn = Math.max(0, Math.min(8192, Number(viewWRaw) || 0));
+        const vhIn = Math.max(0, Math.min(8192, Number(viewHRaw) || 0));
+        const script = `(function(rx,ry,vw,vh){
+            var iw=Math.max(1,window.innerWidth||1),ih=Math.max(1,window.innerHeight||1);
+            var px=vw>0?Math.round(rx*(iw/vw)):Math.round(rx);
+            var py=vh>0?Math.round(ry*(ih/vh)):Math.round(ry);
+            var el=document.elementFromPoint(px,py);
+            if(!el)return null;
+            var r=el.getBoundingClientRect();
+            var tag=(el.tagName||'').toLowerCase();
+            var id=typeof el.id==='string'?el.id.trim():'';
+            var cls=typeof el.className==='string'?el.className.trim().split(/\\s+/).filter(Boolean).slice(0,4):[];
+            var buildSel=function(node){
+                var parts=[],cur=node,depth=0;
+                while(cur&&cur.nodeType===1&&depth<4){
+                    var t=(cur.tagName||'').toLowerCase();
+                    if(!t||t==='html'||t==='body'){if(!parts.length&&t)parts.unshift(t);break;}
+                    var cid=typeof cur.id==='string'?cur.id.trim():'';
+                    if(cid&&/^[A-Za-z_][\\w-]*$/.test(cid)){parts.unshift(t+'#'+cid);break;}
+                    var cList=typeof cur.className==='string'?cur.className.trim().split(/\\s+/).filter(function(c){return /^[A-Za-z_][\\w-]{0,36}$/.test(c);}).slice(0,2):[];
+                    var seg=t+(cList.length?'.'+cList.join('.'):'');
+                    var par=cur.parentElement;
+                    if(par){
+                        var sibs=Array.prototype.filter.call(par.children,function(ch){return ch.tagName===cur.tagName;});
+                        if(sibs.length>1)seg+=':nth-of-type('+(sibs.indexOf(cur)+1)+')';
+                    }
+                    parts.unshift(seg);
+                    cur=par;depth++;
+                }
+                return parts.join(' > ');
+            };
+            var inpType=(el.getAttribute&&el.getAttribute('type')||'').toLowerCase();
+            var autoCmp=(el.getAttribute&&el.getAttribute('autocomplete')||'').toLowerCase();
+            var sensitive=inpType==='password'||inpType==='hidden'||/cc-|card|cvv|cvc|ssn|otp|token|secret/i.test(autoCmp+' '+(el.name||'')+' '+id);
+            var role=(el.getAttribute&&el.getAttribute('role'))||'';
+            var aria=(el.getAttribute&&(el.getAttribute('aria-label')||el.getAttribute('title')||el.getAttribute('alt')||el.getAttribute('placeholder')))||'';
+            var txt=sensitive?'':String(aria||el.innerText||el.textContent||'').replace(/\\s+/g,' ').trim().slice(0,140);
+            var cs=window.getComputedStyle?window.getComputedStyle(el):null;
+            var styles=cs?{color:cs.color,backgroundColor:cs.backgroundColor,fontSize:cs.fontSize,display:cs.display}:{};
+            return {
+                tag:tag,id:id,classes:cls,role:role,name:txt,selector:buildSel(el),sensitive:sensitive,
+                box:{x:Math.round(r.left),y:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height)},
+                norm:{x:r.left/iw,y:r.top/ih,w:r.width/iw,h:r.height/ih},
+                styles:styles,url:location.href,title:document.title||'',vw:iw,vh:ih
+            };
+        })(${xIn},${yIn},${vwIn},${vhIn})`;
+        const elem = await target.wc.executeJavaScript(script, true).catch(() => null);
+        if (!elem || typeof elem !== 'object') return { ok: true, element: null, pngDataUrl: '' };
+        let pngDataUrl = '';
+        if (mode === 'pick' && !elem.sensitive && elem.box && elem.box.w >= 4 && elem.box.h >= 4) {
+            try {
+                const pad = 8;
+                const cx = Math.max(0, Math.floor(elem.box.x - pad));
+                const cy = Math.max(0, Math.floor(elem.box.y - pad));
+                const cw = Math.max(8, Math.min(1280, Math.ceil(elem.box.w + pad * 2)));
+                const ch = Math.max(8, Math.min(900, Math.ceil(elem.box.h + pad * 2)));
+                const snap = await target.wc.capturePage({ x: cx, y: cy, width: cw, height: ch });
+                if (snap && (typeof snap.isEmpty !== 'function' || !snap.isEmpty())) {
+                    const url = snap.toDataURL();
+                    if (typeof url === 'string' && url.startsWith('data:image/') && url.length <= 700000) {
+                        pngDataUrl = url;
+                    }
+                }
+            } catch (_) {}
+        }
+        return { ok: true, element: elem, pngDataUrl };
+    };
+
     const listAllTabs = () => {
         const out = [];
         const seen = new Set();
@@ -205,8 +321,42 @@ function ensureWcvLoopbackBridge() {
             }
             const u = new URL(req.url || '/', 'http://127.0.0.1');
             if (req.method === 'GET' && u.pathname === '/wcv/tabs') {
+                if (!_wcvBridgeState?.hubWindowId) {
+                    const discovered = await readElectronHubWindowId();
+                    if (discovered && _wcvBridgeState) {
+                        _wcvBridgeState.hubWindowId = discovered;
+                        pushWcvBridgeToRouter();
+                    }
+                }
                 res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: true, tabs: listAllTabs() }));
+                res.end(JSON.stringify({ ok: true, hubWindowId: _wcvBridgeState?.hubWindowId || '', tabs: listAllTabs() }));
+                return;
+            }
+            if (req.method === 'POST' && u.pathname === '/wcv/register-convo') {
+                const body = await readJsonBody(req);
+                const cid = String(body.cascadeId || '').trim();
+                if (!/^[A-Za-z0-9._:-]{1,128}$/.test(cid)) {
+                    res.writeHead(400, { 'Content-Type': 'application/json' });
+                    res.end('{"error":"invalid_cascade_id"}');
+                    return;
+                }
+                const registered = await registerRemoteConversationInHub(cid);
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true, registered, hubWindowId: _wcvBridgeState?.hubWindowId || '' }));
+                return;
+            }
+            if (req.method === 'POST' && u.pathname === '/wcv/inspect') {
+                const body = await readJsonBody(req);
+                const target = resolveTabTarget(body.tabKey);
+                if (!target) {
+                    res.writeHead(404, { 'Content-Type': 'application/json' });
+                    res.end('{"error":"tab_not_found"}');
+                    return;
+                }
+                const mode = body.mode === 'pick' ? 'pick' : 'hover';
+                const out = await inspectTabElement(target, body.x, body.y, body.viewW, body.viewH, mode);
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
                 return;
             }
             if (req.method === 'GET' && u.pathname === '/wcv/frame') {
@@ -373,7 +523,7 @@ function ensureWcvLoopbackBridge() {
         }
     });
 
-    _wcvBridgeState = { server, token, port: 0 };
+    _wcvBridgeState = { server, token, port: 0, listHubWebContents };
     server.listen(0, '127.0.0.1', () => {
         const addr = server.address();
         if (addr && typeof addr === 'object' && addr.port) {
@@ -386,12 +536,51 @@ function ensureWcvLoopbackBridge() {
 
 async function readElectronHubWindowId() {
     try {
-        const win = getMainElectronWindow();
-        if (!win || !win.webContents || win.webContents.isDestroyed()) return '';
-        const id = await win.webContents.executeJavaScript('String(window.__AGY_LOCAL_HUB_WINDOW_ID__ || "")').catch(() => '');
-        return typeof id === 'string' ? id.trim().slice(0, 128) : '';
+        const listFn = _wcvBridgeState?.listHubWebContents;
+        const targets = typeof listFn === 'function' ? listFn() : [];
+        if (targets.length === 0) {
+            const win = getMainElectronWindow();
+            if (win && win.webContents && !win.webContents.isDestroyed()) targets.push(win.webContents);
+        }
+        for (const wc of targets) {
+            if (!wc || wc.isDestroyed()) continue;
+            const id = await wc.executeJavaScript('String(window.__AGY_LOCAL_HUB_WINDOW_ID__ || "")').catch(() => '');
+            if (typeof id === 'string' && id.trim()) return id.trim().slice(0, 128);
+        }
+        return '';
     } catch (_) {
         return '';
+    }
+}
+
+async function registerRemoteConversationInHub(cascadeId) {
+    try {
+        const cid = String(cascadeId || '').trim();
+        if (!cid) return false;
+        const listFn = _wcvBridgeState?.listHubWebContents;
+        const targets = typeof listFn === 'function' ? listFn() : [];
+        if (targets.length === 0) {
+            const win = getMainElectronWindow();
+            if (win && win.webContents && !win.webContents.isDestroyed()) targets.push(win.webContents);
+        }
+        let anyOk = false;
+        const cidLit = JSON.stringify(cid);
+        const expr = `(function(){var id=${cidLit};var s=(globalThis.__AGY_REMOTE_CONVOS__=globalThis.__AGY_REMOTE_CONVOS__||new Set());s.add(id);if(typeof globalThis.__AGY_ACTUATOR_READVERTISE__==='function'){globalThis.__AGY_ACTUATOR_READVERTISE__(id);return true;}return false;})()`;
+        for (const wc of targets) {
+            if (!wc || wc.isDestroyed()) continue;
+            const ok = await wc.executeJavaScript(expr).catch(() => false);
+            if (ok) anyOk = true;
+            if (!_wcvBridgeState?.hubWindowId) {
+                const wid = await wc.executeJavaScript('String(window.__AGY_LOCAL_HUB_WINDOW_ID__ || "")').catch(() => '');
+                if (typeof wid === 'string' && wid.trim() && _wcvBridgeState) {
+                    _wcvBridgeState.hubWindowId = wid.trim().slice(0, 128);
+                    pushWcvBridgeToRouter();
+                }
+            }
+        }
+        return anyOk;
+    } catch (_) {
+        return false;
     }
 }
 
@@ -446,7 +635,7 @@ function schedulePushLsAuthToRouter() {
     ensureWcvLoopbackBridge();
     pushLsAuthToRouter();
     pushWcvBridgeToRouter();
-    for (const ms of [1200, 3500, 7500, 15000]) {
+    for (const ms of [1200, 3500, 7500, 15000, 30000]) {
         const t = setTimeout(() => { pushLsAuthToRouter(); pushWcvBridgeToRouter(); }, ms);
         if (t && typeof t.unref === 'function') t.unref();
     }
