@@ -403,36 +403,64 @@ function getAccountLabelByEmail(em) {
     }
     return raw.includes('@') ? raw.split('@')[0] : raw;
 }
+function formatCompactDurationParts(d, h, min) {
+    if (d > 0) return h > 0 ? `${d}d${h}h` : `${d}d`;
+    if (h >= 10) return `${h}h`;
+    if (h > 0) return min > 0 ? `${h}h${min}m` : `${h}h`;
+    if (min > 0) return `${min}m`;
+    return '<1m';
+}
+function parseCompactResetText(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return '';
+    if (/<\s*1\s*m/i.test(text)) return '<1m';
+    const dMatch = text.match(/(\d+)\s*d/i);
+    const hMatch = text.match(/(\d+)\s*h/i);
+    const minMatch = text.match(/(\d+)\s*m/i);
+    if (!dMatch && !hMatch && !minMatch) return '';
+    return formatCompactDurationParts(
+        dMatch ? parseInt(dMatch[1], 10) : 0,
+        hMatch ? parseInt(hMatch[1], 10) : 0,
+        minMatch ? parseInt(minMatch[1], 10) : 0
+    );
+}
 function formatCompactResetShort(b) {
     if (!b) return '';
+    if (b.reset_time) {
+        const ts = Date.parse(b.reset_time);
+        if (Number.isFinite(ts) && ts > 86400000) {
+            const ms = ts - Date.now();
+            if (ms <= 0) return '';
+            const totalMin = Math.floor(ms / 60000);
+            if (totalMin < 1) return '<1m';
+            const totalH = Math.floor(totalMin / 60);
+            const min = totalMin % 60;
+            const d = Math.floor(totalH / 24);
+            const rh = totalH % 24;
+            return formatCompactDurationParts(d, rh, min);
+        }
+    }
     const desc = String(b.description || '');
     const m = desc.match(/refresh in ([^.]+)/i);
     if (m) {
-        const dMatch = m[1].match(/(\d+)\s*d/i);
-        const hMatch = m[1].match(/(\d+)\s*h/i);
-        const minMatch = m[1].match(/(\d+)\s*m/i);
-        const parts = [];
-        if (dMatch) parts.push(`${dMatch[1]}d`);
-        if (hMatch) parts.push(`${hMatch[1]}h`);
-        if (!dMatch && minMatch) parts.push(`${minMatch[1]}m`);
-        if (parts.length) return parts.join('');
+        const parsed = parseCompactResetText(m[1]);
+        if (parsed) return parsed;
     }
-    if (b.reset_time) {
-        const ms = Date.parse(b.reset_time) - Date.now();
-        if (Number.isFinite(ms) && ms > 0) {
-            const totalMin = Math.floor(ms / 60000);
-            if (totalMin < 1) return '<1m';
-            const h = Math.floor(totalMin / 60);
-            const min = totalMin % 60;
-            if (h >= 24) {
-                const d = Math.floor(h / 24);
-                const rh = h % 24;
-                return rh > 0 ? `${d}d${rh}h` : `${d}d`;
-            }
-            return h > 0 ? (min > 0 ? `${h}h${min}m` : `${h}h`) : `${min}m`;
-        }
+    if (b.reset_in) {
+        const parsed = parseCompactResetText(b.reset_in);
+        if (parsed) return parsed;
     }
     return '';
+}
+function formatResetClockHint(b) {
+    if (!b?.reset_time) return '';
+    const ts = Date.parse(b.reset_time);
+    if (!Number.isFinite(ts) || ts <= Date.now()) return '';
+    try {
+        return new Date(ts).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
+    } catch (_) {
+        return '';
+    }
 }
 function pickRowQuotaDisplay(a) {
     if (!a) return null;
@@ -447,6 +475,13 @@ function pickRowQuotaDisplay(a) {
         if (!arr.length) return null;
         return arr.reduce((best, cur) => (pctOf(cur) < pctOf(best) ? cur : best), arr[0]);
     };
+    const makeRing = (bucket, label, slot) => ({
+        bucket,
+        label,
+        slot,
+        pct: pctOf(bucket),
+        resetTxt: formatCompactResetShort(bucket),
+    });
 
     let rings = [];
     if (prov === 'codex_oauth') {
@@ -454,14 +489,14 @@ function pickRowQuotaDisplay(a) {
         const w7 = pickMin(qs.filter(q => q.family === 'codex_7d' || q.window === 'weekly'));
         if (w5) {
             const isDaily = /24-?hour|daily|24h/i.test(String(w5.label || '')) || Number(w5.window_seconds || 0) >= 72000;
-            rings.push({ bucket: w5, label: isDaily ? 'Codex 24h' : 'Codex 5h', pct: pctOf(w5) });
+            rings.push(makeRing(w5, isDaily ? 'Codex 24h' : 'Codex 5h', 'short'));
         }
-        if (w7) rings.push({ bucket: w7, label: 'Codex 7d', pct: pctOf(w7) });
+        if (w7) rings.push(makeRing(w7, 'Codex 7d', 'weekly'));
     } else if (prov === 'enterprise_hub') {
         const g5 = pickMin(qs.filter(q => q.family === 'gemini' && q.window === '5h')) || pickMin(qs.filter(q => q.window === '5h'));
         const g7 = pickMin(qs.filter(q => q.family === 'gemini' && q.window === 'weekly')) || pickMin(qs.filter(q => q.window === 'weekly'));
-        if (g5) rings.push({ bucket: g5, label: 'Gemini 5h', pct: pctOf(g5) });
-        if (g7) rings.push({ bucket: g7, label: 'Gemini 7d', pct: pctOf(g7) });
+        if (g5) rings.push(makeRing(g5, 'Gemini 5h', 'short'));
+        if (g7) rings.push(makeRing(g7, 'Gemini 7d', 'weekly'));
     } else {
         // Google accounts: match v3.0.2 2-circle Gemini display (5-hour and 7d weekly for Paid Pro/Ultra; 1 circle for Free).
         // Fall back to Claude windows only when no Gemini bucket exists.
@@ -470,27 +505,27 @@ function pickRowQuotaDisplay(a) {
             || (!g5 ? pickMin(qs.filter(q => q.family === 'gemini')) : null);
         const tt = String(a.tier_type || a.tier || '').toLowerCase();
         const isFree = tt === 'free' || String(a.tier || '').toUpperCase() === 'FREE';
-        if (g5 && !isFree) rings.push({ bucket: g5, label: 'Gemini 5h', pct: pctOf(g5) });
-        if (gWk) rings.push({ bucket: gWk, label: 'Gemini 7d', pct: pctOf(gWk) });
-        else if (g5 && isFree) rings.push({ bucket: g5, label: 'Gemini', pct: pctOf(g5) });
+        if (g5 && !isFree) rings.push(makeRing(g5, 'Gemini 5h', 'short'));
+        if (gWk) rings.push(makeRing(gWk, 'Gemini 7d', 'weekly'));
+        else if (g5 && isFree) rings.push(makeRing(g5, 'Gemini', 'weekly'));
         if (!rings.length) {
             const c5 = pickMin(qs.filter(q => q.family === 'claude' && q.window === '5h'));
             const cWk = pickMin(qs.filter(q => q.family === 'claude' && q.window === 'weekly'))
                 || (!c5 ? pickMin(qs.filter(q => q.family === 'claude')) : null);
-            if (c5 && !isFree) rings.push({ bucket: c5, label: 'Claude 5h', pct: pctOf(c5) });
-            if (cWk && cWk !== c5) rings.push({ bucket: cWk, label: isFree ? 'Claude' : 'Claude 7d', pct: pctOf(cWk) });
+            if (c5 && !isFree) rings.push(makeRing(c5, 'Claude 5h', 'short'));
+            if (cWk && cWk !== c5) rings.push(makeRing(cWk, isFree ? 'Claude' : 'Claude 7d', 'weekly'));
         }
         if (!rings.length) {
             const anyB = pickMin(qs);
-            if (anyB) rings.push({ bucket: anyB, label: anyB.label || 'Quota', pct: pctOf(anyB) });
+            if (anyB) rings.push(makeRing(anyB, anyB.label || 'Quota', anyB.window === '5h' ? 'short' : 'weekly'));
         }
     }
     if (!rings.length) return null;
 
-    let resetBucket = rings.find(r => r.pct < 100 && formatCompactResetShort(r.bucket))?.bucket
-        || rings.find(r => formatCompactResetShort(r.bucket))?.bucket
+    const resetRing = rings.find(r => r.pct < 100 && r.resetTxt)
+        || rings.find(r => r.resetTxt)
         || null;
-    const resetTxt = resetBucket ? formatCompactResetShort(resetBucket) : '';
+    const resetTxt = resetRing ? resetRing.resetTxt : '';
     return { rings, resetTxt };
 }
 function buildQuotaRingSvg(pct, title) {
@@ -533,21 +568,33 @@ function buildQuotaRingSvg(pct, title) {
 function buildRowQuotaWidgetEl(a) {
     const qd = pickRowQuotaDisplay(a);
     if (!qd) return null;
-    const children = [];
-    if (qd.resetTxt) {
-        children.push(uiEl('span', { className: 'agy-quota-reset-mini', text: qd.resetTxt, attrs: { title: `Next reset in ${qd.resetTxt}` } }));
-    }
-    for (const r of qd.rings) {
-        const rst = formatCompactResetShort(r.bucket);
-        const tip = `${r.label}: ${r.pct}%${rst ? ` (resets in ${rst})` : ''}`;
-        children.push(buildQuotaRingSvg(r.pct, tip));
-    }
-    return uiEl('span', { className: 'agy-acc-quota-mini' }, children);
+    const shortRing = qd.rings.find(r => r.slot === 'short') || null;
+    const weeklyRing = qd.rings.find(r => r.slot === 'weekly') || (!shortRing ? qd.rings[0] : null);
+    const buildPair = (r, slotCls) => {
+        if (!r) {
+            return uiEl('span', { className: `agy-quota-pair ${slotCls} is-spacer`, attrs: { 'aria-hidden': 'true' } });
+        }
+        const rst = r.resetTxt || '';
+        const clockHint = formatResetClockHint(r.bucket);
+        const resetHint = rst ? (clockHint ? ` · resets ${clockHint} (in ${rst})` : ` (resets in ${rst})`) : '';
+        const tip = `${r.label}: ${r.pct}%${resetHint}`;
+        const items = [];
+        if (rst) {
+            const toneCls = r.pct === 0 ? ' is-empty' : (r.pct < 20 ? ' is-urgent' : '');
+            items.push(uiEl('span', { className: `agy-quota-reset-mini${toneCls}`, text: rst }));
+        }
+        items.push(buildQuotaRingSvg(r.pct, tip));
+        return uiEl('span', { className: `agy-quota-pair ${slotCls}`, attrs: { title: tip } }, items);
+    };
+    return uiEl('span', { className: 'agy-acc-quota-mini' }, [
+        buildPair(shortRing, 'agy-quota-pair-short'),
+        buildPair(weeklyRing, 'agy-quota-pair-weekly'),
+    ]);
 }
 function rowQuotaSig(a) {
     const qd = pickRowQuotaDisplay(a);
     if (!qd) return '';
-    return qd.rings.map(r => `${r.label}:${r.pct}`).join(',') + '|' + qd.resetTxt;
+    return qd.rings.map(r => `${r.slot || ''}:${r.label}:${r.pct}:${r.resetTxt || ''}`).join(',');
 }
 
 function updateOpenDropdownUI() {
@@ -783,7 +830,7 @@ function updateDdPos() {
     const b = btn.getBoundingClientRect();
     if (!b.width || !b.height) { dd.classList.remove("open"); fly?.classList.remove("visible"); return; }
     if (b.bottom < 0 || b.top > vh) return;
-    const ddW = Math.min(332, Math.max(220, vw - 16));
+    const ddW = Math.min(348, Math.max(220, vw - 16));
     const preferRight = b.left + ddW > vw - 8;
     const rawLeft = preferRight ? (b.right - ddW) : b.left;
     const clampedLeft = Math.round(Math.max(8, Math.min(vw - ddW - 8, rawLeft)));

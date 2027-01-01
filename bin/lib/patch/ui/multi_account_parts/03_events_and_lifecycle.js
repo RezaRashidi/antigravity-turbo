@@ -252,6 +252,9 @@ const _healthTimer = setInterval(() => {
     if (document.hidden || Date.now() - lastTypingTs < 1000 || isTypingEl(document.activeElement)) {
         return;
     }
+    if (document.getElementById("agy-acc-dd")?.classList?.contains("open") && typeof updateOpenDropdownUI === 'function') {
+        updateOpenDropdownUI();
+    }
     const p = document.getElementById("antigravity-account-pill");
     const curC = window.__antigravityDetectCascadeId?.(p) || "default";
     if (p && p.isConnected !== false && curC === cascadeId) {

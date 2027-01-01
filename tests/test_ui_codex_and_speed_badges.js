@@ -248,11 +248,22 @@ test('share_ui modal renders all tabs and executes Create Link / Server requests
     assert.ok(fetchCalls.some((c) => c.url.includes('/api/share/server/update') && c.hasTok));
 });
 
-test('multi-account pickRowQuotaDisplay renders Paid Pro Claude-only and Gemini+Claude quotas', () => {
+test('multi-account pickRowQuotaDisplay and buildRowQuotaWidgetEl render aligned 5h & weekly resets without separator', () => {
     const vm = require('vm');
     const src = fs.readFileSync(path.join(__dirname, '..', 'bin', 'lib', 'patch', 'ui', 'multi_account_parts', '01_state_and_widgets.js'), 'utf8');
+    const mkEl = (tag) => ({
+        tagName: String(tag || 'span').toLowerCase(),
+        className: '',
+        textContent: '',
+        style: {},
+        attrs: {},
+        children: [],
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        getAttribute(k) { return this.attrs[k]; },
+        appendChild(c) { if (c) this.children.push(c); return c; },
+    });
     const win = {
-        document: { createElement: () => ({ style: {}, setAttribute() {}, appendChild() {} }) },
+        document: { createElement: mkEl },
         location: { hostname: '127.0.0.1', protocol: 'http:' },
         __AGY_ROUTER_HOST__: 'http://127.0.0.1:41999',
         __AGY_SESSION_TOKEN__: 'tok-test',
@@ -261,7 +272,14 @@ test('multi-account pickRowQuotaDisplay renders Paid Pro Claude-only and Gemini+
     win.window = win;
     win.globalThis = win;
     const ctx = vm.createContext(win);
-    vm.runInContext(src + '; this.__pickRowQuotaDisplay = pickRowQuotaDisplay;', ctx);
+    vm.runInContext(
+        src + '; this.__pickRowQuotaDisplay = pickRowQuotaDisplay; this.__buildRowQuotaWidgetEl = buildRowQuotaWidgetEl; this.__rowQuotaSig = rowQuotaSig;',
+        ctx
+    );
+
+    const in2h15m = new Date(Date.now() + (2 * 60 + 16) * 60 * 1000).toISOString();
+    const in4d6h = new Date(Date.now() + (4 * 24 + 6) * 3600 * 1000 + 120000).toISOString();
+    const in18h30m = new Date(Date.now() + (18 * 60 + 31) * 60 * 1000).toISOString();
 
     const paidClaudeOnly = ctx.__pickRowQuotaDisplay({
         provider: 'google_oauth',
@@ -270,39 +288,85 @@ test('multi-account pickRowQuotaDisplay renders Paid Pro Claude-only and Gemini+
         license_status: 'ok',
         quotas: [
             { family: 'claude', window: '5h', fraction: 1, percent: 100 },
-            { family: 'claude', window: 'weekly', fraction: 0.99, percent: 99, reset_time: '2026-12-18T09:40:57Z' },
+            { family: 'claude', window: 'weekly', fraction: 0.99, percent: 99, reset_time: in4d6h },
         ],
     });
     assert.ok(paidClaudeOnly && paidClaudeOnly.rings.length === 2, 'Paid Pro Claude-only account must render 2 quota rings');
-    assert.deepEqual(Array.from(paidClaudeOnly.rings, (r) => `${r.label}:${r.pct}`), ['Claude 5h:100', 'Claude 7d:99']);
+    assert.deepEqual(Array.from(paidClaudeOnly.rings, (r) => `${r.label}:${r.pct}:${r.slot}`), ['Claude 5h:100:short', 'Claude 7d:99:weekly']);
+    assert.equal(paidClaudeOnly.rings[1].resetTxt, '4d6h');
 
-    const paidMerged = ctx.__pickRowQuotaDisplay({
+    const paidMergedAcc = {
         provider: 'google_oauth',
         tier: 'Paid Pro',
         tier_type: 'Paid Pro',
         license_status: 'ok',
         quotas: [
-            { family: 'gemini', window: '5h', fraction: 0.85, percent: 85 },
-            { family: 'gemini', window: 'weekly', fraction: 0.72, percent: 72 },
+            { family: 'gemini', window: '5h', fraction: 0, percent: 0, reset_time: in2h15m },
+            { family: 'gemini', window: 'weekly', fraction: 0.14, percent: 14, reset_time: in4d6h },
             { family: 'claude', window: '5h', fraction: 1, percent: 100 },
             { family: 'claude', window: 'weekly', fraction: 0.9, percent: 90 },
         ],
-    });
+    };
+    const paidMerged = ctx.__pickRowQuotaDisplay(paidMergedAcc);
     assert.ok(paidMerged && paidMerged.rings.length === 2, 'Paid Pro Gemini+Claude account must render 2 Gemini rings (5h & 7d)');
     assert.deepEqual(Array.from(paidMerged.rings, (r) => r.label), ['Gemini 5h', 'Gemini 7d']);
+    assert.equal(paidMerged.rings[0].resetTxt, '2h15m');
+    assert.equal(paidMerged.rings[1].resetTxt, '4d6h');
 
-    const freeAccount = ctx.__pickRowQuotaDisplay({
+    const paidWidget = ctx.__buildRowQuotaWidgetEl(paidMergedAcc);
+    assert.equal(paidWidget.className, 'agy-acc-quota-mini');
+    assert.equal(paidWidget.children.length, 2, 'aligned widget must have exactly 2 pairs and no separator element');
+    assert.equal(paidWidget.children[0].className, 'agy-quota-pair agy-quota-pair-short');
+    assert.equal(paidWidget.children[1].className, 'agy-quota-pair agy-quota-pair-weekly');
+    assert.equal(paidWidget.children[0].children[0].textContent, '2h15m');
+    assert.ok(paidWidget.children[0].children[0].className.includes('is-empty'), '0% exhausted reset must get is-empty tone');
+    assert.equal(paidWidget.children[1].children[0].textContent, '4d6h');
+    assert.ok(paidWidget.children[1].children[0].className.includes('is-urgent'), '<20% low weekly reset must get is-urgent tone');
+    assert.ok(!paidWidget.children[0].children.some(c => /\b5h\b/i.test(c.textContent || '')), 'must not render 5h text label');
+    assert.ok(!paidWidget.children[1].children.some(c => /\b7d\b/i.test(c.textContent || '')), 'must not render 7d text label');
+
+    const freeAcc = {
         provider: 'google_oauth',
         tier: 'FREE',
         tier_type: 'Free',
         license_status: 'ok',
         quotas: [
-            { family: 'gemini', window: 'weekly', fraction: 0.4, percent: 40 },
+            { family: 'gemini', window: 'weekly', fraction: 0.4, percent: 40, reset_in: 'Resets in 3d 12h' },
             { family: 'claude', window: '5h', fraction: 1, percent: 100 },
         ],
-    });
+    };
+    const freeAccount = ctx.__pickRowQuotaDisplay(freeAcc);
     assert.ok(freeAccount && freeAccount.rings.length === 1, 'Free tier must render 1 Gemini ring');
-    assert.deepEqual(Array.from(freeAccount.rings, (r) => r.label), ['Gemini 7d']);
+    assert.deepEqual(Array.from(freeAccount.rings, (r) => `${r.label}:${r.slot}:${r.resetTxt}`), ['Gemini 7d:weekly:3d12h']);
+    const freeWidget = ctx.__buildRowQuotaWidgetEl(freeAcc);
+    assert.equal(freeWidget.children.length, 2, 'Free row must keep empty short spacer so weekly rings align vertically');
+    assert.ok(freeWidget.children[0].className.includes('is-spacer'));
+    assert.equal(freeWidget.children[1].children[0].textContent, '3d12h');
+
+    const codexAcc = {
+        provider: 'codex_oauth',
+        tier: 'Codex',
+        license_status: 'ok',
+        quotas: [
+            { family: 'codex_5h', window: '5h', fraction: 0.6, percent: 60, reset_time: in18h30m },
+            { family: 'codex_7d', window: 'weekly', fraction: 0.8, percent: 80, description: 'Quota will refresh in 5 days, 2 hours.' },
+        ],
+    };
+    const codexDisp = ctx.__pickRowQuotaDisplay(codexAcc);
+    assert.equal(codexDisp.rings[0].resetTxt, '18h', '>=10h duration must stay compact without minutes');
+    assert.equal(codexDisp.rings[1].resetTxt, '5d2h');
+    assert.ok(ctx.__rowQuotaSig(codexAcc).includes('weekly:Codex 7d:80:5d2h'), 'rowQuotaSig must include weekly reset countdown');
+
+    const expiredDisp = ctx.__pickRowQuotaDisplay({
+        provider: 'google_oauth',
+        tier: 'FREE',
+        tier_type: 'Free',
+        license_status: 'ok',
+        quotas: [
+            { family: 'gemini', window: 'weekly', fraction: 0.5, percent: 50, reset_time: '2025-01-01T00:00:00Z', description: 'Quota will refresh in 4 hours.' },
+        ],
+    });
+    assert.equal(expiredDisp.rings[0].resetTxt, '', 'expired reset_time must not fall back to stale description text');
 });
 
 test('auto-updater BASE badge wraps across lines and Flags & Usage pricing card uses agyFetch safely', () => {

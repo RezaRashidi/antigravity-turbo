@@ -30,7 +30,7 @@ function createMiniDom(vw = 390, vh = 844) {
             parentNode: null,
             isConnected: true,
             scrollTop: 0,
-            offsetWidth: 332,
+            offsetWidth: 348,
             offsetHeight: 200,
             style: (() => {
                 let rawCss = '';
@@ -234,11 +234,11 @@ test('Account Selector updateDdPos becomes bottom sheet <=640px and clamps left/
     const tabletLeft = runAtViewport(700, 640, { left: 45, right: 150, top: 560, bottom: 588, width: 105, height: 28 });
     assert.ok(!tabletLeft.classList.contains('agy-mobile-sheet'));
     assert.ok(parseInt(tabletLeft.style.left, 10) >= 8, `left clipped on tablet: ${tabletLeft.style.left}`);
-    assert.ok(parseInt(tabletLeft.style.left, 10) + 332 <= 700 - 8);
+    assert.ok(parseInt(tabletLeft.style.left, 10) + 348 <= 700 - 8);
 
     const desktopRight = runAtViewport(700, 640, { left: 580, right: 692, top: 560, bottom: 588, width: 112, height: 28 });
     const dl = parseInt(desktopRight.style.left, 10);
-    assert.ok(dl >= 8 && dl + 332 <= 700 - 8, `right-side dropdown escaped bounds: left=${dl}`);
+    assert.ok(dl >= 8 && dl + 348 <= 700 - 8, `right-side dropdown escaped bounds: left=${dl}`);
 });
 
 test('Offline ISO-18004 SVG QR encoder builds valid matrices and zero-innerHTML CSP-safe SVG DOM', () => {
