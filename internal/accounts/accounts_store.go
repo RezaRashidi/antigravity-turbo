@@ -33,12 +33,29 @@ func SetLocalDaemonActive(active bool) {
 	localDaemonActive.Store(active)
 }
 
+func isSubpathOf(base, target string) bool {
+	base = filepath.Clean(strings.TrimSpace(base))
+	target = filepath.Clean(strings.TrimSpace(target))
+	if base == "" || target == "" {
+		return false
+	}
+	rel, err := filepath.Rel(base, target)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 // AccountsDir returns the directory storing per-account JSON records and bindings.
 func AccountsDir() string {
+	cfgDir := paths.ConfigDir()
 	if custom := strings.TrimSpace(os.Getenv("ANTIGRAVITY_ACCOUNTS_DIR")); custom != "" {
+		// In automated tests, ignore an inherited host ANTIGRAVITY_ACCOUNTS_DIR when the test
+		// already isolated HOME/ANTIGRAVITY_CONFIG_DIR into a temp directory so test fixtures
+		// (e.g. codex-user1.json) never leak into the developer's live accounts directory.
+		if isTestProcess() && !isSubpathOf(os.TempDir(), custom) && !isSubpathOf(paths.HomeDir(), custom) && !isSubpathOf(cfgDir, custom) {
+			return filepath.Join(cfgDir, "accounts")
+		}
 		return custom
 	}
-	return filepath.Join(paths.ConfigDir(), "accounts")
+	return filepath.Join(cfgDir, "accounts")
 }
 
 // RouterBaseURL returns the base loopback HTTP URL for the active multi-account router.

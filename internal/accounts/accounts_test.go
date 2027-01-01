@@ -433,3 +433,26 @@ func TestEnsureHeadlessNativeTokenMirror(t *testing.T) {
 		t.Fatalf("expected targetPath absent for suppressed token, got err=%v", err)
 	}
 }
+
+func TestAccountsDirIgnoresInheritedHostEnvInIsolatedTest(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, ".config", "antigravity")
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("HOME", tmp)
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+
+	// Simulate Antigravity host process exporting ANTIGRAVITY_ACCOUNTS_DIR pointing outside temp/test home.
+	leakedHostAcc := filepath.Join(filepath.VolumeName(tmp)+string(filepath.Separator), "nonexistent-host-home", ".config", "antigravity", "accounts")
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", leakedHostAcc)
+	if got, want := AccountsDir(), filepath.Join(cfgDir, "accounts"); got != want {
+		t.Fatalf("AccountsDir() = %q, want isolated %q (must ignore leaked host env)", got, want)
+	}
+
+	// Explicit test-scoped ANTIGRAVITY_ACCOUNTS_DIR inside TempDir must still be honored.
+	customTmpAcc := filepath.Join(t.TempDir(), "custom-accounts")
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", customTmpAcc)
+	if got := AccountsDir(); got != customTmpAcc {
+		t.Fatalf("AccountsDir() = %q, want explicit test dir %q", got, customTmpAcc)
+	}
+}

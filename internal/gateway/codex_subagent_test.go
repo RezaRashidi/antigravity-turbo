@@ -18,7 +18,9 @@ func TestCodexSubagentRoutingAndSchemaSanitization(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
 	t.Setenv("REAL_HOME", tmp)
-	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, ".config", "antigravity"))
+	cfgDir := filepath.Join(tmp, ".config", "antigravity")
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(cfgDir, "accounts"))
 	accDir := accounts.AccountsDir()
 	if err := os.MkdirAll(accDir, 0o700); err != nil {
 		t.Fatal(err)

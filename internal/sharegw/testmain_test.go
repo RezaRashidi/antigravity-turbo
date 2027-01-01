@@ -18,6 +18,8 @@ func TestMain(m *testing.M) {
 	_ = os.Setenv("REAL_HOME", tmp)
 	_ = os.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, ".config"))
 	_ = os.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+	_ = os.Unsetenv("ANTIGRAVITY_ACCOUNTS_DIR")
+	_ = os.Unsetenv("ANTIGRAVITY_ROUTER_PORT")
 	_ = os.Setenv("ANTIGRAVITY_CACHE_DIR", filepath.Join(tmp, ".cache", "antigravity-suite"))
 
 	code := m.Run()
@@ -37,5 +39,6 @@ func isolateShareTestEnv(t *testing.T) string {
 	t.Setenv("REAL_HOME", tmp)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, ".config"))
 	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(cfgDir, "accounts"))
 	return cfgDir
 }
