@@ -286,6 +286,36 @@ func TestServerBrowserEndpointsGuestIsolationAndWSSStream(t *testing.T) {
 	}
 	_ = stopRes.Body.Close()
 
+	// Valid clear-site-data, downloads cancel, invalid download IDs, and 404 path.
+	okClearReq, _ := http.NewRequest(http.MethodPost, srvGW.URL+"/api/server/browser-clear-site-data", strings.NewReader(`{"tabKey":"tab-1","origin":"https://example.org"}`))
+	okClearReq.Header.Set("Origin", srvGW.URL)
+	if res, err := cli.Do(okClearReq); err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on valid clear-site-data: err=%v res=%v", err, res)
+	} else {
+		_ = res.Body.Close()
+	}
+	cancelDLReq, _ := http.NewRequest(http.MethodPost, srvGW.URL+"/api/server/browser-downloads/cancel", strings.NewReader(`{"id":"dl-1"}`))
+	cancelDLReq.Header.Set("Origin", srvGW.URL)
+	if res, err := cli.Do(cancelDLReq); err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on browser-downloads/cancel: err=%v res=%v", err, res)
+	} else {
+		_ = res.Body.Close()
+	}
+	for _, badEP := range []string{"/api/server/browser-downloads/file", "/api/server/browser-downloads/file?id=missing", "/api/server/browser-downloads/unknown", "/api/server/browser-screenshot"} {
+		if res, err := cli.Get(srvGW.URL + badEP); err != nil || res.StatusCode < 400 {
+			t.Fatalf("expected 4xx for %s, got err=%v res=%v", badEP, err, res)
+		} else {
+			_ = res.Body.Close()
+		}
+	}
+	badCancelReq, _ := http.NewRequest(http.MethodPost, srvGW.URL+"/api/server/browser-downloads/cancel", strings.NewReader(`{"id":""}`))
+	badCancelReq.Header.Set("Origin", srvGW.URL)
+	if res, err := cli.Do(badCancelReq); err != nil || res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on empty download cancel id: err=%v res=%v", err, res)
+	} else {
+		_ = res.Body.Close()
+	}
+
 	// 3. End-to-end authenticated WSS stream on /api/server/browser-stream-ws: tabs + binary JPEG frame + command guard + mouse input.
 	gwU, _ := url.Parse(srvGW.URL)
 	var cookieHeader string
@@ -328,7 +358,16 @@ func TestServerBrowserEndpointsGuestIsolationAndWSSStream(t *testing.T) {
 		t.Fatalf("expected both tabs JSON and binary JPEG frame, gotTabs=%v gotFrame=%v", gotTabs, gotFrame)
 	}
 
-	// Send blocked scheme (must reject) + valid URL + mouse input + element picker inspect.
+	// Send blocked scheme (must reject) + valid URL + mouse input + element picker inspect + stream commands.
+	_ = wsConn.WriteJSON(map[string]any{"type": "quality", "quality": "low"})
+	_ = wsConn.WriteJSON(map[string]any{"type": "quality", "quality": "high"})
+	_ = wsConn.WriteJSON(map[string]any{"type": "resize", "width": 1024, "height": 768})
+	_ = wsConn.WriteJSON(map[string]any{"type": "select", "tabKey": "tab-1"})
+	_ = wsConn.WriteJSON(map[string]any{"type": "control", "action": "reload"})
+	_ = wsConn.WriteJSON(map[string]any{"type": "open", "url": "https://example.org/new"})
+	_ = wsConn.WriteJSON(map[string]any{"type": "close", "tabKey": "tab-2"})
+	_ = wsConn.WriteJSON(map[string]any{"type": "pause", "paused": true})
+	_ = wsConn.WriteJSON(map[string]any{"type": "pause", "paused": false})
 	_ = wsConn.WriteJSON(map[string]any{"type": "navigate", "url": "file:///etc/passwd"})
 	_ = wsConn.WriteJSON(map[string]any{"type": "navigate", "url": "https://example.org/docs"})
 	_ = wsConn.WriteJSON(map[string]any{"type": "input", "event": map[string]any{"kind": "mouseDown", "x": 50, "y": 60, "button": "left"}})
