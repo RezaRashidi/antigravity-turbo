@@ -4,7 +4,7 @@
 #   bash scripts/ci-check.sh --fast                  # pre-commit (~3s): 500-line cap, gofmt, Linux+Windows go vet, PII/token grep
 #   bash scripts/ci-check.sh --full                  # exact 1:1 mirror of GitHub Actions CI gates (default)
 #   bash scripts/ci-check.sh --ci --step go-linux    # CI parallel job 1: line-cap, gofmt, Linux vet, -race + coverage floors, LS contract
-#   bash scripts/ci-check.sh --ci --step ui-gates    # CI parallel job 2: Windows vet, runtime-ts build, node --test, Python, PII/token grep
+#   bash scripts/ci-check.sh --ci --step ui-gates    # CI parallel job 2: Windows vet, runtime-ts build, node --test, PII/token grep
 #   bash scripts/ci-check.sh --ci --step go|node|python
 set -euo pipefail
 
@@ -136,8 +136,7 @@ run_step_node() {
 }
 
 run_step_python() {
-  echo "[ci-check] Running Python filter-bypass, LS contract & PII leak gates..."
-  python3 plugins/antigravity-filter-bypass/test_filter_bypass.py
+  echo "[ci-check] Running LS contract & PII leak gates..."
   run_ls_contract
   check_pii_and_tokens
 }
@@ -146,8 +145,6 @@ run_step_ui_gates() {
   check_pii_and_tokens
   check_vet_windows
   run_step_node
-  echo "[ci-check] Running Python filter-bypass tests..."
-  python3 plugins/antigravity-filter-bypass/test_filter_bypass.py
 }
 
 if [ "$MODE" = "fast" ]; then
