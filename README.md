@@ -83,7 +83,7 @@ Bring any AI provider straight into Antigravity's native chat interface.
 ### 4. 🌐 Remote Server, Browser Access & Full Chat Sharing
 Run Antigravity on your server or home PC and use it from **any browser or smartphone**, or share conversations securely with anyone.
 
-- **Remote Server Mode:** Host Antigravity on a server with always-on background service and ready-made Nginx setup. Protected with username & password, session expiry, **first-device lock**, domain lock, live active-session management, and **remote Google sign-in** right from the browser.
+- **Remote Server Mode:** Host Antigravity on a server with always-on background service and ready-made Nginx setup. Protected with username & password, session expiry, **first-device lock**, domain lock, live active-session management, optional **Electron Browser Mode (Xvfb)**, and **remote Google sign-in** right from the browser. See the step-by-step [Server Setup Guide](docs/SERVER_SETUP.md).
 - **Installable Mobile App (PWA), Push Alerts & Voice Chat:** Add Antigravity to your phone's home screen with its official icon and unread badge. Get instant **Web Push notifications** when tasks finish (with per-device mute/sound controls), and talk directly using **browser Voice Chat**.
 - **Share Any Chat (Link or QR Code):** Share a single conversation in **Read-Only** or **Interactive** mode with optional password, expiry time, and usage limits.
 - **Instant Local Wi-Fi Access:** Open your desktop Antigravity on your phone or tablet on the same network in one scan via QR code.
@@ -152,7 +152,7 @@ Every feature is modular — turn each one on or off anytime. Removing a patch a
 ### ۴. 🌐 آنتی‌گرویتی ریموت روی سرور، اجرا در مرورگر و اشتراک‌گذاری چت
 آنتی‌گرویتی را روی سرور یا سیستم خودتان بالا بیاورید و از **مرورگر لپ‌تاپ یا موبایل** همه‌جا با آن کار کنید، یا هر چت را با خیال راحت با دیگران به اشتراک بگذارید.
 
-- **حالت سرور (Server Mode):** روی سرور لینوکس به‌صورت ۲۴ ساعته اجرا می‌شود و تنظیمات آماده Nginx هم تحویل می‌دهد. دارای ورود با نام کاربری و رمز، زمان انقضای سشن، **قفل روی اولین دستگاه**، محدودسازی دامنه، مشاهده و قطع دسترسی دستگاه‌های متصل و **لاگین ریموت اکانت گوگل** از داخل مرورگر است.
+- **حالت سرور (Server Mode):** روی سرور لینوکس به‌صورت ۲۴ ساعته اجرا می‌شود و تنظیمات آماده Nginx هم تحویل می‌دهد. دارای ورود با نام کاربری و رمز، زمان انقضای سشن، **قفل روی اولین دستگاه**، محدودسازی دامنه، مشاهده و قطع دسترسی دستگاه‌های متصل، **مرورگر داخلی زنده (Xvfb)** و **لاگین ریموت اکانت گوگل** از داخل مرورگر است. [راهنمای گام‌به‌گام راه‌اندازی سرور](docs/SERVER_SETUP.md#-فارسی) را ببینید.
 - **اپ موبایل (PWA)، نوتیفیکیشن پوش و چت صوتی:** می‌توانید آن را با آیکون رسمی آنتی‌گرویتی روی صفحه گوشی نصب کنید و شمارنده پیام‌های خوانده‌نشده را ببینید. هر وقت کار ایجنت تمام شد **نوتیفیکیشن واقعی (Web Push)** می‌گیرید (با تنظیم صدا و سایلنت جدا برای هر دستگاه) و می‌توانید مستقیم با **چت صوتی مرورگر** صحبت کنید.
 - **اشتراک‌گذاری تکی چت‌ها با لینک و QR Code:** هر چت را به‌صورت **فقط خواندنی** یا **تعاملی** با رمز عبور، تاریخ انقضا و سقف تعداد بازدید به اشتراک بگذارید.
 - **اتصال سریع روی وای‌فای خانه یا شرکت:** کل فضای کاری آنتی‌گرویتی سیستم‌تان را با یک اسکن QR روی گوشی یا تبلت باز کنید.
