@@ -225,6 +225,7 @@ func TestMobileHeaderHub_TwoRowComposer_ImmutableCaching_AndSWStaticCache(t *tes
 		`agy_push_sub_ts`,
 		`agy_push_vapid_tag`,
 		`agy_pwa_theme`,
+		`__antigravityMountScrollFix`,
 	} {
 		if !strings.Contains(shellJS, want) {
 			t.Fatalf("server_shell.js missing %q", want)

@@ -214,7 +214,11 @@ func (s *Server) ServeSuiteAsset(w http.ResponseWriter, r *http.Request, entry S
 		}
 		return serveCachedSuiteBytes(w, r, p, "static", "text/javascript; charset=utf-8", cc, func() ([]byte, bool) {
 			autoURL := "/_suite/auto_updater.js?v=" + suiteAssetBundleVersion()
-			out := "'use strict';\n" + buildWSClientCacheJS() + "\n;\n" + buildMobileShellJS() + "\n;\n" + buildServerNotificationJS() + "\n;\n" + buildMobileHeaderHubJS(autoURL)
+			scrollFixJS := ""
+			if rawSF, err := suiteassets.PatchFS.ReadFile("bin/lib/patch/scroll_fix/scroll_fix_ui.js"); err == nil && len(rawSF) > 0 {
+				scrollFixJS = "\n;\n" + string(rawSF) + "\n;\nif (window.__antigravityMountScrollFix) { window.__antigravityMountScrollFix(); }"
+			}
+			out := "'use strict';\n" + buildWSClientCacheJS() + "\n;\n" + buildMobileShellJS() + "\n;\n" + buildServerNotificationJS() + "\n;\n" + buildMobileHeaderHubJS(autoURL) + scrollFixJS
 			return []byte(out), true
 		})
 
