@@ -151,6 +151,10 @@ func buildServerNotificationJS() string {
       var j = sub.toJSON();
       if (!j || !j.endpoint || !j.keys || !j.keys.p256dh || !j.keys.auth) return;
       curEndpoint = j.endpoint;
+      try {
+        sessionStorage.setItem('agy_push_sub_ts', String(Date.now()));
+        sessionStorage.setItem('agy_push_sub_ep', curEndpoint);
+      } catch(_) {}
       return fetch('/api/server/push/subscribe', {
         method: 'POST',
         credentials: 'same-origin',
@@ -406,7 +410,9 @@ func buildServerNotificationJS() string {
       mo.observe(document.body, { childList: true, subtree: true });
     }
     renderQuickUI();
-    scheduleDeferredPushBoot(loadSettings);
+    if (!('Notification' in window) || Notification.permission !== 'granted') {
+      scheduleDeferredPushBoot(loadSettings);
+    }
   }
 
   function scheduleDeferredPushBoot(fn) {
@@ -415,6 +421,19 @@ func buildServerNotificationJS() string {
     } else {
       setTimeout(function(){ void fn(); }, 1800);
     }
+  }
+
+  function bootSyncPush() {
+    try {
+      var prevTs = Number(sessionStorage.getItem('agy_push_sub_ts') || '0');
+      var prevEp = sessionStorage.getItem('agy_push_sub_ep') || '';
+      if (prevEp && Date.now() - prevTs < 1800000) {
+        curEndpoint = prevEp;
+        hasPushSub = true;
+        return loadSettings();
+      }
+    } catch(_) {}
+    return syncPushSubscription();
   }
 
   ensureSW();
@@ -447,7 +466,7 @@ func buildServerNotificationJS() string {
     Object.defineProperty(WrappedNotif, 'permission', { get: function(){ return NativeNotif.permission; } });
     WrappedNotif.requestPermission = NativeNotif.requestPermission;
     try { window.Notification = WrappedNotif; } catch (_) {}
-    if (NativeNotif.permission === 'granted') scheduleDeferredPushBoot(syncPushSubscription);
+    if (NativeNotif.permission === 'granted') scheduleDeferredPushBoot(bootSyncPush);
   }
   clearUnreadBadge();
   window.addEventListener('focus', function(){ suppressSoundUntil = Date.now() + 2500; clearUnreadBadge(); });

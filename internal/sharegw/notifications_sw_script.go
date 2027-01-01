@@ -141,7 +141,10 @@ self.addEventListener('fetch', function (event) {
                 var prevVer = (cached && cached.headers && cached.headers.get('x-agy-shell-ver') || '').trim();
                 try { cache.put(SHELL_URL, res.clone()).catch(function () {}); } catch (_) {}
                 if (cached && prevVer && prevVer !== nextVer) {
-                  void notifyAllClients({ type: 'agy-shell-updated', version: nextVer });
+                  var prevParts = prevVer.split('-');
+                  var nextParts = nextVer.split('-');
+                  var lsRestarted = prevParts.length >= 4 && nextParts.length >= 4 && prevParts[prevParts.length - 1] !== nextParts[nextParts.length - 1];
+                  void notifyAllClients({ type: 'agy-shell-updated', version: nextVer, lsRestarted: lsRestarted });
                 }
               }
               return res;

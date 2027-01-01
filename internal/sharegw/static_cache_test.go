@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net/http"
@@ -177,7 +178,8 @@ func TestLSStaticCache_BrotliSingleflightLargeAssetAndServerHTML(t *testing.T) {
 	if rrBig.Code != http.StatusOK || rrBig.Header().Get("Content-Encoding") != "br" {
 		t.Fatalf("large main.js expected 200 br, got code=%d enc=%q", rrBig.Code, rrBig.Header().Get("Content-Encoding"))
 	}
-	ent, ok := s.getStaticCache().get(fmt.Sprintf("%d:/main.js?v=big1", port))
+	lsSum := sha256.Sum256([]byte(ls.CSRFToken))
+	ent, ok := s.getStaticCache().get(fmt.Sprintf("%d:%x:/main.js?v=big1", port, lsSum[:4]))
 	if !ok || ent.raw != nil || len(ent.br) == 0 || len(ent.gz) == 0 {
 		t.Fatalf("expected large cached entry to omit raw bytes in RAM: ok=%v rawLen=%d brLen=%d gzLen=%d", ok, len(ent.raw), len(ent.br), len(ent.gz))
 	}
@@ -258,6 +260,20 @@ func TestLSStaticCache_BrotliSingleflightLargeAssetAndServerHTML(t *testing.T) {
 	s.proxyToLSWithShare(rrRestarted, httptest.NewRequest(http.MethodGet, "/", nil), lsRestarted, nil)
 	if rrRestarted.Header().Get("X-Agy-Shell-Ver") == rrSWReval.Header().Get("X-Agy-Shell-Ver") {
 		t.Fatalf("expected X-Agy-Shell-Ver to change after LS restart, stayed %q", rrRestarted.Header().Get("X-Agy-Shell-Ver"))
+	}
+
+	// 7. /api/server/browser-status supports ETag + 304 Not Modified
+	rrBS1 := httptest.NewRecorder()
+	s.handleBrowserStatusAPI(rrBS1, httptest.NewRequest(http.MethodGet, "/api/server/browser-status", nil))
+	if rrBS1.Code != http.StatusOK || rrBS1.Header().Get("ETag") == "" {
+		t.Fatalf("expected 200 + ETag on browser-status, got code=%d etag=%q", rrBS1.Code, rrBS1.Header().Get("ETag"))
+	}
+	reqBS2 := httptest.NewRequest(http.MethodGet, "/api/server/browser-status", nil)
+	reqBS2.Header.Set("If-None-Match", rrBS1.Header().Get("ETag"))
+	rrBS2 := httptest.NewRecorder()
+	s.handleBrowserStatusAPI(rrBS2, reqBS2)
+	if rrBS2.Code != http.StatusNotModified || rrBS2.Body.Len() != 0 {
+		t.Fatalf("expected 304 empty body on conditional browser-status, got code=%d len=%d", rrBS2.Code, rrBS2.Body.Len())
 	}
 }
 

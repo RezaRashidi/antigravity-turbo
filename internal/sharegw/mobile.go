@@ -22,56 +22,86 @@ func buildMobileShellJS() string {
     function h(n) { var s = Math.max(0, Math.min(255, n | 0)).toString(16); return s.length < 2 ? '0' + s : s; }
     return '#' + h(r) + h(g) + h(b);
   }
+  var colorCanvasCtx = null;
+  function parseCssColorRGB(bg) {
+    if (!bg || bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)') return null;
+    var m = bg.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?/i);
+    if (m) {
+      if (m[4] !== undefined && Number(m[4]) < 0.2) return null;
+      return [Number(m[1]), Number(m[2]), Number(m[3])];
+    }
+    // Tailwind v4 outputs oklch(...)/lab(...)/color(srgb ...); resolve via 1x1 canvas.
+    try {
+      if (!colorCanvasCtx && typeof document.createElement === 'function') {
+        var cv = document.createElement('canvas');
+        cv.width = 1; cv.height = 1;
+        colorCanvasCtx = cv.getContext('2d', { willReadFrequently: true });
+      }
+      if (colorCanvasCtx) {
+        colorCanvasCtx.clearRect(0, 0, 1, 1);
+        colorCanvasCtx.fillStyle = bg;
+        colorCanvasCtx.fillRect(0, 0, 1, 1);
+        var px = colorCanvasCtx.getImageData(0, 0, 1, 1).data;
+        if (px && px[3] >= 50) return [px[0], px[1], px[2]];
+      }
+    } catch(_) {}
+    return null;
+  }
   function sampleOpaqueBg(el) {
     if (!el || typeof window.getComputedStyle !== 'function') return null;
-    var bg = window.getComputedStyle(el).backgroundColor || '';
-    var m = bg.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?/i);
-    if (!m) return null;
-    if (m[4] !== undefined && Number(m[4]) < 0.2) return null;
-    return [Number(m[1]), Number(m[2]), Number(m[3])];
+    return parseCssColorRGB(window.getComputedStyle(el).backgroundColor || '');
+  }
+  function applyThemeColorMeta(hex) {
+    var metas = document.querySelectorAll('meta[name="theme-color"]');
+    if (metas.length === 1 && !metas[0].hasAttribute('media') && metas[0].getAttribute('content') === hex) {
+      return;
+    }
+    // Remove and re-insert so Chrome Android standalone PWAs always dispatch DidChangeThemeColor.
+    for (var i = 0; i < metas.length; i++) metas[i].remove();
+    if (document.head) {
+      var fresh = document.createElement('meta');
+      fresh.name = 'theme-color';
+      fresh.id = 'agy-theme-color';
+      fresh.content = hex;
+      document.head.appendChild(fresh);
+    }
   }
   function syncPwaThemeColor() {
     try {
       var root = document.getElementById('root');
-      var mounted = !!(root && root.childElementCount > 0);
-      var topbar = mounted ? document.querySelector('header, [data-testid="titlebar"], [data-testid="sidebar-split"] > :last-child') : null;
-      var rgb = (mounted && (sampleOpaqueBg(topbar) || sampleOpaqueBg(root.firstElementChild))) || sampleOpaqueBg(document.body) || sampleOpaqueBg(document.documentElement);
+      // Never overwrite <meta name="theme-color"> with an unmounted dark body while the boot skeleton is visible.
+      if (!root || root.childElementCount === 0) return;
+      var themeApplied = !!(document.body && (document.body.style.backgroundColor || document.body.hasAttribute('data-agy-theme')));
+      var topbar = document.querySelector('header, [data-testid="titlebar"], [data-testid="sidebar-split"] > :last-child');
+      var rgb = sampleOpaqueBg(topbar) || sampleOpaqueBg(document.body) || sampleOpaqueBg(root.firstElementChild) || sampleOpaqueBg(document.documentElement);
       var dark = false;
       var hex = '#ffffff';
       if (rgb) {
-        dark = ((rgb[0] * 299 + rgb[1] * 587 + rgb[2] * 114) / 1000) < 128;
         hex = rgbToHex(rgb[0], rgb[1], rgb[2]);
+        // Before Antigravity applyTheme() runs, compiled_tailwind :root defaults --background to #101010.
+        if (!themeApplied && hex === '#101010') return;
+        dark = ((rgb[0] * 299 + rgb[1] * 587 + rgb[2] * 114) / 1000) < 128;
       } else {
+        if (!themeApplied) return;
         var de = document.documentElement;
-        if (de && (de.classList.contains('dark') || de.getAttribute('data-theme') === 'dark')) dark = true;
-        else if (de && (de.classList.contains('light') || de.getAttribute('data-theme') === 'light')) dark = false;
+        var cs = (de && de.style && de.style.colorScheme) || '';
+        if (cs === 'dark' || (de && (de.classList.contains('dark') || de.getAttribute('data-theme') === 'dark'))) dark = true;
+        else if (cs === 'light' || (de && (de.classList.contains('light') || de.getAttribute('data-theme') === 'light'))) dark = false;
         else dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
         hex = dark ? '#121317' : '#ffffff';
       }
-      var metas = document.querySelectorAll('meta[name="theme-color"]');
-      var target = metas[0];
-      if (!target && document.head) {
-        target = document.createElement('meta');
-        target.name = 'theme-color';
-        document.head.appendChild(target);
-      }
-      if (target) {
-        target.removeAttribute('media');
-        if (target.getAttribute('content') !== hex) target.setAttribute('content', hex);
-        for (var i = 1; i < metas.length; i++) metas[i].remove();
-      }
-      if (mounted) {
-        try {
-          localStorage.setItem('agy_pwa_theme', dark ? 'dark' : 'light');
-          localStorage.setItem('agy_pwa_bg', hex);
-        } catch(_) {}
-      }
+      applyThemeColorMeta(hex);
+      try {
+        localStorage.setItem('agy_pwa_theme', dark ? 'dark' : 'light');
+        localStorage.setItem('agy_pwa_bg', hex);
+      } catch(_) {}
     } catch(_) {}
   }
   function bindThemeSync() {
     syncPwaThemeColor();
     setTimeout(syncPwaThemeColor, 350);
-    setTimeout(syncPwaThemeColor, 1500);
+    setTimeout(syncPwaThemeColor, 1200);
+    setTimeout(syncPwaThemeColor, 3000);
     if (typeof MutationObserver !== 'undefined') {
       var thTid = null;
       var sched = function() {
@@ -80,7 +110,7 @@ func buildMobileShellJS() string {
       };
       var mo = new MutationObserver(sched);
       if (document.documentElement) mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
-      if (document.body) mo.observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+      if (document.body) mo.observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-agy-theme'] });
       var rootEl = document.getElementById('root');
       if (rootEl) {
         var rmo = new MutationObserver(function(){
@@ -138,7 +168,7 @@ func buildMobileShellJS() string {
       });
     }
   }
-  // Native-style edge swipe: swipe right from left edge (<=24px) to open sidebar, swipe left to close.
+  // Native-style edge swipe: swipe right from left edge (<=28px, skipping horizontal scrollables) to open, swipe left to close.
   var swX = 0, swY = 0, swMode = '';
   document.addEventListener('touchstart', function(ev){
     if ((window.innerWidth || 1024) > 768 || !ev.touches || ev.touches.length !== 1) { swMode = ''; return; }
@@ -146,9 +176,10 @@ func buildMobileShellJS() string {
     if (!split || split.children.length < 2) { swMode = ''; return; }
     var t = ev.touches[0];
     var isOpen = document.documentElement.getAttribute('data-agy-mobile-sidebar') === 'open';
-    if (!isOpen && t.clientX <= 24) {
+    if (!isOpen && t.clientX <= 28) {
+      if (ev.target && ev.target.closest && ev.target.closest('pre, code, table')) { swMode = ''; return; }
       swX = t.clientX; swY = t.clientY; swMode = 'open';
-    } else if (isOpen && t.clientX <= Math.min((window.innerWidth || 400) * 0.88, 340)) {
+    } else if (isOpen) {
       swX = t.clientX; swY = t.clientY; swMode = 'close';
     } else {
       swMode = '';
@@ -266,11 +297,19 @@ func buildMobileShellJS() string {
         window.location.assign(d.url || '/_auth/login');
       } else if (d.type === 'agy-shell-updated') {
         var rootEl = document.getElementById('root');
-        if (!rootEl || rootEl.childElementCount === 0) {
+        var justBooted = (typeof performance !== 'undefined' && performance.now) ? performance.now() < 15000 : false;
+        var shouldAutoReload = (!rootEl || rootEl.childElementCount === 0) || (Boolean(d.lsRestarted) && justBooted);
+        if (shouldAutoReload) {
+          var lastVer = '';
           var lastReload = 0;
-          try { lastReload = Number(sessionStorage.getItem('agy_shell_auto_reload_at') || '0'); } catch(_) {}
-          if (Date.now() - lastReload > 8000) {
+          try {
+            lastVer = sessionStorage.getItem('agy_shell_auto_reload_ver') || '';
+            lastReload = Number(sessionStorage.getItem('agy_shell_auto_reload_at') || '0');
+          } catch(_) {}
+          var nextVer = String(d.version || '');
+          if ((nextVer && nextVer !== lastVer) || Date.now() - lastReload > 10000) {
             try {
+              if (nextVer) sessionStorage.setItem('agy_shell_auto_reload_ver', nextVer);
               sessionStorage.setItem('agy_shell_auto_reload_at', String(Date.now()));
               localStorage.removeItem('agy_last_boot_tok');
             } catch(_) {}

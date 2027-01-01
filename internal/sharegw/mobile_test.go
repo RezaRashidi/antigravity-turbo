@@ -16,8 +16,8 @@ func TestBuildSuiteAssetTagsAndGuestHTML_MobileViewportAndTelemetry(t *testing.T
 		`/_suite/mobile.css`,
 		`/_suite/server_shell.js?v=`,
 		`apple-mobile-web-app-status-bar-style" content="default"`,
-		`name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff"`,
-		`name="theme-color" media="(prefers-color-scheme: dark)" content="#121317"`,
+		`name="theme-color" id="agy-theme-color" content="#ffffff"`,
+		`document.documentElement.style.colorScheme=t`,
 		`AudioWorkletNode`,
 	} {
 		if !strings.Contains(srvInjection, want) {
@@ -169,12 +169,17 @@ func TestMobileHeaderHub_TwoRowComposer_ImmutableCaching_AndSWStaticCache(t *tes
 	srvInj := buildGuestHTMLInjectionWithOpts(nil, true, true, "", false)
 	for _, want := range []string{
 		`/_suite/server_shell.js?v=`,
-		`media="(prefers-color-scheme: light)" content="#ffffff"`,
-		`media="(prefers-color-scheme: dark)" content="#121317"`,
+		`name="theme-color" id="agy-theme-color" content="#ffffff"`,
 	} {
 		if !strings.Contains(srvInj, want) {
 			t.Fatalf("server HTML injection missing %q", want)
 		}
+	}
+	if strings.Contains(srvInj, `media="(prefers-color-scheme: dark)"`) {
+		t.Fatalf("server HTML injection must not emit media-conditioned dark theme-color tags that stick on Android PWA")
+	}
+	if !strings.Contains(buildManifestJSON(), `"theme_color": "#ffffff"`) {
+		t.Fatalf("manifest.webmanifest missing light theme_color")
 	}
 	if strings.Contains(srvInj, `rel="preload" as="font"`) {
 		t.Fatalf("expected font preload removed so main.js gets full mobile boot bandwidth")
@@ -210,6 +215,11 @@ func TestMobileHeaderHub_TwoRowComposer_ImmutableCaching_AndSWStaticCache(t *tes
 		`agy-clear-shell-cache`,
 		`silentWakeProbe`,
 		`syncPwaThemeColor`,
+		`parseCssColorRGB`,
+		`applyThemeColorMeta`,
+		`data-agy-theme`,
+		`lsRestarted`,
+		`agy_push_sub_ts`,
 		`agy_pwa_theme`,
 	} {
 		if !strings.Contains(shellJS, want) {

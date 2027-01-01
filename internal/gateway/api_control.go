@@ -454,8 +454,7 @@ func (d *DaemonServer) handlePolicyUpdate(w http.ResponseWriter, r *http.Request
 func (d *DaemonServer) handleUIEvents(w http.ResponseWriter, r *http.Request) {
 	since, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("since")), 10, 64)
 	events, latest := d.eventsSince(since)
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSONDaemon(w, http.StatusOK, map[string]any{
+	writeJSONDaemonETag(w, r, map[string]any{
 		"ok":        true,
 		"events":    events,
 		"seq":       latest,

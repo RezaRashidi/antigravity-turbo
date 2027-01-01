@@ -28,6 +28,7 @@ func buildManifestJSON() string {
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
+  "theme_color": "#ffffff",
   "background_color": "#ffffff",
   "prefer_related_applications": false,
   "icons": [
@@ -288,7 +289,7 @@ func writeCachedPNG(w http.ResponseWriter, r *http.Request, data []byte) {
 }
 
 func buildServiceWorkerJS() string {
-	assetVer := suiteAssetBundleVersion() + "-" + pwaIconVersion() + "-b6"
+	assetVer := suiteAssetBundleVersion() + "-" + pwaIconVersion() + "-b7"
 	out := strings.ReplaceAll(serverServiceWorkerJS, "__ICON_VER__", fmt.Sprintf("%q", pwaIconVersion()))
 	out = strings.ReplaceAll(out, "__MAIN_VER__", fmt.Sprintf("%q", mainJSSuiteVersion()))
 	return strings.ReplaceAll(out, "__ASSET_VER__", fmt.Sprintf("%q", assetVer))

@@ -391,9 +391,7 @@ func (s *Server) handleBrowserStatusAPI(w http.ResponseWriter, r *http.Request) 
 			connected = false
 		}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	payload, _ := json.Marshal(map[string]any{
 		"ok":              true,
 		"electronBrowser": electronCfg,
 		"connected":       connected,
@@ -401,4 +399,5 @@ func (s *Server) handleBrowserStatusAPI(w http.ResponseWriter, r *http.Request) 
 		"tabs":            tabs,
 		"downloads":       downloads,
 	})
+	writeETagText(w, r, "application/json", string(payload), nil)
 }

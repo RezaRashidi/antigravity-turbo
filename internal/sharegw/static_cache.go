@@ -322,7 +322,8 @@ func (s *Server) tryServeCachedLSStaticAsset(w http.ResponseWriter, r *http.Requ
 		return false
 	}
 	sc := s.getStaticCache()
-	key := fmt.Sprintf("%d:%s?%s", ls.Port, upPath, upQuery)
+	lsSum := sha256.Sum256([]byte(ls.CSRFToken))
+	key := fmt.Sprintf("%d:%x:%s?%s", ls.Port, lsSum[:4], upPath, upQuery)
 	ent, hit := sc.get(key)
 	if !hit {
 		v, err, _ := sc.flight.Do(key, func() (any, error) {
@@ -359,9 +360,10 @@ func (s *Server) tryServeCachedLSStaticAsset(w http.ResponseWriter, r *http.Requ
 			sc.put(e)
 			if upgradeAsync {
 				rawCopy := raw
+				// Quality 9 saves ~140 KB vs q6 using ~30 MB heap (q11 allocates ~150 MB and risks GC thrashing under GOMEMLIMIT=256MiB).
 				go func() {
-					if better := compressBrotli(rawCopy, brotli.BestCompression); len(better) > 0 {
-						sc.upgradeBrotli(key, etag, better, brotli.BestCompression)
+					if better := compressBrotli(rawCopy, 9); len(better) > 0 {
+						sc.upgradeBrotli(key, etag, better, 9)
 					}
 				}()
 			}
