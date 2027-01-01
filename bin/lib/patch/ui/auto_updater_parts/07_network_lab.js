@@ -7,7 +7,7 @@ let netLabBenchBusy = false;
 let netLabChaosBusy = false;
 let netLabTuningBusy = false;
 let netLabPollTimer = null;
-let netLabStageInfo = { step: 0, total: 3, stage: '' };
+let netLabStageInfo = { step: 0, total: 4, stage: '' };
 
 let netLabChaosDrawerOpen = false;
 let netLabOptsDrawerOpen = false;
@@ -29,9 +29,11 @@ let netLabChaosDraft = {
 let netLabBenchDraft = {
     samples: 4,
     timeoutSec: 10,
-    streamBytesKB: 32,
+    streamBytesKB: 128,
     useChaos: false,
     includeH2Compare: true,
+    includeChatProbe: true,
+    includeLiveAIChat: false,
     includeStreamTest: true,
     includeWSProbe: true,
 };
@@ -85,7 +87,7 @@ function updateNetLabProgressSlot() {
         slot.replaceChildren();
         return;
     }
-    const total = Math.max(1, Number(netLabStageInfo.total || 3));
+    const total = Math.max(1, Number(netLabStageInfo.total || 4));
     const step = Math.max(1, Math.min(total, Number(netLabStageInfo.step || 1)));
     const pct = step >= total ? 92 : Math.round((step / total) * 85);
     const stageTxt = netLabStageInfo.stage || 'Running network stress probes...';
@@ -117,7 +119,7 @@ function startNetLabProgressPoll() {
                 if (data.benchStage) {
                     netLabStageInfo = {
                         step: Number(data.benchStep || 1),
-                        total: Number(data.benchStepsTotal || 3),
+                        total: Number(data.benchStepsTotal || 4),
                         stage: String(data.benchStage || ''),
                     };
                     updateNetLabProgressSlot();
@@ -143,6 +145,8 @@ async function fetchNetLabState(forceRender) {
                 }
                 if (!netLabTuningDraft && data.tuning) {
                     netLabTuningDraft = Object.assign({ resilientNetwork: Boolean(data.resilientNetwork) }, data.tuning);
+                } else if (netLabTuningDraft) {
+                    netLabTuningDraft.resilientNetwork = Boolean(data.resilientNetwork);
                 }
             }
         }
@@ -274,9 +278,9 @@ function renderNetLabResultBlock(rep, curResilient, curTuning) {
         }, [
             domEl('div', { text: 'What this test measures & recommends', style: 'font-size:12px;font-weight:600;color:var(--tb-fg);' }),
             domEl('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;font-size:11.5px;color:var(--tb-muted);line-height:1.4;' }, [
-                domEl('div', { text: '1. Handshake & Protocol: Measures TCP, TLS, and HTTP/2 vs HTTP/1.1 TTFB + jitter against Google CloudCode.' }),
-                domEl('div', { text: '2. Stream & Socket Survival: Tests chunked SSE bandwidth, mid-stream drop retries, and WebSocket reconnect speed.' }),
-                domEl('div', { text: '3. Auto-Recommendation: Scores your link (0–100) and generates optimal timeouts & retry settings you can apply in 1 click.' }),
+                domEl('div', { text: '1. Encrypted DNS (DoH) & Fake-IP: Resolves Google\'s real IP over HTTPS DoH and catches synthetic Fake-IP pools (e.g. 192.19.x / 198.18.x) & DNS poisoning.' }),
+                domEl('div', { text: '2. Handshake & Chat-Shaped POST: Measures cold & warm HTTP/2 vs HTTP/1.1 TTFB, silent H2 downgrades, HTTP 403 geo-blocks, and a 12 KB chat POST (MTU/DPI check).' }),
+                domEl('div', { text: '3. Real Stream, WebSocket & Auto-Tune: Tests real VPN stream throughput, WSS reconnect speed, scores your link (0–100), and applies optimal settings in 1 click.' }),
             ]),
         ]);
     }
@@ -341,59 +345,151 @@ function renderNetLabResultBlock(rep, curResilient, curTuning) {
         ]),
     ]));
 
-    // 6 Explained Metrics Grid
+    // DNS & Real IP (Encrypted DoH) Diagnostic Banner
+    const dns = rep.dns || {};
+    if (dns.systemIp || dns.realIp || dns.fakeIpDetected || dns.dnsPoisoned || dns.dohError) {
+        const dnsBadge = dns.dnsPoisoned
+            ? domEl('span', { className: 'tb-badge err', text: 'DNS Poisoned' })
+            : (dns.fakeIpDetected
+                ? domEl('span', { className: 'tb-badge warn', text: 'Fake-IP Detected' })
+                : (dns.localProxyHop
+                    ? domEl('span', { className: 'tb-badge sel', text: 'Local Proxy Hop' })
+                    : domEl('span', { className: 'tb-badge ok', text: 'Real Public DNS' })));
+        const dnsDetailChips = [
+            dns.systemIp ? domEl('span', { className: 'tb-badge', text: `System DNS: ${dns.systemIp}` }) : null,
+            dns.realIp
+                ? domEl('span', { className: 'tb-badge ok', text: `Real IP (${dns.dohProvider || 'DoH'}): ${dns.realIp} (${dns.dohMs ?? 0}ms)` })
+                : (dns.dohError ? domEl('span', { className: 'tb-badge warn', text: `DoH: ${dns.dohError}` }) : null),
+            dns.estimatedRealRttMs > 0
+                ? domEl('span', { className: 'tb-badge sel', text: `Est. Real RTT ~${dns.estimatedRealRttMs}ms` })
+                : null,
+        ].filter(Boolean);
+        const dnsChildren = [
+            domEl('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;' }, [
+                domEl('span', { text: `DNS & Real IP (${dns.targetHost || 'daily-cloudcode-pa.googleapis.com'})`, style: 'font-size:11.5px;font-weight:700;color:var(--tb-fg);' }),
+                dnsBadge,
+            ]),
+            domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;' }, dnsDetailChips),
+        ];
+        if (Array.isArray(dns.fakeIpReasons) && dns.fakeIpReasons.length > 0) {
+            dnsChildren.push(domEl('div', {
+                text: dns.fakeIpReasons.join(' · '),
+                style: 'font-size:11px;color:var(--tb-muted);line-height:1.4;',
+            }));
+        }
+        wrap.appendChild(domEl('div', {
+            style: 'padding:10px 12px;border-radius:10px;background:var(--tb-sub);border:1px solid var(--tb-border);display:flex;flex-direction:column;gap:6px;',
+            attrs: { 'data-netlab-dns-card': '1' },
+        }, dnsChildren));
+    }
+
+    // Explained Metrics Grid
     const h2 = rep.http2 || {};
     const h1 = rep.http1 || {};
+    const chat = rep.chatProbe || {};
     const st = rep.stream || {};
     const ws = rep.websocket || {};
-    const h2Tone = (h2.successRatePct || 0) >= 95 && (h2.ttfb?.p50Ms || 0) < 600 ? 'ok' : ((h2.successRatePct || 0) >= 70 ? 'warn' : 'err');
-    const h1Tone = (h1.successRatePct || 0) >= 95 && (h1.ttfb?.p50Ms || 0) < 600 ? 'ok' : ((h1.successRatePct || 0) >= 70 ? 'warn' : 'err');
-    const tcpTone = (h2.tcp?.p50Ms || 0) <= 150 ? 'ok' : ((h2.tcp?.p50Ms || 0) <= 400 ? 'warn' : 'err');
-    const tlsTone = (h2.tls?.p50Ms || 0) <= 250 ? 'ok' : ((h2.tls?.p50Ms || 0) <= 650 ? 'warn' : 'err');
-    const stTone = (st.midStreamDrops || 0) === 0 ? 'ok' : ((st.completed || 0) === (st.attempted || 0) ? 'warn' : 'err');
-    const wsTone = !ws.reconnectOk ? 'err' : ((ws.pingJitterMs || 0) > 150 || (ws.reconnectMs || 0) > 500 ? 'warn' : 'ok');
+    const h2Tone = h2.geoBlocked ? 'err' : ((h2.successRatePct || 0) >= 95 && !h2.h2Downgraded && (h2.ttfb?.p50Ms || 0) < 600 ? 'ok' : ((h2.successRatePct || 0) >= 70 ? 'warn' : 'err'));
+    const h1Tone = h1.geoBlocked ? 'err' : ((h1.successRatePct || 0) >= 95 && (h1.ttfb?.p50Ms || 0) < 600 ? 'ok' : ((h1.successRatePct || 0) >= 70 ? 'warn' : 'err'));
+    const isLocalTcpHop = Boolean(h2.tcpLocalHop || (dns.fakeIpDetected && (h2.tcp?.p50Ms || 0) <= 5));
+    const tcpTone = isLocalTcpHop ? 'neutral' : ((h2.tcp?.p50Ms || 0) <= 150 ? 'ok' : ((h2.tcp?.p50Ms || 0) <= 400 ? 'warn' : 'err'));
+    const tlsTone = (h2.tls?.p50Ms || 0) <= 250 ? 'ok' : ((h2.tls?.p50Ms || 0) <= 550 ? 'warn' : 'err');
+    const chatTone = chat.geoBlocked || chat.mtuSuspected || (chat.tested && !chat.postOk) ? 'err' : ((chat.postUploadMs || 0) >= 2000 ? 'warn' : 'ok');
+    const stIsReal = st.mode === 'real_vpn';
+    const stFailed = st.completed === 0 && Boolean(st.error);
+    const stTone = stFailed ? 'err' : ((st.midStreamDrops || 0) > 0 || (stIsReal && (st.bandwidthKBps || 0) > 0 && st.bandwidthKBps < 80) ? 'warn' : 'ok');
+    const wsIsReal = ws.mode === 'real_vpn';
+    const wsTone = !ws.reachable ? 'warn' : (!ws.reconnectOk ? 'err' : ((ws.pingJitterMs || 0) > 150 || (ws.reconnectMs || 0) > 1200 ? 'warn' : 'ok'));
+
+    const h2WarmPart = h2.warmTtfb?.p50Ms > 0 ? ` · warm ${h2.warmTtfb.p50Ms}ms` : '';
+    const h2ProtoTag = h2.h2Downgraded ? ` · DOWNGRADED (${h2.negotiatedProto || 'HTTP/1.1'})` : (h2.negotiatedProto ? ` · ${h2.negotiatedProto}` : '');
+    const h1WarmPart = h1.warmTtfb?.p50Ms > 0 ? ` · warm ${h1.warmTtfb.p50Ms}ms` : '';
+    const estRtt = (h2.warmTtfb?.p50Ms > 0 ? h2.warmTtfb.p50Ms : 0) || h2.estimatedRttMs || dns.estimatedRealRttMs || 0;
+    const estRttSource = h2.warmTtfb?.p50Ms > 0 ? 'warm keep-alive' : 'TLS/2';
+    const realRttTone = estRtt <= 180 ? 'ok' : (estRtt <= 350 ? 'warn' : 'err');
+
+    const chatVal = chat.geoBlocked
+        ? '403 Geo-Blocked'
+        : (chat.postOk
+            ? `${chat.postUploadMs ?? 0} ms`
+            : (chat.mtuSuspected ? 'MTU / Upload Fail' : 'POST Failed'));
+    const chatSubParts = [
+        `${Math.round((chat.postBytes || 12288) / 1024)} KB POST`,
+        chat.postStatus ? `HTTP ${chat.postStatus}` : (chat.postError || 'no reply'),
+    ];
+    if (chat.liveAiCompleted) {
+        chatSubParts.push(`AI TTFT ${chat.liveAiTtftMs}ms (${chat.liveAiTokPerSec} tok/s)`);
+    } else if (chat.liveAiRequested && chat.liveAiError) {
+        chatSubParts.push(`AI: ${chat.liveAiError}`);
+    }
+
+    const stLabel = stIsReal ? 'Stream (Real VPN)' : 'Stream (Chaos Lab)';
+    const wsLabel = wsIsReal ? 'WebSocket (Real VPN)' : 'WebSocket (Chaos Lab)';
 
     wrap.appendChild(domEl('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:8px;' }, [
         makeLabMetricTile(
-            'TCP Connect',
-            `${h2.tcp?.p50Ms ?? 0} ms`,
-            `p95 ${h2.tcp?.p95Ms ?? 0}ms · max ${h2.tcp?.maxMs ?? 0}ms`,
-            'Socket connect time (<150ms good; 0–1ms via local proxy hop).',
-            tcpTone,
+            isLocalTcpHop ? 'Real RTT (Est.)' : 'TCP Connect',
+            isLocalTcpHop
+                ? (estRtt > 0 ? `~${estRtt} ms` : `Local Hop (${h2.tcp?.p50Ms ?? 0}ms)`)
+                : `${h2.tcp?.p50Ms ?? 0} ms`,
+            isLocalTcpHop
+                ? `via ${estRttSource} · local TCP hop ${h2.tcp?.p50Ms ?? 0}ms (Fake-IP/proxy)`
+                : `p95 ${h2.tcp?.p95Ms ?? 0}ms · max ${h2.tcp?.maxMs ?? 0}ms`,
+            isLocalTcpHop
+                ? 'Local VPN/Fake-IP answers TCP in ~1ms before reaching Google; Real RTT reflects true distance.'
+                : 'Socket connect time (<150ms good; 0–1ms via local proxy hop).',
+            isLocalTcpHop ? (estRtt > 0 ? realRttTone : 'neutral') : tcpTone,
         ),
         makeLabMetricTile(
             'TLS Handshake',
             `${h2.tls?.p50Ms ?? 0} ms`,
             `p95 ${h2.tls?.p95Ms ?? 0}ms · max ${h2.tls?.maxMs ?? 0}ms`,
-            'HTTPS encryption setup to Google (<250ms good; >600ms raises TLS timeout).',
+            'HTTPS encryption setup to Google (<250ms good; >550ms raises TLS timeout).',
             tlsTone,
         ),
         makeLabMetricTile(
             'HTTP/2 TTFB',
-            `${h2.ttfb?.p50Ms ?? 0} ms`,
-            `ok ${h2.successRatePct ?? 0}% · p95 ${h2.ttfb?.p95Ms ?? 0}ms · jitter ${h2.ttfb?.jitterMs ?? 0}ms`,
+            h2.geoBlocked ? '403 Geo-Blocked' : `${h2.ttfb?.p50Ms ?? 0} ms`,
+            `ok ${h2.successRatePct ?? 0}%${h2WarmPart} · jitter ${h2.ttfb?.jitterMs ?? 0}ms${h2ProtoTag}`,
             'First response byte over HTTP/2 — primary protocol used by AI chats.',
             h2Tone,
         ),
         h1.samples > 0 ? makeLabMetricTile(
             'HTTP/1.1 TTFB',
-            `${h1.ttfb?.p50Ms ?? 0} ms`,
-            `ok ${h1.successRatePct ?? 0}% · p95 ${h1.ttfb?.p95Ms ?? 0}ms · jitter ${h1.ttfb?.jitterMs ?? 0}ms`,
+            h1.geoBlocked ? '403 Geo-Blocked' : `${h1.ttfb?.p50Ms ?? 0} ms`,
+            `ok ${h1.successRatePct ?? 0}%${h1WarmPart} · p95 ${h1.ttfb?.p95Ms ?? 0}ms · jitter ${h1.ttfb?.jitterMs ?? 0}ms`,
             'Fallback check: if faster or steadier than HTTP/2, Prefer HTTP/1.1 is suggested.',
             h1Tone,
         ) : null,
+        chat.tested ? makeLabMetricTile(
+            'Chat POST (MTU)',
+            chatVal,
+            chatSubParts.join(' · '),
+            'Sends a realistic 12 KB JSON chat payload to expose TUN MTU blackholes & DPI stalls.',
+            chatTone,
+        ) : null,
         st.attempted > 0 ? makeLabMetricTile(
-            'SSE Stream',
-            `${st.bandwidthKBps ?? 0} KB/s`,
-            `ok ${st.completed}/${st.attempted} · drops ${st.midStreamDrops} (recovered ${st.retryRecovered})`,
-            'Chunked AI stream throughput & automatic retry survival after drops.',
+            stLabel,
+            stFailed ? 'Stream Failed' : `${st.bandwidthKBps ?? 0} KB/s`,
+            stFailed
+                ? (st.error || '0 completed')
+                : `ok ${st.completed}/${st.attempted} · jitter ${st.chunkJitterMs ?? 0}ms · drops ${st.midStreamDrops}${st.targetHost ? ` · ${st.targetHost}` : ''}`,
+            stIsReal
+                ? 'Real sustained download throughput & chunk jitter through your active VPN/proxy.'
+                : 'Chunked AI stream throughput & automatic retry survival through Chaos Lab.',
             stTone,
         ) : null,
         ws.tested ? makeLabMetricTile(
-            'WebSocket',
-            ws.simulatedDrops > 0 ? `${ws.reconnectMs ?? 0} ms reconn` : `${ws.pingP50Ms ?? 0} ms ping`,
-            `handshake ${ws.handshakeMs ?? 0}ms · ping ${ws.pingP50Ms ?? 0}ms · jitter ${ws.pingJitterMs ?? 0}ms`,
-            'Realtime UI & voice socket stability + reconnect speed after disconnect.',
+            wsLabel,
+            !ws.reachable
+                ? 'Blocked / Skipped'
+                : (ws.simulatedDrops > 0 ? `${ws.reconnectMs ?? 0} ms reconn` : `${ws.pingP50Ms ?? 0} ms ping`),
+            !ws.reachable
+                ? (ws.skippedReason || ws.error || 'WSS echo unreachable via active proxy')
+                : `hs ${ws.handshakeMs ?? 0}ms · reconn ${ws.reconnectMs ?? 0}ms · jitter ${ws.pingJitterMs ?? 0}ms${ws.targetHost ? ` · ${ws.targetHost}` : ''}`,
+            wsIsReal
+                ? 'Real external WSS handshake, echo ping jitter & reconnect latency through your VPN.'
+                : 'Realtime UI & voice socket stability + reconnect speed under Chaos drops.',
             wsTone,
         ) : null,
     ].filter(Boolean)));
@@ -476,6 +572,47 @@ function renderNetworkLabSection(nodes, proxyCfg) {
             })
             : domEl('span', { className: 'tb-badge ok', text: 'Safe Loopback Lab' }),
     ]));
+
+    // Unified Single Poor-Network Mode Control (Synced immediately with backend & tuning draft)
+    const poorNetBox = domEl('div', {
+        style: 'padding:4px 12px;border-radius:10px;background:var(--tb-sub);border:1px solid var(--tb-border);',
+        attrs: { 'data-netlab-poor-network-toggle': '1' },
+    }, [
+        makeLabToggleRow(
+            `Poor-Network Mode (${curRes ? 'ON' : 'OFF'})`,
+            'Raises timeouts, pre-header retries & WebSocket reconnect patience for slow, high-jitter, or filtered VPN links.',
+            curRes,
+            netLabTuningBusy,
+            async (nextVal) => {
+                netLabTuningBusy = true;
+                if (netLabTuningDraft) netLabTuningDraft.resilientNetwork = nextVal;
+                renderModalBody();
+                try {
+                    const r = await postTurbo('net-lab/tuning', {
+                        resilientNetwork: nextVal,
+                        tuning: netLabTuningDraft || curTun,
+                    });
+                    if (r?.ok) {
+                        if (!netLabState) netLabState = { ok: true };
+                        netLabState.resilientNetwork = Boolean(r.resilientNetwork);
+                        netLabState.tuning = r.tuning || netLabState.tuning;
+                        netLabTuningDraft = Object.assign({ resilientNetwork: Boolean(r.resilientNetwork) }, r.tuning || {});
+                        showToast(nextVal
+                            ? 'Poor-Network Mode enabled (patient retries, extended timeouts & WS grace)'
+                            : 'Poor-Network Mode disabled', 'ok');
+                        await fetchNetLabState(false);
+                        await fetchCheck(false);
+                    } else {
+                        showToast(r?.error || 'Failed to toggle Poor-Network Mode', 'err');
+                    }
+                } finally {
+                    netLabTuningBusy = false;
+                    renderModalBody();
+                }
+            },
+        ),
+    ]);
+    mainCard.appendChild(poorNetBox);
 
     // Step 1: Route Mode Segmented Switch (Real Network vs Chaos Simulator)
     const realModeBtn = domEl('button', {
@@ -642,12 +779,14 @@ function renderNetworkLabSection(nodes, proxyCfg) {
         domEl('span', { className: 'tb-badge', text: `${netLabBenchDraft.timeoutSec}s timeout` }),
     ];
     if (netLabBenchDraft.includeH2Compare) optsBadges.push(domEl('span', { className: 'tb-badge', text: 'H2 vs H1' }));
-    if (netLabBenchDraft.includeStreamTest) optsBadges.push(domEl('span', { className: 'tb-badge', text: `SSE ${netLabBenchDraft.streamBytesKB}KB` }));
+    if (netLabBenchDraft.includeChatProbe) optsBadges.push(domEl('span', { className: 'tb-badge', text: '12KB POST' }));
+    if (netLabBenchDraft.includeLiveAIChat) optsBadges.push(domEl('span', { className: 'tb-badge sel', text: 'Live AI' }));
+    if (netLabBenchDraft.includeStreamTest) optsBadges.push(domEl('span', { className: 'tb-badge', text: `Stream ${netLabBenchDraft.streamBytesKB}KB` }));
     if (netLabBenchDraft.includeWSProbe) optsBadges.push(domEl('span', { className: 'tb-badge', text: 'WS Probe' }));
 
     mainCard.appendChild(makeLabDrawerHeader(
         'Test Options',
-        'Adjust probe sample count, timeout, SSE payload size, and active stages.',
+        'Adjust probe sample count, timeout, stream size, chat MTU check, and optional live AI turn.',
         optsBadges,
         netLabOptsDrawerOpen,
         () => { netLabOptsDrawerOpen = !netLabOptsDrawerOpen; renderModalBody(); },
@@ -658,12 +797,14 @@ function renderNetworkLabSection(nodes, proxyCfg) {
             domEl('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;' }, [
                 makeLabNumField('Samples per Protocol', netLabBenchDraft.samples, 2, 12, 1, (v) => { netLabBenchDraft.samples = v; }, 'probes', 'More samples improve p95 & jitter accuracy; 4–5 is fast and reliable.'),
                 makeLabNumField('Per-Sample Timeout', netLabBenchDraft.timeoutSec, 2, 25, 1, (v) => { netLabBenchDraft.timeoutSec = v; }, 'sec', 'Max wait per HTTP probe before counting it as a failed drop.'),
-                makeLabNumField('SSE Payload Size', netLabBenchDraft.streamBytesKB, 8, 256, 8, (v) => { netLabBenchDraft.streamBytesKB = v; }, 'KB', 'Data size streamed per SSE endurance attempt (32–64 KB is typical).'),
+                makeLabNumField('Stream Payload Size', netLabBenchDraft.streamBytesKB, 16, 512, 16, (v) => { netLabBenchDraft.streamBytesKB = v; }, 'KB', 'Data size streamed per throughput attempt (128 KB is ideal for Real VPN).'),
             ]),
             domEl('div', { style: 'padding:4px 10px;border-radius:10px;background:var(--tb-sub);border:1px solid var(--tb-border);' }, [
-                makeLabToggleRow('Compare HTTP/2 vs HTTP/1.1', 'Checks whether your VPN/DPI drops HTTP/2 streams more often than HTTP/1.1.', Boolean(netLabBenchDraft.includeH2Compare), false, (v) => { netLabBenchDraft.includeH2Compare = v; }),
-                makeLabToggleRow('SSE Stream Endurance Test', 'Streams chunked AI-style SSE data to measure throughput and drop recovery.', Boolean(netLabBenchDraft.includeStreamTest), false, (v) => { netLabBenchDraft.includeStreamTest = v; }),
-                makeLabToggleRow('WebSocket Reconnect Probe', 'Measures WebSocket handshake, ping jitter, and reconnect recovery speed.', Boolean(netLabBenchDraft.includeWSProbe), false, (v) => { netLabBenchDraft.includeWSProbe = v; }),
+                makeLabToggleRow('Compare HTTP/2 vs HTTP/1.1', 'Checks whether your VPN/DPI drops or downgrades HTTP/2 compared to HTTP/1.1.', Boolean(netLabBenchDraft.includeH2Compare), false, (v) => { netLabBenchDraft.includeH2Compare = v; }),
+                makeLabToggleRow('12 KB Chat-Shaped POST (MTU/DPI Check)', 'Sends a realistic 12 KB JSON POST (0 quota) to catch TUN MTU blackholes & upload stalls.', Boolean(netLabBenchDraft.includeChatProbe), false, (v) => { netLabBenchDraft.includeChatProbe = v; }),
+                makeLabToggleRow('Include Live AI Chat Stream Probe (~30 tokens)', 'Optional (OFF by default): sends 1 tiny streaming prompt via your active account to measure real AI TTFT & tok/s.', Boolean(netLabBenchDraft.includeLiveAIChat), false, (v) => { netLabBenchDraft.includeLiveAIChat = v; }),
+                makeLabToggleRow('Sustained Stream Throughput Test', 'Measures real VPN download speed, chunk jitter, and drop recovery.', Boolean(netLabBenchDraft.includeStreamTest), false, (v) => { netLabBenchDraft.includeStreamTest = v; }),
+                makeLabToggleRow('WebSocket Reconnect Probe', 'Measures real WSS handshake, ping jitter, and reconnect recovery speed.', Boolean(netLabBenchDraft.includeWSProbe), false, (v) => { netLabBenchDraft.includeWSProbe = v; }),
             ]),
         ]));
     }
@@ -681,7 +822,7 @@ function renderNetworkLabSection(nodes, proxyCfg) {
     });
     runBenchBtn.addEventListener('click', async () => {
         netLabBenchBusy = true;
-        netLabStageInfo = { step: 1, total: 3, stage: 'Probing TCP, TLS, HTTP/2 & HTTP/1.1 latency...' };
+        netLabStageInfo = { step: 1, total: 4, stage: 'Resolving Encrypted DNS (DoH) & checking for Fake-IP pools...' };
         renderModalBody();
         updateNetLabProgressSlot();
         startNetLabProgressPoll();
@@ -737,13 +878,6 @@ function renderNetworkLabSection(nodes, proxyCfg) {
     if (netLabTuningDrawerOpen) {
         const tunWrap = domEl('div', { style: 'display:flex;flex-direction:column;gap:10px;padding-top:4px;' });
         tunWrap.appendChild(domEl('div', { style: 'padding:4px 10px;border-radius:10px;background:var(--tb-sub);border:1px solid var(--tb-border);' }, [
-            makeLabToggleRow(
-                'Poor-Network Mode',
-                'Raises default timeouts, pre-header retries, and WebSocket patience for weak or filtered VPN links.',
-                Boolean(netLabTuningDraft.resilientNetwork),
-                netLabTuningBusy,
-                (v) => { netLabTuningDraft.resilientNetwork = v; },
-            ),
             makeLabToggleRow(
                 'Prefer HTTP/1.1 over HTTP/2',
                 'Disables HTTP/2 multiplexing to avoid RST_STREAM resets on restrictive proxies or DPI filters.',

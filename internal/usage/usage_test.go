@@ -142,12 +142,24 @@ func TestBrainTranscriptScanDashboardAuditAndSearch(t *testing.T) {
 		t.Fatalf("expected caveman skill, got %+v", skills)
 	}
 
-	// ActiveCascade live stream + EndStream timing append
+	// ActiveCascade live stream + Stall Guard progress signals + EndStream timing append
 	st.BeginStream("sess-main-1", "codex-user1@example.com", "codex_oauth", "gpt-5.3-codex")
-	st.UpdateStreamChunk("sess-main-1", 120, 0, false)
+	st.UpdateStreamChunk("sess-main-1", 120, 40, false)
 	live := st.ActiveCascade("sess-main-1")
 	if live["isStreaming"] != true || live["contextTargetApplicable"] != false || live["contextLimit"] != 272000 {
 		t.Fatalf("unexpected live ActiveCascade: %+v", live)
+	}
+	if gotTok, _ := live["liveOutputTokens"].(int); gotTok <= 0 {
+		t.Fatalf("expected liveOutputTokens > 0 during active stream, got %+v", live["liveOutputTokens"])
+	}
+	if gotChunk, _ := live["lastChunkAtMs"].(int64); gotChunk <= 0 {
+		t.Fatalf("expected lastChunkAtMs > 0 during active stream, got %+v", live["lastChunkAtMs"])
+	}
+	if gotMtime, _ := live["lastTranscriptMtimeMs"].(int64); gotMtime <= 0 {
+		t.Fatalf("expected lastTranscriptMtimeMs > 0 for scanned transcript, got %+v", live["lastTranscriptMtimeMs"])
+	}
+	if !isAliveSubagentState("RUNNING") || isAliveSubagentState("DONE") {
+		t.Fatalf("unexpected isAliveSubagentState classification")
 	}
 	st.EndStream("sess-main-1", "codex-user1@example.com", "codex_oauth", "gpt-5.3-codex", 400, 1200, 200, 0, "")
 

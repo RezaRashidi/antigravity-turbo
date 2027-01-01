@@ -15,6 +15,24 @@ func TestFakeIPAndLocalTLSHandshake(t *testing.T) {
 	if !IsSyntheticFakeIP("198.18.0.1", nil) || !IsSyntheticFakeIP("10.0.0.1", &sub) {
 		t.Fatalf("expected synthetic fake IP detection")
 	}
+	for _, tc := range []struct {
+		ip   string
+		want string
+	}{
+		{"192.19.2.103", "custom_fake_ip_192_19"},
+		{"198.18.0.1", "rfc2544_fake_ip_198_18"},
+		{"28.0.0.5", "surge_fake_ip_28"},
+		{"10.10.34.35", "dns_poison_10_10_34"},
+		{"100.64.1.2", "cgnat_fake_ip_100_64"},
+	} {
+		ok, reason := ClassifyFakeIP(tc.ip)
+		if !ok || reason != tc.want {
+			t.Fatalf("ClassifyFakeIP(%q) = (%v, %q), want (true, %q)", tc.ip, ok, reason, tc.want)
+		}
+		if !IsSyntheticFakeIP(tc.ip, nil) {
+			t.Fatalf("expected IsSyntheticFakeIP(%q) == true", tc.ip)
+		}
+	}
 	realLatency := 18.5
 	if IsSyntheticFakeIP("142.250.180.14", &realLatency) {
 		t.Fatalf("did not expect real public IP + 18.5ms flagged as fake IP")

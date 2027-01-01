@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -47,7 +50,7 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 		}
 		tok, tErr := RefreshGoogleTokenSingleflight(ctx, client, rec, false)
 		if tErr != nil || tok == "" {
-			if tErr != nil {
+			if tErr != nil && !isTransientRefreshTransportErr(tErr) {
 				msg := tErr.Error()
 				mutateAccountDoc(rec.Email, func(doc map[string]any) bool {
 					doc["refresh_error"] = msg
@@ -341,4 +344,30 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 		return nil, nil
 	})
 	return err
+}
+
+func isTransientRefreshTransportErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "eof") ||
+		strings.Contains(low, "i/o timeout") ||
+		strings.Contains(low, "tls handshake") ||
+		strings.Contains(low, "connection reset") ||
+		strings.Contains(low, "connection refused") ||
+		strings.Contains(low, "no such host") ||
+		strings.Contains(low, "network is unreachable") ||
+		strings.Contains(low, "proxyconnect")
 }

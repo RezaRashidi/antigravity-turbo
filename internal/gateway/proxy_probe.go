@@ -85,8 +85,15 @@ func (d *DaemonServer) recordProxyRuntimeFailure(statusCode int, errMsg string) 
 	quarantinedAuto := ""
 	lanUp := true
 	if statusCode == 0 || statusCode == http.StatusBadGateway || statusCode == http.StatusGatewayTimeout {
-		if autoProxy := netprobe.CurrentAutoProxyURL(); autoProxy != "" {
-			lanUp, _ = netprobe.QuickCheckLocalNetworkAndProxy(autoProxy)
+		autoProxy := netprobe.CurrentAutoProxyURL()
+		checkTarget := autoProxy
+		if checkTarget == "" {
+			checkTarget = readActiveProxyURL()
+		}
+		// Always run the fast (<125ms, zero external traffic) LAN check regardless of proxy/TUN mode
+		// so Wi-Fi/Ethernet drops are classified synchronously before any follow-up routing decision.
+		lanUp, _ = netprobe.QuickCheckLocalNetworkAndProxy(checkTarget)
+		if autoProxy != "" {
 			if lanUp {
 				netprobe.ReportProxyFailure(autoProxy)
 				quarantinedAuto = autoProxy
@@ -109,6 +116,9 @@ func (d *DaemonServer) recordProxyRuntimeFailure(statusCode int, errMsg string) 
 	snap.Scanning = false
 	if !lanUp {
 		snap.Diag = netprobe.DiagResult{State: netprobe.DiagLocalNetworkDown, SubReason: "no_physical_network", Summary: "No Wi-Fi / LAN connection detected", CheckedAt: time.Now().UnixMilli()}
+	} else if snap.Diag.State == netprobe.DiagOK {
+		// Clear stale DiagOK immediately so status polls never report vpn_disconnected + diagState=ok.
+		snap.Diag = netprobe.DiagResult{}
 	}
 	d.lastNetWall = time.Now()
 	d.lastTunSig = tunSignature(rep)
@@ -414,7 +424,16 @@ func (d *DaemonServer) buildProxyStatusPayload(rep netprobe.Report) map[string]a
 
 	d.proxyMu.Lock()
 	snap := d.lastProxyState
+	triggerRecoveryProbe := false
+	if snap != nil && snap.VPNStatus == "vpn_disconnected" && !snap.Scanning && !d.probeInFlight &&
+		os.Getenv("ANTIGRAVITY_TEST") != "1" && time.Since(d.lastRecoveryProbe) >= 15*time.Second {
+		d.lastRecoveryProbe = time.Now()
+		triggerRecoveryProbe = true
+	}
 	d.proxyMu.Unlock()
+	if triggerRecoveryProbe {
+		d.probeActiveConnectionAsync()
+	}
 
 	vpnStatus := "unknown"
 	lastCode := 0

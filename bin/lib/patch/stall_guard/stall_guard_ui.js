@@ -36,8 +36,13 @@
         if (ctx.hasAliveSubagent) {
             return { action: 'blocked_subagent', reason: 'alive_subagent', idleMs: 0 };
         }
-        if (ctx.isStreaming && Number(ctx.liveOutputTokens || 0) > 0 && ctx.lastChunkAtMs > 0 && (now - ctx.lastChunkAtMs) < 25000) {
+        // Any active streaming chunk (output or thinking) arriving within 35s proves the model is alive.
+        if (ctx.isStreaming && ctx.lastChunkAtMs > 0 && (now - ctx.lastChunkAtMs) < 35000) {
             return { action: 'wait', reason: 'streaming_output', idleMs: 0 };
+        }
+        // Recent transcript writes (e.g. long command/tool execution) prove the agent is still making progress.
+        if (ctx.lastTranscriptMtimeMs > 0 && (now - ctx.lastTranscriptMtimeMs) < 45000) {
+            return { action: 'wait', reason: 'transcript_active', idleMs: 0 };
         }
         const effectiveProgressAt = Math.max(
             Number(ctx.lastProgressAtMs || 0),
@@ -56,7 +61,7 @@
         const routerAbortAtMs = Number(ctx.routerAbortAtMs || 0);
         const postRouterStuck = Boolean(
             !ctx.isStreaming &&
-            /^(thinking_stall_watchdog|stream_idle_timeout|repetitive_thought_loop)$/.test(routerAbortReason) &&
+            /^(zero_token_stall|stream_idle_stall|thinking_stall_cap|thinking_loop_detected|thinking_stall_watchdog|stream_idle_timeout|repetitive_thought_loop)$/.test(routerAbortReason) &&
             routerAbortAtMs > 0 &&
             (now - routerAbortAtMs) >= 10000 &&
             effectiveProgressAt <= (routerAbortAtMs + 1000)
@@ -483,10 +488,12 @@
             }
         }
 
-        function showCountdownToast(reasonLabel, idleMs) {
+        function showCountdownToast(reasonLabel, idleMs, startSig, startChunkAtMs) {
             if (bannerEl) return;
             const secStalled = Math.round((idleMs || 0) / 1000);
             countdownSec = 5;
+            const baselineSig = String(startSig || '');
+            const baselineChunkAt = Number(startChunkAtMs || 0);
             const dark = isDarkSurface(document.body);
             bannerEl = el(
                 'div',
@@ -508,7 +515,11 @@
             countdownTid = setInterval(() => {
                 if (document.hidden || busyRecovering) return;
                 const snap = readDomWorkingSnapshot();
-                if (!snap.isWorking || snap.hasPendingApproval || getComposerDraft().length > 0) {
+                const resumedDom = Boolean(baselineSig && snap.sig !== baselineSig);
+                const resumedStream = Number(latestUsage?.lastChunkAtMs || 0) > baselineChunkAt;
+                const subAlive = Boolean(latestUsage?.hasAliveSubagent);
+                if (!snap.isWorking || snap.hasPendingApproval || getComposerDraft().length > 0 || resumedDom || resumedStream || subAlive) {
+                    if (resumedDom || resumedStream) lastProgressAtMs = Date.now();
                     removeBanner();
                     return;
                 }
@@ -624,10 +635,17 @@
             if (waitingForNetwork) {
                 const pNet = await fetchProxyHealthSnapshot(true);
                 if (isScopeDisposed()) return;
-                if (pNet && pNet.vpnStatus === 'ok') {
-                    waitingForNetwork = false;
-                    showActionToast('Network/VPN restored — resuming stalled chat...');
-                    void executeStopAndContinue(null);
+                if (!pNet || pNet.vpnStatus !== 'ok') return;
+                waitingForNetwork = false;
+                if (cid) {
+                    const freshU = await fetchActiveUsageSnapshot(cid);
+                    if (freshU) u = freshU;
+                    if (isScopeDisposed()) return;
+                }
+                const postNetSnap = readDomWorkingSnapshot();
+                const postNetVerdict = evaluateStallRecoveryState(buildEvalCtx(postNetSnap, u, Date.now()));
+                if (postNetVerdict.action === 'trigger') {
+                    showCountdownToast(postNetVerdict.reason, postNetVerdict.idleMs, postNetSnap.sig, Number(u?.lastChunkAtMs || 0));
                 }
                 return;
             }
@@ -640,7 +658,8 @@
                 if (fresh) u = fresh;
                 if (isScopeDisposed()) return;
             }
-            const verified = buildEvalCtx(readDomWorkingSnapshot(), u, Date.now());
+            const verifiedSnap = readDomWorkingSnapshot();
+            const verified = buildEvalCtx(verifiedSnap, u, Date.now());
             const verdict = evaluateStallRecoveryState(verified);
             if (verdict.action === 'wait_network') {
                 if (!waitingForNetwork) {
@@ -651,7 +670,7 @@
                 return;
             }
             if (verdict.action === 'trigger') {
-                showCountdownToast(verdict.reason, verdict.idleMs);
+                showCountdownToast(verdict.reason, verdict.idleMs, verifiedSnap.sig, Number(u?.lastChunkAtMs || 0));
             }
         }
 

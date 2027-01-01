@@ -3,7 +3,9 @@ package gateway
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -57,8 +59,38 @@ func isCloudCodeGenRPC(reqPath string) bool {
 		strings.Contains(p, "tabChat")
 }
 
+// isNetworkTransportFailoverBlocker reports whether err is a transport/network/DNS/VPN failure
+// rather than an account-specific HTTP response. All accounts share the same internet/VPN route,
+// so failing over to another account cannot fix a network outage and would wrongly rebind chats.
+func isNetworkTransportFailoverBlocker(err error) bool {
+	if err == nil {
+		return false
+	}
+	var upErr *UpstreamHTTPError
+	if errors.As(err, &upErr) {
+		return false
+	}
+	if isRetryableNetworkErr(nil, err) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr)
+}
+
 func shouldRebindAfterFailover(primaryErr error) bool {
-	if errors.Is(primaryErr, context.Canceled) || errors.Is(primaryErr, context.DeadlineExceeded) {
+	if errors.Is(primaryErr, context.Canceled) || errors.Is(primaryErr, context.DeadlineExceeded) || isNetworkTransportFailoverBlocker(primaryErr) {
 		return false
 	}
 	var upErr *UpstreamHTTPError

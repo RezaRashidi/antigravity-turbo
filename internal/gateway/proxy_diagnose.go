@@ -21,13 +21,15 @@ func (d *DaemonServer) buildDiagInput(rep netprobe.Report, statusCode int, errMs
 		mode = "auto"
 	}
 	activeProxy := readActiveProxyURL()
-	if activeProxy == "" {
+	if mode == "direct" || mode == "tun" {
+		activeProxy = "direct"
+	} else if activeProxy == "" {
 		if auto := netprobe.CurrentAutoProxyURL(); auto != "" {
 			activeProxy = auto
+		} else if rep.TunActive {
+			activeProxy = "direct"
 		} else if len(rep.Candidates) > 0 && rep.Candidates[0].Running {
 			activeProxy = rep.Candidates[0].URL
-		} else if mode == "direct" || mode == "tun" || rep.TunActive {
-			activeProxy = "direct"
 		} else {
 			activeProxy = "auto"
 		}

@@ -7,17 +7,14 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"net/http/httptest"
 	"net/http/httptrace"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/egress"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
-	"github.com/gorilla/websocket"
 )
 
 func (d *DaemonServer) runNetworkLabBenchmark(ctx context.Context, req NetLabBenchRequest) NetLabReport {
@@ -58,16 +55,31 @@ func (d *DaemonServer) runNetworkLabBenchmark(ctx context.Context, req NetLabBen
 		routeLabel = "Live Chaos Proxy -> " + routeLabel
 	}
 
-	setNetLabStage(1, 3, "Probing TCP, TLS, HTTP/2 & HTTP/1.1 latency...")
-	rep := d.discoverForStatusPoll()
-	diag := netprobe.DiagnoseConnectivity(ctx, netprobe.DiagInput{
-		Mode:            mode,
-		ActiveProxy:     savedURL,
-		Report:          rep,
-		UpstreamOK:      false,
-		SkipExternalWAN: os.Getenv("ANTIGRAVITY_TEST") == "1",
-	})
+	// Stage 1: Encrypted DNS (DoH) + 4-signal Fake-IP detection & connectivity preflight.
+	setNetLabStage(1, 4, "Resolving Encrypted DNS (DoH) & checking for Fake-IP pools...")
+	var diag netprobe.DiagResult
+	var dnsSummary NetLabDNSSummary
+	var preWG sync.WaitGroup
+	preWG.Add(2)
+	go func() {
+		defer preWG.Done()
+		rep := d.discoverForStatusPoll()
+		diag = netprobe.DiagnoseConnectivity(ctx, netprobe.DiagInput{
+			Mode:            mode,
+			ActiveProxy:     savedURL,
+			Report:          rep,
+			UpstreamOK:      false,
+			SkipExternalWAN: os.Getenv("ANTIGRAVITY_TEST") == "1",
+		})
+	}()
+	go func() {
+		defer preWG.Done()
+		dnsSummary = probeEncryptedDNSAndFakeIP(ctx, targetURL, proxyForTest, allowLoopback, insecureTLS, req)
+	}()
+	preWG.Wait()
 
+	// Stage 2: Cold & Warm HTTP/2 vs HTTP/1.1 handshake + protocol downgrade & 403 checks.
+	setNetLabStage(2, 4, "Probing TCP, TLS, HTTP/2 vs HTTP/1.1 (cold & warm keep-alive)...")
 	timeout := time.Duration(req.TimeoutSec) * time.Second
 	var h2Summary, h1Summary NetLabProtoSummary
 	var protoWG sync.WaitGroup
@@ -84,17 +96,40 @@ func (d *DaemonServer) runNetworkLabBenchmark(ctx context.Context, req NetLabBen
 		}()
 	}
 	protoWG.Wait()
-	if h2Summary.Succeeded > 0 || h1Summary.Succeeded > 0 {
+
+	finalizeDNSAndHopSignals(&dnsSummary, &h2Summary, &h1Summary)
+
+	if h2Summary.GeoBlocked || h1Summary.GeoBlocked {
+		diag.State = netprobe.DiagVPNTunnelDown
+		diag.SubReason = "vpn_exit_blocked_403"
+		diag.Summary = "VPN exit IP blocked by Google (HTTP 403) — switch VPN server/location"
+		diag.LANUp = true
+		diag.WANUp = true
+	} else if h2Summary.Succeeded > 0 || h1Summary.Succeeded > 0 {
 		diag.State = netprobe.DiagOK
 		diag.LANUp = true
 		diag.WANUp = true
 		diag.Summary = "Connected"
 	}
 
-	setNetLabStage(2, 3, "Testing SSE stream endurance & WebSocket reconnect...")
+	// Stage 3: Realistic Chat POST (12 KB), optional Live AI stream, genuine Stream & WSS probes.
+	stage3Label := "Testing 12 KB chat POST (MTU), real stream throughput & WebSocket..."
+	if req.IncludeLiveAIChat {
+		stage3Label = "Testing 12 KB chat POST, live AI stream, download speed & WebSocket..."
+	}
+	setNetLabStage(3, 4, stage3Label)
+	var chatSummary NetLabChatProbeSummary
 	var streamSummary NetLabStreamSummary
 	var wsSummary NetLabWSSummary
 	var endWG sync.WaitGroup
+
+	if req.IncludeChatProbe == nil || *req.IncludeChatProbe {
+		endWG.Add(1)
+		go func() {
+			defer endWG.Done()
+			chatSummary = d.runChatShapedProbe(ctx, targetURL, proxyForTest, timeout, allowLoopback, insecureTLS, req, h2Summary.Succeeded+h1Summary.Succeeded)
+		}()
+	}
 	if req.IncludeStreamTest {
 		endWG.Add(1)
 		go func() {
@@ -106,13 +141,14 @@ func (d *DaemonServer) runNetworkLabBenchmark(ctx context.Context, req NetLabBen
 		endWG.Add(1)
 		go func() {
 			defer endWG.Done()
-			wsSummary = runLoopbackWSResilienceProbe(ctx, req)
+			wsSummary = runWSResilienceProbe(ctx, req, proxyForTest, allowLoopback, insecureTLS)
 		}()
 	}
 	endWG.Wait()
 
-	setNetLabStage(3, 3, "Analyzing metrics & computing optimal tuning...")
-	rec := analyzeNetLabReport(diag, h2Summary, h1Summary, streamSummary, wsSummary, req)
+	// Stage 4: Score metrics & generate optimal resilience recommendations.
+	setNetLabStage(4, 4, "Analyzing metrics & computing optimal resilience settings...")
+	rec := analyzeNetLabReport(diag, dnsSummary, h2Summary, h1Summary, chatSummary, streamSummary, wsSummary, req)
 	return NetLabReport{
 		OK:             true,
 		RanAt:          time.Now().UnixMilli(),
@@ -121,8 +157,10 @@ func (d *DaemonServer) runNetworkLabBenchmark(ctx context.Context, req NetLabBen
 		UsedChaos:      req.UseChaos || activeChaosRouterProxyURL() != "",
 		ChaosPreset:    req.Chaos.Preset,
 		Diag:           diag,
+		DNS:            dnsSummary,
 		HTTP2:          h2Summary,
 		HTTP1:          h1Summary,
+		ChatProbe:      chatSummary,
 		Stream:         streamSummary,
 		WebSocket:      wsSummary,
 		Recommendation: rec,
@@ -134,11 +172,20 @@ func probeHTTPProtocolSamples(ctx context.Context, targetURL, proxyURL string, s
 	tcpVals := make([]int, 0, samples)
 	tlsVals := make([]int, 0, samples)
 	ttfbVals := make([]int, 0, samples)
+	warmVals := make([]int, 0, 2)
 	seenErr := map[string]bool{}
+	seenCode := map[int]bool{}
+	var warmStarted atomic.Bool
 	var mu sync.Mutex
 
-	// Run up to 2 probes concurrently so high-latency Chaos benchmarks stay snappy
-	// without overwhelming weak VPN tunnels.
+	recordErr := func(msg string) {
+		msg = trimErrMsg(msg, 110)
+		if msg != "" && !seenErr[msg] && len(out.Errors) < 4 {
+			seenErr[msg] = true
+			out.Errors = append(out.Errors, msg)
+		}
+	}
+
 	sem := make(chan struct{}, 2)
 	var wg sync.WaitGroup
 	for i := 0; i < samples; i++ {
@@ -153,79 +200,70 @@ func probeHTTPProtocolSamples(ctx context.Context, targetURL, proxyURL string, s
 			if ctx.Err() != nil {
 				return
 			}
-			// Use a fresh client per sample so TCP & TLS handshake latencies are genuinely measured.
-			cli, err := egress.NewHTTPClientWithOptions(egress.ClientOptions{
-				AccountKey:    fmt.Sprintf("netlab-%t-%d-%d", disableH2, idx, time.Now().UnixNano()),
-				ProxyURL:      proxyURL,
-				AutoProxy:     strings.EqualFold(proxyURL, "auto") || proxyURL == "",
-				Timeout:       timeout,
-				AllowLoopback: allowLoopback,
-				InsecureTLS:   insecureTLS,
-				DisableHTTP2:  disableH2,
-			})
+			// Isolated transport per sample measures genuine cold TCP+TLS handshakes without evicting chat pools.
+			cli, cleanup, err := newIsolatedNetLabClient(proxyURL, timeout, allowLoopback, insecureTLS, disableH2, fmt.Sprintf("netlab-p-%t-%d", disableH2, idx))
 			if err != nil {
 				mu.Lock()
 				out.PreHeaderDrops++
+				recordErr(err.Error())
 				mu.Unlock()
 				return
 			}
-			if tr, ok := cli.Transport.(*http.Transport); ok && tr != nil {
-				defer tr.CloseIdleConnections()
-			}
+			defer cleanup()
 
-			var tcpStart, tlsStart, reqStart time.Time
-			var tcpMs, tlsMs, ttfbMs int
-			trace := &httptrace.ClientTrace{
-				ConnectStart: func(_, _ string) { tcpStart = time.Now() },
-				ConnectDone: func(_, _ string, e error) {
-					if e == nil && !tcpStart.IsZero() {
-						tcpMs = int(time.Since(tcpStart).Milliseconds())
-					}
-				},
-				TLSHandshakeStart: func() { tlsStart = time.Now() },
-				TLSHandshakeDone: func(_ tls.ConnectionState, e error) {
-					if e == nil && !tlsStart.IsZero() {
-						tlsMs = int(time.Since(tlsStart).Milliseconds())
-					}
-				},
-				GotFirstResponseByte: func() {
-					if !reqStart.IsZero() {
-						ttfbMs = int(time.Since(reqStart).Milliseconds())
-					}
-				},
-			}
-			sCtx, cancel := context.WithTimeout(httptrace.WithClientTrace(ctx, trace), timeout)
-			req, _ := http.NewRequestWithContext(sCtx, http.MethodGet, targetURL, nil)
-			req.Header.Set("Cache-Control", "no-cache")
-			reqStart = time.Now()
-			resp, doErr := cli.Do(req)
+			tcpMs, tlsMs, ttfbMs, status, proto, protoMaj, doErr := executeTimedGET(ctx, cli, targetURL, timeout)
 			if doErr != nil {
-				cancel()
-				msg := strings.TrimSpace(doErr.Error())
-				if len(msg) > 110 {
-					msg = msg[:110]
-				}
 				mu.Lock()
 				out.PreHeaderDrops++
-				if !seenErr[msg] && len(out.Errors) < 4 {
-					seenErr[msg] = true
-					out.Errors = append(out.Errors, msg)
-				}
+				recordErr(doErr.Error())
 				mu.Unlock()
 				return
 			}
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-			_ = resp.Body.Close()
-			cancel()
-			if ttfbMs <= 0 {
-				ttfbMs = int(time.Since(reqStart).Milliseconds())
-			}
+
 			mu.Lock()
-			out.Succeeded++
+			if status > 0 && !seenCode[status] && len(out.StatusCodes) < 4 {
+				seenCode[status] = true
+				out.StatusCodes = append(out.StatusCodes, status)
+			}
+			if proto != "" && out.NegotiatedProto == "" {
+				out.NegotiatedProto = proto
+			}
+			if !disableH2 && strings.HasPrefix(strings.ToLower(targetURL), "https://") && protoMaj > 0 && protoMaj < 2 {
+				out.H2Downgraded = true
+			}
 			tcpVals = append(tcpVals, tcpMs)
 			tlsVals = append(tlsVals, tlsMs)
 			ttfbVals = append(ttfbVals, ttfbMs)
+
+			var cleanSuccess bool
+			switch {
+			case status == http.StatusForbidden:
+				out.GeoBlocked = true
+				out.ProxyOrUpstreamErrors++
+				recordErr("HTTP 403 Geo-Blocked by Google (exit IP rejected)")
+			case status == http.StatusProxyAuthRequired || status >= 500:
+				out.ProxyOrUpstreamErrors++
+				recordErr(fmt.Sprintf("HTTP %d proxy/upstream error", status))
+			default:
+				out.Succeeded++
+				cleanSuccess = true
+			}
 			mu.Unlock()
+
+			// Run 2 warm keep-alive samples on the first healthy connection to compare Warm vs Cold TTFB.
+			if cleanSuccess && warmStarted.CompareAndSwap(false, true) {
+				for w := 0; w < 2; w++ {
+					if ctx.Err() != nil {
+						break
+					}
+					_, _, wTTFB, wStatus, _, _, wErr := executeTimedGET(ctx, cli, targetURL, timeout)
+					if wErr == nil && wStatus != http.StatusForbidden && wStatus != http.StatusProxyAuthRequired && wStatus < 500 {
+						mu.Lock()
+						warmVals = append(warmVals, wTTFB)
+						mu.Unlock()
+					}
+				}
+			}
 		}(i)
 	}
 	wg.Wait()
@@ -236,184 +274,46 @@ func probeHTTPProtocolSamples(ctx context.Context, targetURL, proxyURL string, s
 	out.TCP = computeLatencyStats(tcpVals)
 	out.TLS = computeLatencyStats(tlsVals)
 	out.TTFB = computeLatencyStats(ttfbVals)
-	return out
-}
-
-// runSustainedStreamProbe tests real chunked SSE streaming + retry survival through a local echo
-// SSE producer chained through the Chaos Proxy (when enabled) or live target headers+body.
-func runSustainedStreamProbe(ctx context.Context, req NetLabBenchRequest, proxyURL string, allowLoopback, insecureTLS bool) NetLabStreamSummary {
-	started := time.Now()
-	totalWant := int64(req.StreamBytesKB) * 1024
-	out := NetLabStreamSummary{Attempted: 3}
-
-	// Spin up an ephemeral loopback SSE producer so sustained streaming never spams Google APIs
-	// while still passing through the exact Chaos Proxy pipeline when UseChaos is enabled.
-	sseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		fl, _ := w.(http.Flusher)
-		chunk := []byte("data: " + strings.Repeat("x", 1016) + "\n\n")
-		var written int64
-		for written < totalWant {
-			if r.Context().Err() != nil {
-				return
-			}
-			n, err := w.Write(chunk)
-			if err != nil {
-				return
-			}
-			if fl != nil {
-				fl.Flush()
-			}
-			written += int64(n)
-		}
-	}))
-	defer sseSrv.Close()
-
-	// Chain local SSE producer through a dedicated loopback Chaos Proxy when chaos is requested.
-	streamProxy := ""
-	if req.UseChaos {
-		if ch, err := startChaosProxyInstanceWithMode(req.Chaos, "direct", "loopback-sse", true, true); err == nil {
-			defer ch.stop()
-			streamProxy = ch.listenURL
-		}
-	} else if liveChaos := activeChaosRouterProxyURL(); liveChaos != "" {
-		globalChaosMu.RLock()
-		cfgCopy := globalChaosInst.cfg
-		globalChaosMu.RUnlock()
-		if ch, err := startChaosProxyInstanceWithMode(cfgCopy, "direct", "loopback-sse", true, true); err == nil {
-			defer ch.stop()
-			streamProxy = ch.listenURL
-		}
-	}
-
-	_ = proxyURL
-	_ = allowLoopback
-	_ = insecureTLS
-	tr := &http.Transport{DisableKeepAlives: true}
-	if streamProxy != "" {
-		if pu, err := url.Parse(streamProxy); err == nil {
-			tr.Proxy = http.ProxyURL(pu)
-		}
-	}
-	defer tr.CloseIdleConnections()
-	cli := &http.Client{Transport: tr, Timeout: time.Duration(req.TimeoutSec) * time.Second}
-
-	for attempt := 0; attempt < out.Attempted; attempt++ {
-		if ctx.Err() != nil {
-			break
-		}
-		var okAttempt bool
-		for retry := 0; retry < 3; retry++ {
-			hReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, sseSrv.URL+"/sse", nil)
-			resp, err := cli.Do(hReq)
-			if err != nil {
-				continue
-			}
-			n, rErr := io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
-			out.TotalBytes += n
-			if rErr == nil && n >= totalWant {
-				okAttempt = true
-				if retry > 0 {
-					out.RetryRecovered++
-				}
-				break
-			}
-			out.MidStreamDrops++
-		}
-		if okAttempt {
-			out.Completed++
-		}
-	}
-	out.DurationMs = time.Since(started).Milliseconds()
-	if out.DurationMs > 0 && out.TotalBytes > 0 {
-		out.BandwidthKBps = math.Round((float64(out.TotalBytes)/1024.0)/(float64(out.DurationMs)/1000.0)*10) / 10
+	if len(warmVals) > 0 {
+		out.WarmTTFB = computeLatencyStats(warmVals)
 	}
 	return out
 }
 
-func runLoopbackWSResilienceProbe(ctx context.Context, req NetLabBenchRequest) NetLabWSSummary {
-	out := NetLabWSSummary{Tested: true}
-	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	var mu sync.Mutex
-	dropOnce := req.UseChaos && (req.Chaos.WSDropEverySec > 0 || req.Chaos.DropMidStreamPct > 0 || req.Chaos.DropPreHeaderPct > 0)
-	var dropped bool
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := up.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		for {
-			mt, msg, err := conn.ReadMessage()
-			if err != nil {
-				return
+func executeTimedGET(ctx context.Context, cli *http.Client, targetURL string, timeout time.Duration) (tcpMs, tlsMs, ttfbMs, status int, proto string, protoMajor int, err error) {
+	var tcpStart, tlsStart, reqStart time.Time
+	trace := &httptrace.ClientTrace{
+		ConnectStart: func(_, _ string) { tcpStart = time.Now() },
+		ConnectDone: func(_, _ string, e error) {
+			if e == nil && !tcpStart.IsZero() {
+				tcpMs = int(time.Since(tcpStart).Milliseconds())
 			}
-			if req.UseChaos && req.Chaos.LatencyMs > 0 {
-				d := time.Duration(minInt(req.Chaos.LatencyMs, 400)) * time.Millisecond
-				if req.Chaos.JitterMs > 0 {
-					d += time.Duration(chaosRandIntn(minInt(req.Chaos.JitterMs, 250)+1)) * time.Millisecond
-				}
-				if !sleepContext(r.Context(), d) {
-					return
-				}
+		},
+		TLSHandshakeStart: func() { tlsStart = time.Now() },
+		TLSHandshakeDone: func(_ tls.ConnectionState, e error) {
+			if e == nil && !tlsStart.IsZero() {
+				tlsMs = int(time.Since(tlsStart).Milliseconds())
 			}
-			mu.Lock()
-			shouldDrop := dropOnce && !dropped && strings.Contains(string(msg), "ping-2")
-			if shouldDrop {
-				dropped = true
+		},
+		GotFirstResponseByte: func() {
+			if !reqStart.IsZero() {
+				ttfbMs = int(time.Since(reqStart).Milliseconds())
 			}
-			mu.Unlock()
-			if shouldDrop {
-				_ = conn.Close()
-				return
-			}
-			_ = conn.WriteMessage(mt, msg)
-		}
-	}))
-	defer srv.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	t0 := time.Now()
-	dialer := websocket.Dialer{HandshakeTimeout: 4 * time.Second}
-	conn, _, err := dialer.DialContext(ctx, wsURL, nil)
-	if err != nil {
-		out.Error = err.Error()
-		return out
+		},
 	}
-	out.HandshakeMs = int(time.Since(t0).Milliseconds())
-
-	rtts := make([]int, 0, 4)
-	for i := 0; i < 4; i++ {
-		pt := time.Now()
-		_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
-		wErr := conn.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf("ping-%d", i)))
-		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-		_, _, rErr := conn.ReadMessage()
-		if wErr != nil || rErr != nil {
-			out.SimulatedDrops++
-			_ = conn.Close()
-			rcStart := time.Now()
-			conn2, _, dErr := dialer.DialContext(ctx, wsURL, nil)
-			if dErr != nil {
-				out.Error = dErr.Error()
-				return out
-			}
-			conn = conn2
-			out.ReconnectOk = true
-			out.ReconnectMs = int(time.Since(rcStart).Milliseconds())
-			continue
-		}
-		rtts = append(rtts, int(time.Since(pt).Milliseconds()))
+	sCtx, cancel := context.WithTimeout(httptrace.WithClientTrace(ctx, trace), timeout)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(sCtx, http.MethodGet, targetURL, nil)
+	req.Header.Set("Cache-Control", "no-cache")
+	reqStart = time.Now()
+	resp, doErr := cli.Do(req)
+	if doErr != nil {
+		return 0, 0, 0, 0, "", 0, doErr
 	}
-	_ = conn.Close()
-	if !dropOnce {
-		out.ReconnectOk = true
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	if ttfbMs <= 0 {
+		ttfbMs = int(time.Since(reqStart).Milliseconds())
 	}
-	st := computeLatencyStats(rtts)
-	out.PingP50Ms = st.P50Ms
-	out.PingJitterMs = st.JitterMs
-	return out
+	return tcpMs, tlsMs, ttfbMs, resp.StatusCode, resp.Proto, resp.ProtoMajor, nil
 }

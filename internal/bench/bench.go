@@ -96,9 +96,47 @@ func MeasureTLS(ctx context.Context, host string, port int, cfg *tls.Config) (*f
 	return roundMs(time.Since(start)), alpn, ""
 }
 
-// IsSyntheticFakeIP reports whether ip4 is commonly returned by TUN fake-IP resolvers (198.18.x, 198.19.x, 127.x).
+// ClassifyFakeIP inspects an IP string and reports whether it belongs to a known TUN/proxy Fake-IP pool,
+// DNS-poisoning sinkhole, loopback, CGNAT, or RFC1918 private range rather than a real public internet endpoint.
+func ClassifyFakeIP(ipStr string) (bool, string) {
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	if ip == nil {
+		return false, ""
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		switch {
+		case ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19):
+			return true, "rfc2544_fake_ip_198_18"
+		case ip4[0] == 192 && ip4[1] == 19:
+			return true, "custom_fake_ip_192_19"
+		case ip4[0] == 28:
+			return true, "surge_fake_ip_28"
+		case ip4[0] == 10 && ip4[1] == 10 && ip4[2] == 34:
+			return true, "dns_poison_10_10_34"
+		case ip4[0] == 127:
+			return true, "loopback_127"
+		case ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127:
+			return true, "cgnat_fake_ip_100_64"
+		case ip4[0] == 0:
+			return true, "unspecified_0"
+		case ip4[0] >= 240:
+			return true, "reserved_240"
+		case ip4[0] == 169 && ip4[1] == 254:
+			return true, "link_local_169_254"
+		case ip4[0] == 10 || (ip4[0] == 172 && ip4[1] >= 16 && ip4[1] <= 31) || (ip4[0] == 192 && ip4[1] == 168):
+			return true, "rfc1918_private"
+		}
+		return false, ""
+	}
+	if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsPrivate() {
+		return true, "non_public_ipv6"
+	}
+	return false, ""
+}
+
+// IsSyntheticFakeIP reports whether ip4 is a synthetic TUN/proxy Fake-IP, DNS poison IP, or sub-millisecond local intercept.
 func IsSyntheticFakeIP(ip4 string, tcpMs *float64) bool {
-	if strings.HasPrefix(ip4, "198.18.") || strings.HasPrefix(ip4, "198.19.") || strings.HasPrefix(ip4, "127.") {
+	if isFake, _ := ClassifyFakeIP(ip4); isFake {
 		return true
 	}
 	return tcpMs != nil && *tcpMs < 1.0

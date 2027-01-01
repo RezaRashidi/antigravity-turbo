@@ -16,8 +16,9 @@ func checkPhysicalDefaultRoute(nic physicalNICInfo) (bool, string) {
 		if ok, gw := parseLinuxProcRoute(string(raw)); ok {
 			return true, gw
 		}
-		// If /proc/net/route exists and has zero non-TUN default routes, verify via UDP socket fallback only when TUN is active.
-		if nic.IPv4 == nil {
+		// If /proc/net/route exists and has zero non-TUN default routes, confirm the physical NIC
+		// actually has carrier/operstate up (avoiding false positives from TUN default routes when Wi-Fi is off).
+		if nic.IPv4 == nil || !linuxNICCarrierUp(nic.IfName) {
 			return false, ""
 		}
 	}
@@ -29,6 +30,25 @@ func checkPhysicalDefaultRoute(nic physicalNICInfo) (bool, string) {
 		}
 	}
 	return false, ""
+}
+
+func linuxNICCarrierUp(ifName string) bool {
+	name := strings.TrimSpace(ifName)
+	if name == "" || strings.Contains(name, "/") || strings.Contains(name, "..") {
+		return false
+	}
+	if b, err := os.ReadFile("/sys/class/net/" + name + "/carrier"); err == nil {
+		if strings.TrimSpace(string(b)) == "0" {
+			return false
+		}
+	}
+	if b, err := os.ReadFile("/sys/class/net/" + name + "/operstate"); err == nil {
+		st := strings.ToLower(strings.TrimSpace(string(b)))
+		if st == "down" || st == "notpresent" || st == "lowerlayerdown" {
+			return false
+		}
+	}
+	return true
 }
 
 func parseLinuxProcRoute(content string) (bool, string) {

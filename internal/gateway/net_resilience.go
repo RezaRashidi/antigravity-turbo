@@ -85,6 +85,10 @@ func isRetryableNetworkErr(reqCtx context.Context, err error) bool {
 		strings.Contains(low, "wsarecv") ||
 		strings.Contains(low, "wsasend") ||
 		strings.Contains(low, "connection refused") ||
+		strings.Contains(low, "connection reset") ||
+		strings.Contains(low, "broken pipe") ||
+		strings.Contains(low, "no route to host") ||
+		strings.Contains(low, "host is unreachable") ||
 		strings.Contains(low, "network is unreachable") ||
 		strings.Contains(low, "no such host")
 }

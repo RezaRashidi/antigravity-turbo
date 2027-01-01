@@ -56,7 +56,7 @@ func probeDirectWAN(ctx context.Context, nic physicalNICInfo, tunActive bool) (b
 	run("tls_8888", func(c context.Context) bool {
 		return checkDirectIPTLS(c, nic, "8.8.8.8:443", "8.8.8.8")
 	})
-	if tunActive && nic.GatewayIP != "" {
+	if nic.GatewayIP != "" {
 		run("lan_gw_dns", func(c context.Context) bool {
 			return checkGatewayNXDomainWAN(c, nic.GatewayIP)
 		})

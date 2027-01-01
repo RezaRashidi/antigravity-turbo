@@ -157,9 +157,8 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 				if r.Context().Err() == nil {
 					d.recordProxyRuntimeFailure(0, err.Error())
 				}
-				if !d.isOfflineDiagState() {
-					d.pool.MarkCooldown(strings.ToLower(acctEmail), 15*time.Second)
-				}
+				// Never mark the primary account on cooldown for a transport/network/VPN outage —
+				// otherwise the next turn after connectivity returns will wrongly jump to a secondary account.
 				abortReason = err.Error()
 				return false, false, err
 			}
@@ -238,8 +237,8 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 					}
 				} else if resp.StatusCode == http.StatusServiceUnavailable {
 					decision.Cooldown = 3 * time.Second
-				} else if resp.StatusCode == http.StatusForbidden && accounts.IsUpstreamProxyOrEdgeBlock(resp.StatusCode, errRaw) {
-					d.recordProxyRuntimeFailure(resp.StatusCode, "HTTP 403 (IP/VPN blocked)")
+				} else if (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusBadRequest) && accounts.IsUpstreamProxyOrEdgeBlock(resp.StatusCode, errRaw) {
+					d.recordProxyRuntimeFailure(http.StatusForbidden, "HTTP 403 (IP/VPN blocked)")
 					decision.Retryable = false
 				} else if candIsOwnedGoogle && cand.Email != "" && resp.StatusCode < 500 {
 					accDec := accounts.ClassifyGoogleHTTPStatus(resp.StatusCode, errRaw)
@@ -415,7 +414,9 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 				if wd != nil && wd.Reason() != "" {
 					abortReason = wd.Reason()
 					logGatewayStall(r.Context(), meta.CascadeID, meta.Model, acctEmail, abortReason, d.activeStreamCount())
-					d.pool.MarkCooldown(strings.ToLower(acctEmail), 15*time.Second)
+					if !d.isOfflineDiagState() {
+						d.pool.MarkCooldown(strings.ToLower(acctEmail), 15*time.Second)
+					}
 					finishStream(abortReason)
 					return false, false, fmt.Errorf("%s", abortReason)
 				}
@@ -435,8 +436,8 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 						}
 					}
 					logGatewayDialOrProxyError(r.Context(), r.URL.Path, acctEmail, meta.Model, meta.CascadeID, readErr)
-					if !d.isOfflineDiagState() {
-						d.pool.MarkCooldown(strings.ToLower(acctEmail), 15*time.Second)
+					if r.Context().Err() == nil {
+						d.recordProxyRuntimeFailure(0, readErr.Error())
 					}
 					finishStream(abortReason)
 					return false, false, readErr

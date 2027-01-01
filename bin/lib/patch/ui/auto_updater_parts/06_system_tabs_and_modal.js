@@ -677,32 +677,6 @@ function renderNetworkTab(turboState, nodes) {
             setNetBusy(false);
         }
     });
-    const resilientOn = Boolean(cfg.resilientNetwork);
-    const resilientBtn = domEl('button', {
-        className: resilientOn ? 'tb-btn' : 'tb-btn sec',
-        type: 'button',
-        text: resilientOn ? 'Poor-Network Mode: ON' : 'Poor-Network Mode: OFF',
-    });
-    resilientBtn.addEventListener('click', async () => {
-        setNetBusy(true);
-        resilientBtn.disabled = true;
-        try {
-            const nextRes = !resilientOn;
-            const r = await postTurbo('proxy', {
-                mode: cfg.mode || 'auto',
-                protocol: cfg.protocol || '',
-                url: cfg.url || '',
-                resilientNetwork: nextRes,
-            });
-            await handleProxyResult(r, nextRes
-                ? 'Poor-Network Mode enabled (patient retries, extended timeouts & WS grace)'
-                : 'Poor-Network Mode disabled');
-        } finally {
-            resilientBtn.disabled = false;
-            setNetBusy(false);
-        }
-    });
-    modesRow.appendChild(resilientBtn);
     card.appendChild(modesRow);
     card.appendChild(domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [urlIn, saveBtn, scanBtn]));
     if (Array.isArray(net.candidates) && net.candidates.length > 0) {

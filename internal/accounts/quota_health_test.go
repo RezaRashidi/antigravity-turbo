@@ -3,6 +3,7 @@ package accounts
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -939,8 +940,17 @@ func TestEdgeHTML403DoesNotPoisonAccountAndClearsTransientHTTPError(t *testing.T
 	if !IsUpstreamProxyOrEdgeBlock(http.StatusForbidden, []byte(html403)) {
 		t.Fatal("expected IsUpstreamProxyOrEdgeBlock=true for Google Edge HTML 403")
 	}
+	if !IsUpstreamProxyOrEdgeBlock(http.StatusForbidden, []byte(`{"error":{"code":403,"message":"Your location is not eligible for this service at this time. Detected location: IR."}}`)) {
+		t.Fatal("expected IsUpstreamProxyOrEdgeBlock=true for JSON 403 geo-block")
+	}
+	if !IsUpstreamProxyOrEdgeBlock(http.StatusBadRequest, []byte(`{"error":{"code":400,"message":"User location is not supported for the API use."}}`)) {
+		t.Fatal("expected IsUpstreamProxyOrEdgeBlock=true for JSON 400 geo-block")
+	}
 	if IsUpstreamProxyOrEdgeBlock(http.StatusForbidden, []byte(`{"error":{"status":"PERMISSION_DENIED","message":"Terms of Service violation"}}`)) {
 		t.Fatal("expected IsUpstreamProxyOrEdgeBlock=false for JSON TOS_VIOLATION")
+	}
+	if !isTransientRefreshTransportErr(io.EOF) || isTransientRefreshTransportErr(errors.New("invalid_grant")) {
+		t.Fatal("unexpected isTransientRefreshTransportErr classification")
 	}
 
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {

@@ -283,7 +283,7 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 					return
 				}
 				var upErr *UpstreamHTTPError
-				if errors.As(aErr, &upErr) && upErr.Decision.Retryable {
+				if !d.isOfflineDiagState() && !isNetworkTransportFailoverBlocker(aErr) && errors.As(aErr, &upErr) && upErr.Decision.Retryable {
 					d.pool.MarkCooldown(acctRef.ID, upErr.Decision.Cooldown)
 					continue
 				}
@@ -347,6 +347,9 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 		lastErr = gErr
 		if i == 0 {
 			primaryErr = gErr
+		}
+		if d.isOfflineDiagState() || isNetworkTransportFailoverBlocker(gErr) {
+			break
 		}
 	}
 	if lastErr != nil {

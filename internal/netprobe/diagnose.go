@@ -102,8 +102,12 @@ func isFakeOrLinkLocalIP(ip net.IP) bool {
 		return true
 	}
 	if ip4 := ip.To4(); ip4 != nil {
-		// Reject RFC 2544 / Clash / Sing-box TUN Fake-IP range (198.18.0.0/15).
-		if ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {
+		// Reject known TUN Fake-IP pools (198.18.0.0/15, 192.19.0.0/16, 28.0.0.0/8)
+		// and DNS sinkhole range (10.10.34.0/24) without rejecting normal LAN RFC1918 NICs.
+		if (ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19)) ||
+			(ip4[0] == 192 && ip4[1] == 19) ||
+			ip4[0] == 28 ||
+			(ip4[0] == 10 && ip4[1] == 10 && ip4[2] == 34) {
 			return true
 		}
 	}
@@ -130,7 +134,7 @@ func inspectPhysicalLAN() physicalNICInfo {
 	}
 	var chosen physicalNICInfo
 	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagRunning == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
 		if isVirtualNonPhysicalInterface(iface.Name) {

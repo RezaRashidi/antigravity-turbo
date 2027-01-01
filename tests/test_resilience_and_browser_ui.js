@@ -37,6 +37,27 @@ test('stall_guard pauses recovery when networkOffline and installs App WebSocket
 
     const online = evaluate({ ...base, networkOffline: false });
     assert.equal(online.action, 'trigger');
+
+    // Active streaming chunk (even 0 output tokens during thinking) or recent transcript write MUST wait (never auto-Continue).
+    const activeThink = evaluate({ ...base, isStreaming: true, liveOutputTokens: 0, lastChunkAtMs: 185000 });
+    assert.equal(activeThink.action, 'wait');
+    const activeTool = evaluate({ ...base, isStreaming: false, lastTranscriptMtimeMs: 175000 });
+    assert.equal(activeTool.action, 'wait');
+    const aliveSub = evaluate({ ...base, hasAliveSubagent: true });
+    assert.equal(aliveSub.action, 'blocked_subagent');
+
+    // Real Go watchdog abort codes must trigger postRouterStuck cleanly.
+    const wdStuck = evaluate({
+        ...base,
+        lastProgressAtMs: 180000,
+        routerAbortReason: 'stream_idle_stall',
+        routerAbortAtMs: 185000,
+    });
+    assert.equal(wdStuck.action, 'trigger');
+
+    // Network recovery must NEVER bypass evaluation/countdown with blind executeStopAndContinue(null).
+    assert.ok(!src.includes('void executeStopAndContinue(null)'), 'waitingForNetwork recovery must re-evaluate instead of calling executeStopAndContinue(null) blindly');
+    assert.match(src, /resumedDom \|\| resumedStream \|\| subAlive/);
 });
 
 test('vpn_banner formatDiagCopy distinguishes ISP outage from VPN tunnel and proxy port failures', () => {
@@ -65,11 +86,15 @@ test('vpn_banner formatDiagCopy distinguishes ISP outage from VPN tunnel and pro
     assert.match(directBlocked.title, /VPN Off/i);
 });
 
-test('network settings tab exposes Poor-Network Mode toggle and diagnostic state', () => {
-    const src = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_parts/06_system_tabs_and_modal.js'), 'utf8');
-    assert.match(src, /resilientNetwork/);
-    assert.match(src, /Poor-Network Mode/);
-    assert.match(src, /diagState/);
+test('network settings tab exposes single unified Poor-Network Mode toggle and diagnostic state', () => {
+    const sysTab = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_parts/06_system_tabs_and_modal.js'), 'utf8');
+    const netLab = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_parts/07_network_lab.js'), 'utf8');
+    assert.match(sysTab, /diagState/);
+    assert.match(sysTab, /renderNetworkLabSection\(nodes, cfg\)/);
+    assert.ok(!sysTab.includes('Poor-Network Mode'), '06_system_tabs_and_modal.js must NOT render a duplicate Poor-Network Mode button');
+    const toggleMatches = netLab.match(/data-netlab-poor-network-toggle/g) || [];
+    assert.equal(toggleMatches.length, 1, '07_network_lab.js must expose exactly one Poor-Network Mode toggle');
+    assert.ok(!netLab.includes("'Poor-Network Mode',\n                'Raises default timeouts"), 'Advanced Resilience Tuning drawer must not duplicate Poor-Network Mode switch');
 });
 
 test('server_browser_panel and share_app_hook enforce pure-DOM native YAc host mode, Element Picker, and strict WCV security', () => {
@@ -216,10 +241,22 @@ test('network lab panel is pure-DOM, renders guided UX with descriptions, runs b
         durationMs: 4200,
         routeLabel: 'Chaos[iran_weak_vpn] -> Auto',
         usedChaos: true,
-        http2: { samples: 4, succeeded: 4, successRatePct: 100, tcp: { p50Ms: 1, p95Ms: 1, maxMs: 2 }, tls: { p50Ms: 130, p95Ms: 140, maxMs: 145 }, ttfb: { p50Ms: 1200, p95Ms: 1900, jitterMs: 310 } },
+        dns: {
+            targetHost: 'daily-cloudcode-pa.googleapis.com',
+            systemIp: '192.19.2.103',
+            realIp: '142.250.180.14',
+            dohProvider: 'Cloudflare DoH',
+            dohMs: 42,
+            fakeIpDetected: true,
+            localProxyHop: true,
+            estimatedRealRttMs: 310,
+            fakeIpReasons: ['System DNS returned synthetic/non-public IP 192.19.2.103 (custom_fake_ip_192_19)'],
+        },
+        http2: { samples: 4, succeeded: 4, successRatePct: 100, negotiatedProto: 'HTTP/2.0', tcpLocalHop: true, estimatedRttMs: 310, tcp: { p50Ms: 1, p95Ms: 1, maxMs: 2 }, tls: { p50Ms: 621, p95Ms: 630, maxMs: 635 }, ttfb: { p50Ms: 1200, p95Ms: 1900, jitterMs: 310 }, warmTtfb: { p50Ms: 320 } },
         http1: { samples: 4, succeeded: 4, successRatePct: 100, ttfb: { p50Ms: 1150, p95Ms: 1800, jitterMs: 280 } },
-        stream: { attempted: 3, completed: 3, midStreamDrops: 1, retryRecovered: 1, bandwidthKBps: 42.5 },
-        websocket: { tested: true, handshakeMs: 1, pingP50Ms: 320, pingJitterMs: 35, reconnectOk: true, reconnectMs: 8, simulatedDrops: 1 },
+        chatProbe: { tested: true, postBytes: 12288, postUploadMs: 480, postStatus: 401, postProto: 'HTTP/2.0', postOk: true },
+        stream: { mode: 'real_vpn', targetHost: 'speed.cloudflare.com', attempted: 2, completed: 2, midStreamDrops: 1, retryRecovered: 1, bandwidthKBps: 420.5, chunkJitterMs: 18 },
+        websocket: { tested: true, mode: 'real_vpn', reachable: false, skippedReason: 'Public WSS echo unreachable or blocked by active proxy', handshakeMs: 0, pingP50Ms: 0, pingJitterMs: 0, reconnectOk: false, reconnectMs: 0, simulatedDrops: 0 },
         recommendation: {
             score: 58,
             grade: 'Unstable',
@@ -299,17 +336,34 @@ test('network lab panel is pure-DOM, renders guided UX with descriptions, runs b
     assert.match(expandedTxt, /Max wait for AI response headers/);
     assert.match(expandedTxt, /Disables HTTP\/2 multiplexing/);
 
-    // Run Chaos Stress Test & verify score, metric descriptions, findings, and 1-click Apply.
+    // Expand Test Options drawer -> verify opt-in Live AI Chat Stream Probe defaults to OFF.
+    const optsDrawerBtn = findNode({ attrs: {}, children: currentNodes }, (n) => n.tagName === 'BUTTON' && collectText(n).includes('Test Options'));
+    assert.ok(optsDrawerBtn, 'missing Test Options drawer button');
+    await optsDrawerBtn.click();
+    const liveAISwitch = findNode({ attrs: {}, children: currentNodes }, (n) => n.attrs?.role === 'switch' && (n.attrs?.['aria-label'] || '').includes('Include Live AI Chat Stream Probe'));
+    assert.ok(liveAISwitch, 'missing opt-in Include Live AI Chat Stream Probe switch');
+    assert.equal(liveAISwitch.getAttribute('aria-checked'), 'false', 'Live AI Chat Stream Probe must default to OFF');
+
+    // Run Chaos Stress Test & verify Fake-IP DNS card, Local Hop TCP, Chat POST, Real Stream, honest WS Skipped, score & 1-click Apply.
     const runBtn = findNode({ attrs: {}, children: currentNodes }, (n) => n.attrs?.['data-netlab-run'] === '1');
     assert.ok(runBtn, 'missing Run Network Test button');
     await runBtn.click();
     assert.equal(posted[0].ep, 'net-lab/run');
     assert.equal(posted[0].body.useChaos, true);
+    assert.equal(posted[0].body.includeLiveAIChat, false);
 
     const resultTxt = collectText({ children: currentNodes });
     assert.match(resultTxt, /58\/100/);
     assert.match(resultTxt, /Unstable/);
-    assert.match(resultTxt, /Socket connect time/);
+    assert.match(resultTxt, /Fake-IP Detected/);
+    assert.match(resultTxt, /192\.19\.2\.103/);
+    assert.match(resultTxt, /142\.250\.180\.14/);
+    assert.match(resultTxt, /Real RTT \(Est\.\)/);
+    assert.match(resultTxt, /~320 ms/);
+    assert.match(resultTxt, /via warm keep-alive · local TCP hop 1ms/);
+    assert.match(resultTxt, /Chat POST \(MTU\)/);
+    assert.match(resultTxt, /Stream \(Real VPN\)/);
+    assert.match(resultTxt, /Blocked \/ Skipped/);
     assert.match(resultTxt, /Auto-Diagnosis/);
     assert.match(resultTxt, /Apply Recommended Settings/);
 
@@ -319,5 +373,13 @@ test('network lab panel is pure-DOM, renders guided UX with descriptions, runs b
     assert.equal(posted[1].ep, 'net-lab/tuning');
     assert.equal(posted[1].body.resilientNetwork, true);
     assert.equal(posted[1].body.tuning.maxRetries, 4);
+
+    // Unified Poor-Network Mode switch saves immediately via net-lab/tuning.
+    const poorNetBox = findNode({ attrs: {}, children: currentNodes }, (n) => n.attrs?.['data-netlab-poor-network-toggle'] === '1');
+    assert.ok(poorNetBox, 'missing unified Poor-Network Mode toggle container');
+    const poorNetSwitch = findNode(poorNetBox, (n) => n.attrs?.role === 'switch');
+    assert.ok(poorNetSwitch, 'missing unified Poor-Network Mode switch');
+    await poorNetSwitch.click();
+    assert.equal(posted[2].ep, 'net-lab/tuning');
     ctx.stopNetLabPoll();
 });

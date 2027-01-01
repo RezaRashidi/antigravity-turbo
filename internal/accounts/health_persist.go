@@ -344,19 +344,29 @@ func isUnhealthyExpired(until string, now time.Time) bool {
 }
 
 // IsUpstreamProxyOrEdgeBlock reports whether an HTTP response is a Google Edge / IP-level
-// HTML 403 block (e.g. VPN off or blocked egress IP) rather than an account-specific error.
+// HTML or JSON Geo-Block (e.g. VPN off or blocked egress IP) rather than an account-specific error.
 func IsUpstreamProxyOrEdgeBlock(status int, body []byte) bool {
-	if status != http.StatusForbidden {
+	if status != http.StatusForbidden && status != http.StatusBadRequest {
 		return false
 	}
 	low := strings.ToLower(strings.TrimSpace(string(body)))
 	if low == "" {
-		return true
+		return status == http.StatusForbidden
 	}
 	if strings.Contains(low, "tos_violation") || strings.Contains(low, "terms of service") ||
 		strings.Contains(low, "validation_required") || strings.Contains(low, "subscription_required") ||
 		strings.Contains(low, "no_license") || strings.Contains(low, "insufficient_scope") ||
 		strings.Contains(low, "access_token_scope_insufficient") {
+		return false
+	}
+	// JSON geo-restriction messages returned by Google CloudCode/AiCode when exit IP is in an unsupported region.
+	if strings.Contains(low, "your location is not eligible") ||
+		strings.Contains(low, "user location is not supported") ||
+		strings.Contains(low, "detected location:") ||
+		strings.Contains(low, "unsupported_location") {
+		return true
+	}
+	if status != http.StatusForbidden {
 		return false
 	}
 	return strings.HasPrefix(low, "<!doctype") || strings.HasPrefix(low, "<html") ||

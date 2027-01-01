@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -118,7 +119,7 @@ func logGatewayStall(ctx context.Context, cascadeID, model, acctEmail, reason st
 }
 
 func logGatewayDialOrProxyError(ctx context.Context, reqPath, acctEmail, model, cascadeID string, err error) {
-	if err == nil {
+	if err == nil || errors.Is(err, context.Canceled) {
 		return
 	}
 	corrID := CorrelationIDFromContext(ctx)

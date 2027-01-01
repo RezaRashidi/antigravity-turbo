@@ -85,6 +85,7 @@ type DaemonServer struct {
 	lastTunSig         string
 	lastNetWall        time.Time
 	lastStatusReset    time.Time
+	lastRecoveryProbe  time.Time
 	probeInFlight      bool
 	ginHandler         http.Handler
 	ginOnce            sync.Once

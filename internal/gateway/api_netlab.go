@@ -223,7 +223,7 @@ func (d *DaemonServer) handleNetLabRun(w http.ResponseWriter, r *http.Request) {
 	}
 	netLabRunning = true
 	netLabStep = 1
-	netLabStepsTotal = 3
+	netLabStepsTotal = 4
 	netLabStage = "Initializing network stress test..."
 	netLabRunMu.Unlock()
 	defer func() {
@@ -235,7 +235,7 @@ func (d *DaemonServer) handleNetLabRun(w http.ResponseWriter, r *http.Request) {
 		netLabRunMu.Unlock()
 	}()
 
-	bCtx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	bCtx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 	report := d.runNetworkLabBenchmark(bCtx, req)
 

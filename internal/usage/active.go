@@ -21,6 +21,13 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 	var liveCopy *ActiveStreamState
 	var activeStreamCount int
 	var activeStreamsSummary []map[string]any
+	var liveOutBytes, liveThinkBytes, maxLastChunkMs int64
+	activeStreamCIDs := make(map[string]bool, len(s.cascadeStreams))
+	for scid, sids := range s.cascadeStreams {
+		if len(sids) > 0 {
+			activeStreamCIDs[scid] = true
+		}
+	}
 	nowMs := time.Now().UnixMilli()
 	if cid != "" {
 		ids := s.cascadeStreams[cid]
@@ -29,6 +36,13 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 			if lv := s.activeStreams[sid]; lv != nil {
 				cp := *lv
 				liveCopy = &cp
+				liveOutBytes += lv.OutBytes
+				liveThinkBytes += lv.ThinkBytes
+				if lv.LastChunkMs > maxLastChunkMs {
+					maxLastChunkMs = lv.LastChunkMs
+				} else if lv.StartMs > maxLastChunkMs && maxLastChunkMs == 0 {
+					maxLastChunkMs = lv.StartMs
+				}
 				activeStreamsSummary = append(activeStreamsSummary, map[string]any{
 					"streamId":  lv.StreamID,
 					"account":   lv.Account,
@@ -45,6 +59,11 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 			if lv != nil {
 				cp := *lv
 				liveCopy = &cp
+				liveOutBytes += lv.OutBytes
+				liveThinkBytes += lv.ThinkBytes
+				if lv.LastChunkMs > maxLastChunkMs {
+					maxLastChunkMs = lv.LastChunkMs
+				}
 				activeStreamsSummary = append(activeStreamsSummary, map[string]any{
 					"streamId":  lv.StreamID,
 					"cascadeId": lv.CascadeID,
@@ -217,6 +236,27 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 		buckets = scanned.Buckets
 	}
 	subagents := resolveBrainSubagents(brainDirPath(), cid, scannedSnap, bindings)
+	var lastTranscriptMtimeMs int64
+	if scanned != nil && scanned.MtimeMs > lastTranscriptMtimeMs {
+		lastTranscriptMtimeMs = scanned.MtimeMs
+	}
+	hasAliveSubagent := false
+	for _, sa := range subagents {
+		if activeStreamCIDs[sa.SubagentID] || isAliveSubagentState(sa.State) {
+			hasAliveSubagent = true
+		}
+		if ss := scannedSnap[sa.SubagentID]; ss != nil && ss.MtimeMs > lastTranscriptMtimeMs {
+			lastTranscriptMtimeMs = ss.MtimeMs
+		}
+	}
+	liveOutputTokens := int((liveOutBytes + liveThinkBytes + 3) / 4)
+	watchdogExtendedMs := 0
+	if activeStreamCount > 1 {
+		watchdogExtendedMs = (activeStreamCount - 1) * 15000
+		if watchdogExtendedMs > 45000 {
+			watchdogExtendedMs = 45000
+		}
+	}
 	bd := BuildSessionBreakdowns(turnsList, buckets, account, model, metaMap, memTurns, subagents)
 	totalTokens := inpTok + cacheTok + outTok
 	if totalTokens == 0 && bd.TotalTokens > 0 {
@@ -287,6 +327,13 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 		"models":                  bd.Models,
 		"turnsList":               trimTurnsSubStepsForActive(turnsList, 35),
 		"lastAbortReason":         lastAbort,
+		"liveOutputBytes":         liveOutBytes,
+		"liveThinkingBytes":       liveThinkBytes,
+		"liveOutputTokens":        liveOutputTokens,
+		"lastChunkAtMs":           maxLastChunkMs,
+		"lastTranscriptMtimeMs":   lastTranscriptMtimeMs,
+		"hasAliveSubagent":        hasAliveSubagent,
+		"watchdogExtendedMs":      watchdogExtendedMs,
 	}
 	if live != nil {
 		out["streamPhase"] = live.Phase
@@ -297,4 +344,13 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 		out["activeStreamCount"] = 0
 	}
 	return out
+}
+
+func isAliveSubagentState(state string) bool {
+	switch strings.ToUpper(strings.TrimSpace(state)) {
+	case "RUNNING", "IN_PROGRESS", "WORKING", "STARTING", "QUEUED", "ACTIVE", "PENDING":
+		return true
+	default:
+		return false
+	}
 }
