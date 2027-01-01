@@ -155,10 +155,11 @@ func TestMobileHeaderHub_TwoRowComposer_ImmutableCaching_AndSWStaticCache(t *tes
 		t.Fatalf("expected immutable Cache-Control for versioned icon, got %q", cc)
 	}
 
-	// 2. HTML head injects main.js preload & Server Mode lazy-loads auto_updater.js via Mobile Hub JS
+	// 2. HTML head injects cache-busted main.js preload & Server Mode lazy-loads auto_updater.js via Mobile Hub JS
 	san := sanitizeHTMLHeadForBrowser(`<html><head><title>Test</title><script src="/main.js?v=99440909"></script></head><body></body></html>`, nil)
-	if !strings.Contains(san, `rel="preload" as="script" href="/main.js?v=99440909"`) {
-		t.Fatalf("expected main.js preload link in sanitized HTML, got: %s", san)
+	wantMain := `/main.js?v=99440909-` + suiteAssetBundleVersion()
+	if !strings.Contains(san, `src="`+wantMain+`"`) || !strings.Contains(san, `rel="preload" as="script" href="`+wantMain+`"`) {
+		t.Fatalf("expected cache-busted main.js src & preload %q in sanitized HTML, got: %s", wantMain, san)
 	}
 	srvInj := buildGuestHTMLInjection(nil, true, true, "")
 	for _, want := range []string{

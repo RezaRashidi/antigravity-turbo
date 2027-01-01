@@ -167,6 +167,90 @@ func fetchWCVBridgeFrame(ctx context.Context, info WCVBridgeInfo, tabKey string,
 	}, resp.StatusCode, nil
 }
 
+// patchSendUserCascadePayload mutates a SendUserCascadeMessage JSON object in-place when
+// a live Electron WCV bridge is active on the server so stale browser tabs never disable
+// built-in Electron WebView browser or omit senderWindowId.
+func (s *Server) patchSendUserCascadePayload(pl map[string]any) bool {
+	if pl == nil {
+		return false
+	}
+	info, ok := s.resolveWCVBridge()
+	if !ok {
+		return false
+	}
+	changed := false
+	if info.HubWindowID != "" {
+		if cur, _ := pl["senderWindowId"].(string); strings.TrimSpace(cur) == "" {
+			pl["senderWindowId"] = info.HubWindowID
+			changed = true
+		}
+	}
+	if cc, ok := pl["cascadeConfig"].(map[string]any); ok && cc != nil {
+		if pc, ok := cc["plannerConfig"].(map[string]any); ok && pc != nil {
+			if tc, ok := pc["toolConfig"].(map[string]any); ok && tc != nil {
+				if ab, ok := tc["antigravityBrowser"].(map[string]any); ok && ab != nil {
+					if v, exists := ab["enableBrowserSubagentWebview"]; exists {
+						if b, isBool := v.(bool); isBool && !b {
+							delete(ab, "enableBrowserSubagentWebview")
+							if len(ab) == 0 {
+								delete(tc, "antigravityBrowser")
+							}
+							changed = true
+						}
+					}
+				}
+			}
+		}
+	}
+	return changed
+}
+
+// patchServerBrowserWSFrame ensures Server Mode SendUserCascadeMessage WebSocket frames never
+// accidentally disable built-in Electron WebView browser or omit senderWindowId when a live
+// Electron WCV bridge is active (even if the client browser cached an older main.js bundle).
+func (s *Server) patchServerBrowserWSFrame(payload []byte) []byte {
+	if !bytes.Contains(payload, []byte("SendUserCascadeMessage")) {
+		return payload
+	}
+	var msg map[string]any
+	if err := json.Unmarshal(payload, &msg); err != nil || msg == nil {
+		return payload
+	}
+	if strVal, _ := msg["type"].(string); strVal != "start" {
+		return payload
+	}
+	proc, _ := msg["procedure"].(string)
+	if !strings.HasSuffix(proc, "/SendUserCascadeMessage") {
+		return payload
+	}
+	pl, ok := msg["payload"].(map[string]any)
+	if !ok || !s.patchSendUserCascadePayload(pl) {
+		return payload
+	}
+	patched, err := json.Marshal(msg)
+	if err != nil {
+		return payload
+	}
+	return patched
+}
+
+// patchServerBrowserHTTPBody applies the same built-in WebView browser guard to HTTP JSON
+// SendUserCascadeMessage requests in Server Mode (Connect HTTP fallback when WebSocket is bypassed).
+func (s *Server) patchServerBrowserHTTPBody(contentType string, body []byte) []byte {
+	if !strings.Contains(strings.ToLower(contentType), "json") || len(body) == 0 {
+		return body
+	}
+	var pl map[string]any
+	if err := json.Unmarshal(body, &pl); err != nil || !s.patchSendUserCascadePayload(pl) {
+		return body
+	}
+	patched, err := json.Marshal(pl)
+	if err != nil {
+		return body
+	}
+	return patched
+}
+
 // handleBrowserStatusAPI reports live Electron WebContentsView bridge status to authenticated Server Mode clients only.
 func (s *Server) handleBrowserStatusAPI(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()

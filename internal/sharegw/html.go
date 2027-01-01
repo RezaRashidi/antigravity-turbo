@@ -38,9 +38,15 @@ func sanitizeHTMLHeadForBrowser(htmlTxt string, entry *ShareEntry) string {
 		out = strings.Replace(out, "</head>", iconTag+"\n</head>", 1)
 	}
 	out = reMetaTitle.ReplaceAllString(out, "<title>"+html.EscapeString(title)+"</title>")
-	if m := reMainJSSrc.FindStringSubmatch(out); len(m) == 2 && strings.Contains(out, "</head>") {
-		preload := `<link rel="preload" as="script" href="` + html.EscapeString(m[1]) + `" />`
-		out = strings.Replace(out, "</head>", preload+"\n</head>", 1)
+	if m := reMainJSSrc.FindStringSubmatch(out); len(m) == 2 {
+		// Append suite asset version to /main.js?v=... so Server Mode browsers and SW cache
+		// automatically bust stale DevUI main.js bundles whenever Turbo mainjspatch updates.
+		verMain := m[1] + "-" + suiteAssetBundleVersion()
+		out = strings.Replace(out, m[1], verMain, 1)
+		if strings.Contains(out, "</head>") {
+			preload := `<link rel="preload" as="script" href="` + html.EscapeString(verMain) + `" />`
+			out = strings.Replace(out, "</head>", preload+"\n</head>", 1)
+		}
 	}
 	if entry != nil && entry.Scope != "full" {
 		out = reHTMLCsrf.ReplaceAllString(out, `"csrfToken":"guest-proxy-session"`)

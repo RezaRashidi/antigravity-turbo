@@ -363,6 +363,9 @@ func (s *Server) bridgeWebSocketWithUpstream(clientConn, upConn *websocket.Conn,
 				writeClientClose(websocket.ClosePolicyViolation, "session expired or revoked")
 				return
 			}
+			if mt == websocket.TextMessage {
+				payload = s.patchServerBrowserWSFrame(payload)
+			}
 		} else {
 			if curEntry, ok := s.isShareStillValid(entry.Token); !ok {
 				writeClientClose(websocket.ClosePolicyViolation, "share expired or revoked")

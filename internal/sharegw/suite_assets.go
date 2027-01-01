@@ -434,7 +434,7 @@ var (
 func suiteAssetBundleVersion() string {
 	suiteAssetVerOnce.Do(func() {
 		h := sha256.New()
-		for _, p := range []string{"bin/lib/patch/ui/styles.css", "bin/lib/patch/ui/mobile_server.css", "bin/lib/patch/patch_versions.json"} {
+		for _, p := range []string{"bin/lib/patch/ui/styles.css", "bin/lib/patch/ui/mobile_server.css", "bin/lib/patch/ui/server_browser_panel.js", "bin/lib/patch/patch_versions.json"} {
 			if raw, err := suiteassets.PatchFS.ReadFile(p); err == nil {
 				_, _ = h.Write(raw)
 			}

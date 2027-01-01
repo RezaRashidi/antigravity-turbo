@@ -171,7 +171,9 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 	isRPC := isConnectRPCPath(effectivePath)
 	isGetOrHead := strings.EqualFold(r.Method, http.MethodGet) || strings.EqualFold(r.Method, http.MethodHead)
 	isWS := websocket.IsWebSocketUpgrade(r)
-	needsBodyBuffer := (entry != nil && entry.Scope != "full") || (isRPC && isGetOrHead)
+	isServerSendMsg := entry == nil && isRPC && !isGetOrHead && strings.HasSuffix(effectivePath, "/SendUserCascadeMessage") &&
+		strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "json")
+	needsBodyBuffer := (entry != nil && entry.Scope != "full") || (isRPC && isGetOrHead) || isServerSendMsg
 	var bodyBuf []byte
 	var hasBufferedBody bool
 	if needsBodyBuffer && r.Body != nil {
@@ -180,6 +182,9 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 		if err != nil || len(bodyBuf) > maxRPCBodyBytes {
 			http.Error(w, `{"error":"Payload too large"}`, http.StatusRequestEntityTooLarge)
 			return
+		}
+		if isServerSendMsg {
+			bodyBuf = s.patchServerBrowserHTTPBody(r.Header.Get("Content-Type"), bodyBuf)
 		}
 		hasBufferedBody = true
 	}

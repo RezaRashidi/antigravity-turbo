@@ -266,6 +266,43 @@ func TestServerBrowserEndpointsGuestIsolationAndWSSStream(t *testing.T) {
 	}
 }
 
+func TestPatchServerBrowserWSFrameAndHTTPBody(t *testing.T) {
+	srv := NewServer(DefaultConfig())
+	rawWS := `{"streamId":"s1","type":"start","procedure":"/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage","payload":{"cascadeId":"c1","cascadeConfig":{"plannerConfig":{"toolConfig":{"antigravityBrowser":{"enableBrowserSubagentWebview":false}}}}}}`
+
+	// When WCV bridge is offline, payload must remain untouched.
+	if got := string(srv.patchServerBrowserWSFrame([]byte(rawWS))); got != rawWS {
+		t.Fatalf("expected untouched frame when WCV bridge offline, got %s", got)
+	}
+
+	// Register live Electron WCV bridge with hubWindowId.
+	srv.RegisterWCV(WCVBridgeInfo{Port: 45123, Token: "0123456789abcdef0123456789abcdef", PID: os.Getpid(), HubWindowID: "win-hub-42"})
+	patchedWS := srv.patchServerBrowserWSFrame([]byte(rawWS))
+	var out map[string]any
+	if err := json.Unmarshal(patchedWS, &out); err != nil {
+		t.Fatalf("invalid patched WS JSON: %v", err)
+	}
+	pl, _ := out["payload"].(map[string]any)
+	if pl["senderWindowId"] != "win-hub-42" {
+		t.Fatalf("expected senderWindowId=win-hub-42 injected, got %v", pl)
+	}
+	tc := pl["cascadeConfig"].(map[string]any)["plannerConfig"].(map[string]any)["toolConfig"].(map[string]any)
+	if _, stillHas := tc["antigravityBrowser"]; stillHas {
+		t.Fatalf("expected enableBrowserSubagentWebview=false stripped from toolConfig, got %v", tc)
+	}
+
+	// HTTP JSON Connect fallback receives the same rewrite.
+	rawHTTP := `{"cascadeId":"c1","cascadeConfig":{"plannerConfig":{"toolConfig":{"antigravityBrowser":{"enableBrowserSubagentWebview":false}}}}}`
+	patchedHTTP := srv.patchServerBrowserHTTPBody("application/json", []byte(rawHTTP))
+	var httpOut map[string]any
+	if err := json.Unmarshal(patchedHTTP, &httpOut); err != nil {
+		t.Fatalf("invalid patched HTTP JSON: %v", err)
+	}
+	if httpOut["senderWindowId"] != "win-hub-42" {
+		t.Fatalf("expected HTTP senderWindowId=win-hub-42, got %v", httpOut)
+	}
+}
+
 func strVal(v any) string {
 	s, _ := v.(string)
 	return s

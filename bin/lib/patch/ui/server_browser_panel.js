@@ -7,7 +7,7 @@
     'use strict';
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
     if (window.__AGY_SERVER_BROWSER_PANEL_MOUNTED__) return;
-    const gw = window.__ANTIGRAVITY_SHARE_GATEWAY__;
+    const gw = window.__AGY_SHARE_GATEWAY_CONFIG__ || window.__ANTIGRAVITY_SHARE_GATEWAY__;
     if (!gw || !gw.isServerSession) return;
     window.__AGY_SERVER_BROWSER_PANEL_MOUNTED__ = true;
 

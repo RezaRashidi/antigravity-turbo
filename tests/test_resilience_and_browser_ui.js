@@ -75,6 +75,7 @@ test('network settings tab exposes Poor-Network Mode toggle and diagnostic state
 test('server_browser_panel and share_app_hook enforce pure-DOM rendering and strict WCV token/URL security', () => {
     const panel = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/server_browser_panel.js'), 'utf8');
     assert.ok(!panel.includes('.innerHTML'), 'server_browser_panel.js must remain Pure-DOM with zero innerHTML');
+    assert.match(panel, /__AGY_SHARE_GATEWAY_CONFIG__/);
     assert.match(panel, /\/_suite\/browser-status/);
     assert.match(panel, /\/_suite\/browser-stream-ws/);
     assert.match(panel, /createImageBitmap/);
