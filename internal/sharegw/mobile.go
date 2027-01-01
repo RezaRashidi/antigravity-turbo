@@ -21,6 +21,9 @@ func buildMobileShellJS() string {
         localStorage.removeItem('agy_push_sub_ep');
         localStorage.removeItem('agy_push_vapid_tag');
       } catch(_) {}
+      try {
+        if (typeof window.__AGY_CLEAR_RPC_CACHE__ === 'function') window.__AGY_CLEAR_RPC_CACHE__();
+      } catch(_) {}
     } catch(_) {}
   }
   function rgbToHex(r, g, b) {

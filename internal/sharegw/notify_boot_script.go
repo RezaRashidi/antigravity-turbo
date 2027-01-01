@@ -54,15 +54,27 @@ func buildInlineBootSkeletonHTML() string {
 		`<script>(function(){try{var ov=document.getElementById('agy-boot-splash');var t=localStorage.getItem('agy_pwa_theme')||localStorage.getItem('agy_turbo_theme')||'';var bg=localStorage.getItem('agy_pwa_bg')||'';if(!t&&window.matchMedia)t=window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';if(ov&&(t==='light'||t==='dark'))ov.setAttribute('data-theme',t);if(ov&&bg&&/^#[0-9a-fA-F]{6}$/.test(bg))ov.style.background=bg;var col=(bg&&/^#[0-9a-fA-F]{6}$/.test(bg))?bg:(t==='dark'?'#121317':'#ffffff');var m=document.getElementById('agy-theme-color')||document.querySelector('meta[name="theme-color"]');if(m&&m.getAttribute('content')!==col)m.setAttribute('content',col);}catch(_){}})();</script>`
 }
 
-// buildBootSplashJS coordinates fade-out of the inline boot skeleton once #root mounts cleanly.
+// buildBootSplashJS coordinates fade-out of the inline boot skeleton once #root mounts meaningful UI.
 func buildBootSplashJS() string {
 	return `
 (function(){
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
+  function hasMeaningfulUI(root) {
+    if (!root || root.childElementCount === 0) return false;
+    try {
+      if (root.querySelector('textarea, [contenteditable="true"], [data-testid="conversation-row-sidebar"], [data-testid="onboarding-switch-to-auth-code"], [data-testid="onboarding-copy-sign-in-link"], [data-testid="onboarding-auth-code-panel"]')) {
+        return true;
+      }
+      var txt = (root.textContent || '').replace(/\s+/g, ' ').trim();
+      return txt.length > 60;
+    } catch(_) {
+      return root.childElementCount > 0;
+    }
+  }
   function attachSplash() {
     var root = document.getElementById('root');
     var ov = document.getElementById('agy-boot-splash');
-    if (root && root.childElementCount > 0) {
+    if (hasMeaningfulUI(root)) {
       if (ov) { try { ov.remove(); } catch(_) {} }
       var st0 = document.getElementById('agy-boot-splash-css');
       if (st0) { try { st0.remove(); } catch(_) {} }
@@ -70,9 +82,15 @@ func buildBootSplashJS() string {
     }
     if (!ov) return;
     var cleared = false;
+    var obs = null;
+    var chkTid = null;
+    var maxTid = null;
     function done() {
       if (cleared) return;
       cleared = true;
+      if (obs) { try { obs.disconnect(); } catch(_) {} obs = null; }
+      if (chkTid) { clearTimeout(chkTid); chkTid = null; }
+      if (maxTid) { clearTimeout(maxTid); maxTid = null; }
       ov.style.opacity = '0';
       setTimeout(function(){
         try { ov.remove(); } catch(_) {}
@@ -80,13 +98,18 @@ func buildBootSplashJS() string {
         if (st) { try { st.remove(); } catch(_) {} }
       }, 160);
     }
-    if (root && typeof MutationObserver !== 'undefined') {
-      var obs = new MutationObserver(function(){
-        if (root.childElementCount > 0) { obs.disconnect(); done(); }
-      });
-      obs.observe(root, { childList: true });
+    function scheduleCheck() {
+      if (cleared || chkTid) return;
+      chkTid = setTimeout(function(){
+        chkTid = null;
+        if (hasMeaningfulUI(root)) done();
+      }, 50);
     }
-    setTimeout(done, 7000);
+    if (root && typeof MutationObserver !== 'undefined') {
+      obs = new MutationObserver(scheduleCheck);
+      obs.observe(root, { childList: true, subtree: true });
+    }
+    maxTid = setTimeout(done, 5500);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', attachSplash, { once: true });
   else attachSplash();

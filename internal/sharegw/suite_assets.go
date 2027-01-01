@@ -214,7 +214,7 @@ func (s *Server) ServeSuiteAsset(w http.ResponseWriter, r *http.Request, entry S
 		}
 		return serveCachedSuiteBytes(w, r, p, "static", "text/javascript; charset=utf-8", cc, func() ([]byte, bool) {
 			autoURL := "/_suite/auto_updater.js?v=" + suiteAssetBundleVersion()
-			out := "'use strict';\n" + buildMobileShellJS() + "\n;\n" + buildServerNotificationJS() + "\n;\n" + buildMobileHeaderHubJS(autoURL)
+			out := "'use strict';\n" + buildWSClientCacheJS() + "\n;\n" + buildMobileShellJS() + "\n;\n" + buildServerNotificationJS() + "\n;\n" + buildMobileHeaderHubJS(autoURL)
 			return []byte(out), true
 		})
 

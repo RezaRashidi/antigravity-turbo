@@ -3,6 +3,7 @@ package sharegw
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -350,4 +351,57 @@ func (s *Server) serveServerWebSocket(w http.ResponseWriter, r *http.Request, si
 	s.registerLiveWS(conn, nil, sid, ip, ua, true)
 	srvEntry := ShareEntry{Scope: "full", Interactive: true, AllowFiles: true, AllowFileWrite: true, AllowCommands: true, AllowShare: true}
 	s.bridgeWebSocketWithUpstream(conn, upConn, r, ls, srvEntry, true, true, sid)
+}
+
+func (s *Server) bridgeGuestWebSocket(clientConn *websocket.Conn, r *http.Request, ls LSAuthInfo, entry ShareEntry, allowFiles bool) {
+	upConn, ls, err := s.dialLSWebSocketWithFallback(r, ls)
+	if err != nil || upConn == nil {
+		_ = clientConn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "upstream unavailable"), time.Now().Add(time.Second))
+		return
+	}
+	s.bridgeWebSocketWithUpstream(clientConn, upConn, r, ls, entry, allowFiles, false, "")
+}
+
+func (s *Server) bridgeServerWebSocket(clientConn *websocket.Conn, r *http.Request, ls LSAuthInfo, sid string) {
+	upConn, ls, err := s.dialLSWebSocketWithFallback(r, ls)
+	if err != nil || upConn == nil {
+		_ = clientConn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "upstream unavailable"), time.Now().Add(time.Second))
+		return
+	}
+	srvEntry := ShareEntry{Scope: "full", Interactive: true, AllowFiles: true, AllowFileWrite: true, AllowCommands: true, AllowShare: true}
+	s.bridgeWebSocketWithUpstream(clientConn, upConn, r, ls, srvEntry, true, true, sid)
+}
+
+func dialLSWebSocket(r *http.Request, ls LSAuthInfo, upPath string) (*websocket.Conn, error) {
+	var lastErr error
+	subproto := strings.TrimSpace(r.Header.Get("Sec-WebSocket-Protocol"))
+	var subprotos []string
+	if subproto != "" {
+		cleanProto := strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(subproto)
+		for _, p := range strings.Split(cleanProto, ",") {
+			if tp := strings.TrimSpace(p); tp != "" {
+				subprotos = append(subprotos, tp)
+			}
+		}
+	}
+	for _, sc := range getLSSchemeOrder(ls.Port) {
+		wsScheme, httpOrig := "ws", "http"
+		if sc == "https" {
+			wsScheme, httpOrig = "wss", "https"
+		}
+		dialer := websocket.Dialer{
+			TLSClientConfig:  &tls.Config{InsecureSkipVerify: true},
+			HandshakeTimeout: 8 * time.Second,
+			Subprotocols:     subprotos,
+		}
+		hdr := buildUpstreamWSHeaders(r, httpOrig, ls)
+		u := fmt.Sprintf("%s://127.0.0.1:%d%s", wsScheme, ls.Port, upPath)
+		upConn, _, err := dialer.DialContext(r.Context(), u, hdr)
+		if err == nil {
+			setLSSchemeCached(ls.Port, sc)
+			return upConn, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
 }

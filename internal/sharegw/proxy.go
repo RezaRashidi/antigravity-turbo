@@ -369,6 +369,7 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 						svJS, _ := json.Marshal(shellVer)
 						avJS, _ := json.Marshal(assetVer)
 						inject = "<script>window.__AGY_SHELL_VER__=" + string(svJS) + ";window.__AGY_ASSET_VER__=" + string(avJS) + ";</script>\n" + inject
+						txt = makeServerBootNonBlocking(txt)
 					}
 					if strings.Contains(txt, "</head>") {
 						txt = strings.Replace(txt, "</head>", inject+"\n</head>", 1)

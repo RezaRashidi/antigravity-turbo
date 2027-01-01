@@ -11,12 +11,48 @@ import (
 )
 
 var (
-	reIconLink     = regexp.MustCompile(`(?i)<link\b(?:[^>"']|"[^"]*"|'[^']*')*\brel=["'](?:shortcut\s+)?icon["'](?:[^>"']|"[^"]*"|'[^']*')*/?>`)
-	reViewportMeta = regexp.MustCompile(`(?i)<meta\b(?:[^>"']|"[^"]*"|'[^']*')*\bname=["']viewport["'](?:[^>"']|"[^"]*"|'[^']*')*/?>`)
-	reHTMLCsrf     = regexp.MustCompile(`"?csrfToken"?\s*:\s*"[^"]+"`)
-	reMetaTitle    = regexp.MustCompile(`(?is)<title>[^<]*</title>`)
-	reMainJSSrc    = regexp.MustCompile(`(?i)\bsrc=["'](/main\.js\?v=[a-zA-Z0-9._-]+)["']`)
+	reIconLink        = regexp.MustCompile(`(?i)<link\b(?:[^>"']|"[^"]*"|'[^']*')*\brel=["'](?:shortcut\s+)?icon["'](?:[^>"']|"[^"]*"|'[^']*')*/?>`)
+	reViewportMeta    = regexp.MustCompile(`(?i)<meta\b(?:[^>"']|"[^"]*"|'[^']*')*\bname=["']viewport["'](?:[^>"']|"[^"]*"|'[^']*')*/?>`)
+	reHTMLCsrf        = regexp.MustCompile(`"?csrfToken"?\s*:\s*"[^"]+"`)
+	reMetaTitle       = regexp.MustCompile(`(?is)<title>[^<]*</title>`)
+	reMainJSSrc       = regexp.MustCompile(`(?i)\bsrc=["'](/main\.js\?v=[a-zA-Z0-9._-]+)["']`)
+	reMainJSScriptTag = regexp.MustCompile(`(?i)<script\b([^>]*)\bsrc=["'](/main\.js\?v=[a-zA-Z0-9._-]+)["']([^>]*)>\s*</script>`)
+	reGoogleFontsLink = regexp.MustCompile(`(?i)<link\b([^>]*\brel=["']stylesheet["'][^>]*\bhref=["']https://fonts\.googleapis\.com/[^"']+["'][^>]*)>`)
 )
+
+// makeServerBootNonBlocking ensures Server Mode paints #agy-boot-splash on Frame 1 (~100ms)
+// before main.js executes (avoiding 1-3s blank screen on mobile) and prevents Google Fonts
+// stylesheets from render-blocking when VPN latency spikes.
+func makeServerBootNonBlocking(htmlTxt string) string {
+	out := htmlTxt
+	fontsPatched := false
+	out = reGoogleFontsLink.ReplaceAllStringFunc(out, func(tag string) string {
+		low := strings.ToLower(tag)
+		if strings.Contains(low, "media=") {
+			return tag
+		}
+		fontsPatched = true
+		return strings.Replace(tag, "<link", `<link media="print" data-agy-async-css="1"`, 1)
+	})
+	if fontsPatched && strings.Contains(out, "</head>") {
+		fontAct := `<script>(function(){try{var ls=document.querySelectorAll('link[data-agy-async-css]');for(var i=0;i<ls.length;i++){(function(l){if(l.sheet){l.media='all';return;}l.addEventListener('load',function(){l.media='all';},{once:true});setTimeout(function(){l.media='all';},2500);})(ls[i]);}}catch(_){}})();</script>`
+		out = strings.Replace(out, "</head>", fontAct+"\n</head>", 1)
+	}
+	out = reMainJSScriptTag.ReplaceAllStringFunc(out, func(tag string) string {
+		m := reMainJSScriptTag.FindStringSubmatch(tag)
+		if len(m) < 4 {
+			return tag
+		}
+		attrs := strings.ToLower(m[1] + " " + m[3])
+		srcJSON, _ := json.Marshal(m[2])
+		modLine := ""
+		if strings.Contains(attrs, `type="module"`) || strings.Contains(attrs, `type='module'`) {
+			modLine = "s.type='module';"
+		}
+		return `<script data-agy-main-loader="1">(function(){var done=false;function go(){if(done)return;done=true;var s=document.createElement('script');s.src=` + string(srcJSON) + `;` + modLine + `s.async=false;(document.body||document.documentElement).appendChild(s);}if(typeof requestAnimationFrame==='function'){requestAnimationFrame(function(){setTimeout(go,0);});}setTimeout(go,80);})();</script>`
+	})
+	return out
+}
 
 func sanitizeHTMLHeadForBrowser(htmlTxt string, entry *ShareEntry) string {
 	title := "Antigravity"

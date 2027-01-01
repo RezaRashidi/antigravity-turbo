@@ -1,9 +1,7 @@
 package sharegw
 
 import (
-	"crypto/tls"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -154,59 +152,6 @@ func (s *Server) isServerSessionStillValid(sid, clientIP, uaHash string) bool {
 	return true
 }
 
-func (s *Server) bridgeGuestWebSocket(clientConn *websocket.Conn, r *http.Request, ls LSAuthInfo, entry ShareEntry, allowFiles bool) {
-	upConn, ls, err := s.dialLSWebSocketWithFallback(r, ls)
-	if err != nil || upConn == nil {
-		_ = clientConn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "upstream unavailable"), time.Now().Add(time.Second))
-		return
-	}
-	s.bridgeWebSocketWithUpstream(clientConn, upConn, r, ls, entry, allowFiles, false, "")
-}
-
-func (s *Server) bridgeServerWebSocket(clientConn *websocket.Conn, r *http.Request, ls LSAuthInfo, sid string) {
-	upConn, ls, err := s.dialLSWebSocketWithFallback(r, ls)
-	if err != nil || upConn == nil {
-		_ = clientConn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "upstream unavailable"), time.Now().Add(time.Second))
-		return
-	}
-	srvEntry := ShareEntry{Scope: "full", Interactive: true, AllowFiles: true, AllowFileWrite: true, AllowCommands: true, AllowShare: true}
-	s.bridgeWebSocketWithUpstream(clientConn, upConn, r, ls, srvEntry, true, true, sid)
-}
-
-func dialLSWebSocket(r *http.Request, ls LSAuthInfo, upPath string) (*websocket.Conn, error) {
-	var lastErr error
-	subproto := strings.TrimSpace(r.Header.Get("Sec-WebSocket-Protocol"))
-	var subprotos []string
-	if subproto != "" {
-		cleanProto := strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(subproto)
-		for _, p := range strings.Split(cleanProto, ",") {
-			if tp := strings.TrimSpace(p); tp != "" {
-				subprotos = append(subprotos, tp)
-			}
-		}
-	}
-	for _, sc := range getLSSchemeOrder(ls.Port) {
-		wsScheme, httpOrig := "ws", "http"
-		if sc == "https" {
-			wsScheme, httpOrig = "wss", "https"
-		}
-		dialer := websocket.Dialer{
-			TLSClientConfig:  &tls.Config{InsecureSkipVerify: true},
-			HandshakeTimeout: 8 * time.Second,
-			Subprotocols:     subprotos,
-		}
-		hdr := buildUpstreamWSHeaders(r, httpOrig, ls)
-		u := fmt.Sprintf("%s://127.0.0.1:%d%s", wsScheme, ls.Port, upPath)
-		upConn, _, err := dialer.DialContext(r.Context(), u, hdr)
-		if err == nil {
-			setLSSchemeCached(ls.Port, sc)
-			return upConn, nil
-		}
-		lastErr = err
-	}
-	return nil, lastErr
-}
-
 func (s *Server) bridgeWebSocketWithUpstream(clientConn, upConn *websocket.Conn, r *http.Request, ls LSAuthInfo, entry ShareEntry, allowFiles, isServer bool, serverSID string) {
 	if upConn == nil {
 		_ = clientConn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "upstream unavailable"), time.Now().Add(time.Second))
@@ -278,6 +223,10 @@ func (s *Server) bridgeWebSocketWithUpstream(clientConn, upConn *websocket.Conn,
 	}()
 
 	wf := NewWSFilter(30 * time.Second)
+	var srvCache *wsServerCache
+	if isServer {
+		srvCache = newWSServerCache()
+	}
 
 	allowedCID := entry.CascadeID
 	if allowedCID == "" {
@@ -337,6 +286,21 @@ func (s *Server) bridgeWebSocketWithUpstream(clientConn, upConn *websocket.Conn,
 				}
 				// Upstream -> Client frames are filtered by WSFilter (including 30s post-cancel grace).
 			}
+			if srvCache != nil && mt == websocket.TextMessage {
+				metaFrame, fwdData, drop := srvCache.TransformUpstreamFrame(payload)
+				if drop {
+					continue
+				}
+				if metaFrame != nil {
+					if wErr := writeClient(websocket.TextMessage, metaFrame); wErr != nil {
+						return
+					}
+				}
+				if fwdData == nil {
+					continue
+				}
+				payload = fwdData
+			}
 			if wErr := writeClient(mt, payload); wErr != nil {
 				return
 			}
@@ -366,6 +330,9 @@ func (s *Server) bridgeWebSocketWithUpstream(clientConn, upConn *websocket.Conn,
 				return
 			}
 			if mt == websocket.TextMessage {
+				if srvCache != nil {
+					payload = srvCache.InspectClientFrame(payload)
+				}
 				payload = s.patchServerBrowserWSFrame(payload)
 			}
 		} else {

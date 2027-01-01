@@ -298,6 +298,7 @@
         }
     });
 
+    let deferredConnectTimer = null;
     async function syncBrowserBridgeGlobals() {
         if (document.hidden) return;
         try {
@@ -307,7 +308,18 @@
             window.__AGY_WCV_BRIDGE_READY__ = Boolean(d.connected);
             if (d.hubWindowId) window.__AGY_HUB_WINDOW_ID__ = String(d.hubWindowId);
             if (Array.isArray(d.downloads)) emitDownloadSnapshot(d.downloads);
-            if (d.connected) stream.connect();
+            if (d.connected) {
+                const hasLiveTabs = (Number(d.tabCount) > 0) || (Array.isArray(d.tabs) && d.tabs.length > 0);
+                const uptimeMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : 6000;
+                if (stream.panes.size > 0 || hasLiveTabs || uptimeMs >= 5000) {
+                    stream.connect();
+                } else if (!deferredConnectTimer) {
+                    deferredConnectTimer = setTimeout(() => {
+                        deferredConnectTimer = null;
+                        if (!document.hidden && window.__AGY_WCV_BRIDGE_READY__) stream.connect();
+                    }, Math.max(500, 5000 - Math.round(uptimeMs)));
+                }
+            }
         } catch (_) {}
     }
 
@@ -315,6 +327,7 @@
     const bgSyncTimer = setInterval(syncBrowserBridgeGlobals, 20000);
     window.addEventListener('beforeunload', () => {
         clearInterval(bgSyncTimer);
+        clearTimeout(deferredConnectTimer);
         clearTimeout(stream.reconnectTimer);
         if (stream.ws) try { stream.ws.close(1000, 'page unload'); } catch (_) {}
     });
