@@ -108,16 +108,29 @@ func TestServerBrowserEndpointsGuestIsolationAndWSSStream(t *testing.T) {
 			w.Header().Set("Content-Type", "text/plain")
 			w.Header().Set("Content-Disposition", `attachment; filename="hello.txt"`)
 			_, _ = io.WriteString(w, "downloaded-content")
+		case "/wcv/clear-site-data":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"ok":true}`)
+		case "/wcv/stop-agent":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"ok":true,"stopped":true}`)
 		case "/wcv/frame":
 			mu.Lock()
 			u := curURL
 			mu.Unlock()
+			if r.URL.Query().Get("format") == "png" {
+				w.Header().Set("Content-Type", "image/png")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a})
+				return
+			}
 			w.Header().Set("Content-Type", "image/jpeg")
 			w.Header().Set("X-Wcv-Width", "800")
 			w.Header().Set("X-Wcv-Height", "600")
 			w.Header().Set("X-Wcv-Url", url.QueryEscape(u))
 			w.Header().Set("X-Wcv-Title", url.QueryEscape("Example Page"))
 			w.Header().Set("X-Wcv-Loading", "0")
+			w.Header().Set("X-Wcv-Security", "secure")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(fakeJPEG)
 		case "/wcv/navigate":
@@ -169,7 +182,7 @@ func TestServerBrowserEndpointsGuestIsolationAndWSSStream(t *testing.T) {
 		guestGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			srv.serveGatewayHTTP(w, r, mode)
 		}))
-		for _, ep := range []string{"/_suite/browser-status", "/_suite/browser-stream-ws", "/api/server/browser-status", "/api/server/browser-stream-ws", "/api/server/browser-downloads/file?id=dl-1", "/_suite/browser_panel.js"} {
+		for _, ep := range []string{"/_suite/browser-status", "/_suite/browser-stream-ws", "/api/server/browser-status", "/api/server/browser-stream-ws", "/api/server/browser-downloads/file?id=dl-1", "/api/server/browser-screenshot?tabKey=tab-1", "/api/server/browser-clear-site-data", "/api/server/browser-stop-agent", "/_suite/browser_panel.js"} {
 			req, _ := http.NewRequest(http.MethodGet, guestGW.URL+ep, nil)
 			req.AddCookie(&http.Cookie{Name: "agy_share_token", Value: tok})
 			res, err := http.DefaultClient.Do(req)
@@ -247,6 +260,31 @@ func TestServerBrowserEndpointsGuestIsolationAndWSSStream(t *testing.T) {
 	if dlRes.StatusCode != http.StatusOK || string(dlBody) != "downloaded-content" || !strings.Contains(dlRes.Header.Get("Content-Disposition"), "attachment") || dlRes.Header.Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("unexpected download response: code=%d body=%q hdr=%v", dlRes.StatusCode, string(dlBody), dlRes.Header)
 	}
+
+	// Verify Server Mode lossless PNG screenshot, clear-site-data (rejects file://), and stop-agent takeover endpoints.
+	ssRes, err := cli.Get(srvGW.URL + "/api/server/browser-screenshot?tabKey=tab-1")
+	if err != nil {
+		t.Fatalf("GET /api/server/browser-screenshot: %v", err)
+	}
+	ssBody, _ := io.ReadAll(ssRes.Body)
+	_ = ssRes.Body.Close()
+	if ssRes.StatusCode != http.StatusOK || ssRes.Header.Get("Content-Type") != "image/png" || len(ssBody) < 4 || ssBody[0] != 0x89 {
+		t.Fatalf("unexpected screenshot response: code=%d ct=%s len=%d", ssRes.StatusCode, ssRes.Header.Get("Content-Type"), len(ssBody))
+	}
+	badClearReq, _ := http.NewRequest(http.MethodPost, srvGW.URL+"/api/server/browser-clear-site-data", strings.NewReader(`{"tabKey":"tab-1","origin":"file:///etc/passwd"}`))
+	badClearReq.Header.Set("Origin", srvGW.URL)
+	badClearRes, _ := cli.Do(badClearReq)
+	if badClearRes == nil || badClearRes.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for disallowed origin in clear-site-data, got %v", badClearRes)
+	}
+	_ = badClearRes.Body.Close()
+	stopReq, _ := http.NewRequest(http.MethodPost, srvGW.URL+"/api/server/browser-stop-agent", strings.NewReader(`{"scopeId":"convo-1"}`))
+	stopReq.Header.Set("Origin", srvGW.URL)
+	stopRes, err := cli.Do(stopReq)
+	if err != nil || stopRes.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/server/browser-stop-agent failed: err=%v res=%v", err, stopRes)
+	}
+	_ = stopRes.Body.Close()
 
 	// 3. End-to-end authenticated WSS stream on /api/server/browser-stream-ws: tabs + binary JPEG frame + command guard + mouse input.
 	gwU, _ := url.Parse(srvGW.URL)

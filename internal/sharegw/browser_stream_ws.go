@@ -18,16 +18,33 @@ import (
 type browserStreamState struct {
 	mu             sync.Mutex
 	activeTab      string
+	streamedTab    string
 	quality        int
 	viewW          int
 	viewH          int
 	paused         bool
 	lastFrameHash  uint64
+	lastFrameSeq   int64
 	lastTabsSig    string
 	lastMetaSig    string
 	lastDLSig      string
 	knownAgentTabs map[string]bool
 	lastActMs      atomic.Int64
+}
+
+func (s *Server) setWCVStreamState(tabKey string, active bool, quality int) {
+	if tabKey == "" {
+		return
+	}
+	info, ok := s.resolveWCVBridge()
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	_, _, _ = callWCVBridgeJSON(ctx, info, http.MethodPost, "/wcv/stream-state", map[string]any{
+		"tabKey": tabKey, "active": active, "quality": quality,
+	})
+	cancel()
 }
 
 func (s *Server) serveServerBrowserStreamWS(w http.ResponseWriter, r *http.Request, sid string, cfg Config) {
@@ -87,6 +104,15 @@ func (s *Server) serveServerBrowserStreamWS(w http.ResponseWriter, r *http.Reque
 
 	st := &browserStreamState{quality: 68, viewW: 1280, viewH: 800}
 	st.lastActMs.Store(time.Now().UnixMilli())
+	defer func() {
+		st.mu.Lock()
+		prev := st.streamedTab
+		st.streamedTab = ""
+		st.mu.Unlock()
+		if prev != "" {
+			s.setWCVStreamState(prev, false, 0)
+		}
+	}()
 
 	pushTabs := func(ctx context.Context, force bool) {
 		info, ok := s.resolveWCVBridge()
@@ -193,15 +219,30 @@ func (s *Server) serveServerBrowserStreamWS(w http.ResponseWriter, r *http.Reque
 
 		for {
 			st.mu.Lock()
-			tab, q, wReq, hReq, isPaused := st.activeTab, st.quality, st.viewW, st.viewH, st.paused
+			tab, q, wReq, hReq, isPaused, sinceSeq, prevStreamed := st.activeTab, st.quality, st.viewW, st.viewH, st.paused, st.lastFrameSeq, st.streamedTab
+			wantStream := ""
+			if !isPaused && tab != "" {
+				wantStream = tab
+			}
+			if wantStream != prevStreamed {
+				st.streamedTab = wantStream
+			}
 			st.mu.Unlock()
+			if wantStream != prevStreamed {
+				if prevStreamed != "" {
+					s.setWCVStreamState(prevStreamed, false, 0)
+				}
+				if wantStream != "" {
+					s.setWCVStreamState(wantStream, true, q)
+				}
+			}
 
 			interval := 450 * time.Millisecond
 			if !isPaused && tab != "" {
 				if time.Since(time.UnixMilli(st.lastActMs.Load())) < 4*time.Second {
-					interval = 85 * time.Millisecond
+					interval = 90 * time.Millisecond
 				} else {
-					interval = 280 * time.Millisecond
+					interval = 260 * time.Millisecond
 				}
 			}
 			timer := time.NewTimer(interval)
@@ -236,31 +277,40 @@ func (s *Server) serveServerBrowserStreamWS(w http.ResponseWriter, r *http.Reque
 					continue
 				}
 				fCtx, fCancel := context.WithTimeout(context.Background(), 2*time.Second)
-				fr, code, fErr := fetchWCVBridgeFrame(fCtx, info, tab, q, wReq, hReq)
+				fr, code, fErr := fetchWCVBridgeFrame(fCtx, info, tab, q, wReq, hReq, sinceSeq)
 				fCancel()
-				if fErr != nil || code != http.StatusOK || len(fr.JPEG) == 0 {
+				if fErr != nil {
 					continue
 				}
-				if fr.Loading {
-					st.lastActMs.Store(time.Now().UnixMilli())
+				if fr.URL != "" {
+					if fr.Loading {
+						st.lastActMs.Store(time.Now().UnixMilli())
+					}
+					metaSig := fmt.Sprintf("%s|%s|%v|%v|%v|%s", fr.URL, fr.Title, fr.Loading, fr.CanGoBack, fr.CanGoForward, fr.SecurityLevel)
+					st.mu.Lock()
+					metaChanged := metaSig != st.lastMetaSig
+					if metaChanged {
+						st.lastMetaSig = metaSig
+					}
+					st.mu.Unlock()
+					if metaChanged {
+						_ = writeJSONMsg(map[string]any{
+							"type": "meta", "tabKey": tab, "url": fr.URL, "title": fr.Title,
+							"loading": fr.Loading, "canGoBack": fr.CanGoBack, "canGoForward": fr.CanGoForward,
+							"securityLevel": fr.SecurityLevel,
+						})
+					}
 				}
-				metaSig := fmt.Sprintf("%s|%s|%v|%v|%v", fr.URL, fr.Title, fr.Loading, fr.CanGoBack, fr.CanGoForward)
-				st.mu.Lock()
-				metaChanged := metaSig != st.lastMetaSig
-				if metaChanged {
-					st.lastMetaSig = metaSig
-				}
-				st.mu.Unlock()
-				if metaChanged {
-					_ = writeJSONMsg(map[string]any{
-						"type": "meta", "tabKey": tab, "url": fr.URL, "title": fr.Title,
-						"loading": fr.Loading, "canGoBack": fr.CanGoBack, "canGoForward": fr.CanGoForward,
-					})
+				if code != http.StatusOK || len(fr.JPEG) == 0 {
+					continue
 				}
 				h64 := fnv.New64a()
 				_, _ = h64.Write(fr.JPEG)
 				sum := h64.Sum64()
 				st.mu.Lock()
+				if fr.Seq > st.lastFrameSeq {
+					st.lastFrameSeq = fr.Seq
+				}
 				same := sum == st.lastFrameHash
 				if !same {
 					st.lastFrameHash = sum
@@ -290,175 +340,5 @@ func (s *Server) serveServerBrowserStreamWS(w http.ResponseWriter, r *http.Reque
 			continue
 		}
 		s.handleBrowserStreamCommand(cmd, st, writeJSONMsg, pushTabs)
-	}
-}
-
-func (s *Server) handleBrowserStreamCommand(cmd map[string]any, st *browserStreamState, writeJSONMsg func(any) error, pushTabs func(context.Context, bool)) {
-	typ, _ := cmd["type"].(string)
-	st.lastActMs.Store(time.Now().UnixMilli())
-	info, ok := s.resolveWCVBridge()
-	resolveTab := func() string {
-		if k, _ := cmd["tabKey"].(string); strings.TrimSpace(k) != "" {
-			return strings.TrimSpace(k)
-		}
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		return st.activeTab
-	}
-	switch typ {
-	case "pause":
-		p, _ := cmd["paused"].(bool)
-		st.mu.Lock()
-		st.paused = p
-		st.mu.Unlock()
-	case "quality":
-		qStr, _ := cmd["quality"].(string)
-		nextQ := 68
-		if qStr == "low" {
-			nextQ = 45
-		} else if qStr == "high" {
-			nextQ = 85
-		}
-		st.mu.Lock()
-		st.quality = nextQ
-		st.lastFrameHash = 0
-		st.mu.Unlock()
-	case "select":
-		if k, _ := cmd["tabKey"].(string); strings.TrimSpace(k) != "" {
-			st.mu.Lock()
-			st.activeTab = strings.TrimSpace(k)
-			st.lastFrameHash = 0
-			st.lastMetaSig = ""
-			st.mu.Unlock()
-		}
-	case "resize":
-		wNum, _ := cmd["width"].(float64)
-		hNum, _ := cmd["height"].(float64)
-		nw, nh := int(wNum), int(hNum)
-		if nw >= 240 && nw <= 2560 && nh >= 240 && nh <= 1600 {
-			st.mu.Lock()
-			st.viewW, st.viewH = nw, nh
-			tab := st.activeTab
-			st.lastFrameHash = 0
-			st.mu.Unlock()
-			if ok && tab != "" {
-				cCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				_, _, _ = callWCVBridgeJSON(cCtx, info, http.MethodPost, "/wcv/control", map[string]any{"tabKey": tab, "action": "resize", "width": nw, "height": nh})
-				cancel()
-			}
-		}
-	case "open":
-		if !ok {
-			_ = writeJSONMsg(map[string]any{"type": "error", "error": "Electron browser host is not running on the server"})
-			return
-		}
-		rawURL, _ := cmd["url"].(string)
-		if strings.TrimSpace(rawURL) == "" {
-			rawURL = "https://www.google.com"
-		}
-		if !isAllowedBrowserNavURL(rawURL) {
-			_ = writeJSONMsg(map[string]any{"type": "error", "error": "Only http:// and https:// URLs are allowed"})
-			return
-		}
-		st.mu.Lock()
-		nw, nh := st.viewW, st.viewH
-		st.mu.Unlock()
-		cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		code, raw, err := callWCVBridgeJSON(cCtx, info, http.MethodPost, "/wcv/open", map[string]any{"url": rawURL, "width": nw, "height": nh})
-		cancel()
-		if err == nil && code == http.StatusOK {
-			var res struct {
-				TabKey string `json:"tabKey"`
-			}
-			if json.Unmarshal(raw, &res) == nil && res.TabKey != "" {
-				st.mu.Lock()
-				st.activeTab = res.TabKey
-				st.lastFrameHash = 0
-				st.lastMetaSig = ""
-				st.mu.Unlock()
-			}
-		}
-		tCtx, tCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		pushTabs(tCtx, true)
-		tCancel()
-	case "close":
-		if !ok {
-			return
-		}
-		if k, _ := cmd["tabKey"].(string); strings.TrimSpace(k) != "" {
-			cCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_, _, _ = callWCVBridgeJSON(cCtx, info, http.MethodPost, "/wcv/close", map[string]any{"tabKey": strings.TrimSpace(k)})
-			cancel()
-			tCtx, tCancel := context.WithTimeout(context.Background(), 2*time.Second)
-			pushTabs(tCtx, true)
-			tCancel()
-		}
-	case "navigate":
-		if !ok {
-			return
-		}
-		rawURL, _ := cmd["url"].(string)
-		if !isAllowedBrowserNavURL(rawURL) {
-			_ = writeJSONMsg(map[string]any{"type": "error", "error": "Only http:// and https:// URLs are allowed"})
-			return
-		}
-		if tab := resolveTab(); tab != "" {
-			cCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-			_, _, _ = callWCVBridgeJSON(cCtx, info, http.MethodPost, "/wcv/navigate", map[string]any{"tabKey": tab, "url": rawURL})
-			cancel()
-		}
-	case "control":
-		if !ok {
-			return
-		}
-		act, _ := cmd["action"].(string)
-		if tab := resolveTab(); tab != "" && act != "" {
-			cCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_, _, _ = callWCVBridgeJSON(cCtx, info, http.MethodPost, "/wcv/control", map[string]any{"tabKey": tab, "action": act})
-			cancel()
-		}
-	case "input":
-		if !ok {
-			return
-		}
-		ev, _ := cmd["event"].(map[string]any)
-		if tab := resolveTab(); tab != "" && ev != nil {
-			cCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_, _, _ = callWCVBridgeJSON(cCtx, info, http.MethodPost, "/wcv/input", map[string]any{"tabKey": tab, "event": ev})
-			cancel()
-		}
-	case "inspect":
-		if !ok {
-			return
-		}
-		if tab := resolveTab(); tab != "" {
-			mode, _ := cmd["mode"].(string)
-			if mode != "pick" {
-				mode = "hover"
-			}
-			xNum, _ := cmd["x"].(float64)
-			yNum, _ := cmd["y"].(float64)
-			vwNum, _ := cmd["viewW"].(float64)
-			vhNum, _ := cmd["viewH"].(float64)
-			cCtx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
-			code, raw, err := callWCVBridgeJSON(cCtx, info, http.MethodPost, "/wcv/inspect", map[string]any{
-				"tabKey": tab, "mode": mode, "x": xNum, "y": yNum, "viewW": vwNum, "viewH": vhNum,
-			})
-			cancel()
-			if err == nil && code == http.StatusOK {
-				var res struct {
-					Element    any    `json:"element"`
-					PngDataUrl string `json:"pngDataUrl"`
-				}
-				if json.Unmarshal(raw, &res) == nil {
-					_ = writeJSONMsg(map[string]any{
-						"type":       "inspect_result",
-						"mode":       mode,
-						"element":    res.Element,
-						"pngDataUrl": res.PngDataUrl,
-					})
-				}
-			}
-		}
 	}
 }

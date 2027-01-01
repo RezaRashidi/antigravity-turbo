@@ -88,12 +88,26 @@ test('server_browser_panel and share_app_hook enforce pure-DOM native YAc host m
     assert.match(panel, /__AGY_SERVER_DOWNLOADS_API__/);
     assert.match(panel, /__AGY_AUTO_OPEN_BROWSER_PANE__/);
     assert.match(panel, /parseAgentTabKey/);
+    assert.match(panel, /mapDomKeyToElectron/);
+    assert.match(panel, /visibilitychange/);
+    assert.match(panel, /compositionend/);
+    assert.match(panel, /browser-screenshot/);
+    assert.match(panel, /browser-clear-site-data/);
+    assert.match(panel, /browser-stop-agent/);
 
     const keyMatch = panel.match(/function parseAgentTabKey\(tabKey\)\s*\{[\s\S]*?\n    \}/);
     assert.ok(keyMatch, 'missing parseAgentTabKey');
     const parseAgentTabKey = vm.runInContext(`(${keyMatch[0]})`, vm.createContext({}));
     assert.deepEqual({ ...parseAgentTabKey('builtin-browser:cc8b69ae:tab-1') }, { scopeId: 'cc8b69ae', tabId: 'tab-1' });
     assert.equal(parseAgentTabKey('server-browser:abc'), null);
+
+    const domKeyMatch = panel.match(/function mapDomKeyToElectron\(key\)\s*\{[\s\S]*?\n    \}/);
+    assert.ok(domKeyMatch, 'missing mapDomKeyToElectron');
+    const mapDomKeyToElectron = vm.runInContext(`(${domKeyMatch[0]})`, vm.createContext({}));
+    assert.equal(mapDomKeyToElectron('ArrowLeft'), 'Left');
+    assert.equal(mapDomKeyToElectron('ArrowDown'), 'Down');
+    assert.equal(mapDomKeyToElectron('Enter'), 'Return');
+    assert.equal(mapDomKeyToElectron(' '), 'Space');
 
     // Verify formatPickedElement escapes HTML/backticks and strips sensitive text cleanly.
     const fmtMatch = panel.match(/function formatPickedElement\(elem\)\s*\{[\s\S]*?\n    \}/);
@@ -123,7 +137,14 @@ test('server_browser_panel and share_app_hook enforce pure-DOM native YAc host m
     assert.match(hook, /\/wcv\/register-convo/);
     assert.match(hook, /\/wcv\/inspect/);
     assert.match(hook, /\/wcv\/downloads\/file/);
+    assert.match(hook, /\/wcv\/stream-state/);
+    assert.match(hook, /\/wcv\/clear-site-data/);
+    assert.match(hook, /\/wcv\/stop-agent/);
+    assert.match(hook, /persist:hub-browser-shared/);
+    assert.match(hook, /beginFrameSubscription/);
+    assert.match(hook, /setWindowOpenHandler/);
     assert.match(hook, /will-download/);
+    assert.ok(!/\.setBackgroundThrottling\s*\(\s*true\s*\)/.test(hook), 'must never throttle background JS/AI execution');
     assert.match(hook, /listHubWebContents/);
     assert.match(hook, /isBrowserTabWc/);
     assert.match(hook, /u\.protocol === 'http:' \|\| u\.protocol === 'https:'/);

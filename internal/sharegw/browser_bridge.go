@@ -195,23 +195,28 @@ func callWCVBridgeJSON(ctx context.Context, info WCVBridgeInfo, method, path str
 }
 
 type wcvFrameResp struct {
-	JPEG         []byte
-	Width        int
-	Height       int
-	URL          string
-	Title        string
-	Loading      bool
-	CanGoBack    bool
-	CanGoForward bool
+	JPEG          []byte
+	Width         int
+	Height        int
+	URL           string
+	Title         string
+	Loading       bool
+	CanGoBack     bool
+	CanGoForward  bool
+	SecurityLevel string
+	Seq           int64
 }
 
-func fetchWCVBridgeFrame(ctx context.Context, info WCVBridgeInfo, tabKey string, quality, width, height int) (wcvFrameResp, int, error) {
+func fetchWCVBridgeFrame(ctx context.Context, info WCVBridgeInfo, tabKey string, quality, width, height int, sinceSeq int64) (wcvFrameResp, int, error) {
 	q := url.Values{}
 	q.Set("tabKey", tabKey)
 	q.Set("q", strconv.Itoa(quality))
 	if width > 0 && height > 0 {
 		q.Set("w", strconv.Itoa(width))
 		q.Set("h", strconv.Itoa(height))
+	}
+	if sinceSeq > 0 {
+		q.Set("sinceSeq", strconv.FormatInt(sinceSeq, 10))
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/wcv/frame?%s", info.Port, q.Encode()), nil)
 	if err != nil {
@@ -223,27 +228,29 @@ func fetchWCVBridgeFrame(ctx context.Context, info WCVBridgeInfo, tabKey string,
 		return wcvFrameResp{}, 0, err
 	}
 	defer resp.Body.Close()
+	decTitle, _ := url.QueryUnescape(resp.Header.Get("X-Wcv-Title"))
+	decURL, _ := url.QueryUnescape(resp.Header.Get("X-Wcv-Url"))
+	seqVal, _ := strconv.ParseInt(resp.Header.Get("X-Wcv-Seq"), 10, 64)
+	baseMeta := wcvFrameResp{
+		URL:           decURL,
+		Title:         decTitle,
+		Loading:       resp.Header.Get("X-Wcv-Loading") == "1",
+		CanGoBack:     resp.Header.Get("X-Wcv-Back") == "1",
+		CanGoForward:  resp.Header.Get("X-Wcv-Forward") == "1",
+		SecurityLevel: resp.Header.Get("X-Wcv-Security"),
+		Seq:           seqVal,
+	}
 	if resp.StatusCode != http.StatusOK {
-		return wcvFrameResp{}, resp.StatusCode, nil
+		return baseMeta, resp.StatusCode, nil
 	}
 	raw, rErr := io.ReadAll(io.LimitReader(resp.Body, maxBrowserStreamFrameBytes))
 	if rErr != nil {
-		return wcvFrameResp{}, resp.StatusCode, rErr
+		return baseMeta, resp.StatusCode, rErr
 	}
-	wVal, _ := strconv.Atoi(resp.Header.Get("X-Wcv-Width"))
-	hVal, _ := strconv.Atoi(resp.Header.Get("X-Wcv-Height"))
-	decTitle, _ := url.QueryUnescape(resp.Header.Get("X-Wcv-Title"))
-	decURL, _ := url.QueryUnescape(resp.Header.Get("X-Wcv-Url"))
-	return wcvFrameResp{
-		JPEG:         raw,
-		Width:        wVal,
-		Height:       hVal,
-		URL:          decURL,
-		Title:        decTitle,
-		Loading:      resp.Header.Get("X-Wcv-Loading") == "1",
-		CanGoBack:    resp.Header.Get("X-Wcv-Back") == "1",
-		CanGoForward: resp.Header.Get("X-Wcv-Forward") == "1",
-	}, resp.StatusCode, nil
+	baseMeta.JPEG = raw
+	baseMeta.Width, _ = strconv.Atoi(resp.Header.Get("X-Wcv-Width"))
+	baseMeta.Height, _ = strconv.Atoi(resp.Header.Get("X-Wcv-Height"))
+	return baseMeta, resp.StatusCode, nil
 }
 
 // patchSendUserCascadePayload mutates a SendUserCascadeMessage JSON object in-place when
@@ -382,73 +389,4 @@ func (s *Server) handleBrowserStatusAPI(w http.ResponseWriter, r *http.Request) 
 		"tabs":            tabs,
 		"downloads":       downloads,
 	})
-}
-
-// handleBrowserDownloadsAPI proxies authenticated Server Mode browser download actions
-// (cancel and attachment download streaming) strictly to the loopback Electron WCV bridge.
-func (s *Server) handleBrowserDownloadsAPI(w http.ResponseWriter, r *http.Request, normPath string) {
-	info, ok := s.resolveWCVBridge()
-	if !ok {
-		http.Error(w, `{"error":"wcv_offline"}`, http.StatusServiceUnavailable)
-		return
-	}
-	switch {
-	case normPath == "/api/server/browser-downloads/cancel" && r.Method == http.MethodPost:
-		var body struct {
-			ID string `json:"id"`
-		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&body); err != nil || strings.TrimSpace(body.ID) == "" {
-			http.Error(w, `{"error":"invalid_download_id"}`, http.StatusBadRequest)
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-		code, raw, err := callWCVBridgeJSON(ctx, info, http.MethodPost, "/wcv/downloads/cancel", map[string]any{"id": strings.TrimSpace(body.ID)})
-		cancel()
-		if err != nil {
-			http.Error(w, `{"error":"wcv_error"}`, http.StatusBadGateway)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(code)
-		_, _ = w.Write(raw)
-	case normPath == "/api/server/browser-downloads/file" && r.Method == http.MethodGet:
-		id := strings.TrimSpace(r.URL.Query().Get("id"))
-		if id == "" || len(id) > 80 {
-			http.Error(w, `{"error":"invalid_download_id"}`, http.StatusBadRequest)
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/wcv/downloads/file?id=%s", info.Port, url.QueryEscape(id)), nil)
-		if err != nil {
-			http.Error(w, `{"error":"bad_request"}`, http.StatusInternalServerError)
-			return
-		}
-		req.Header.Set("X-Agy-Wcv-Token", info.Token)
-		resp, err := (&http.Client{Transport: wcvLoopbackClient.Transport}).Do(req)
-		if err != nil {
-			http.Error(w, `{"error":"wcv_error"}`, http.StatusBadGateway)
-			return
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			http.Error(w, `{"error":"download_not_found"}`, resp.StatusCode)
-			return
-		}
-		ct := resp.Header.Get("Content-Type")
-		if ct == "" {
-			ct = "application/octet-stream"
-		}
-		w.Header().Set("Content-Type", ct)
-		if cd := resp.Header.Get("Content-Disposition"); cd != "" {
-			w.Header().Set("Content-Disposition", cd)
-		} else {
-			w.Header().Set("Content-Disposition", `attachment; filename="download"`)
-		}
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "no-store")
-		_, _ = io.Copy(w, io.LimitReader(resp.Body, 256<<20))
-	default:
-		http.Error(w, `{"error":"not_found"}`, http.StatusNotFound)
-	}
 }

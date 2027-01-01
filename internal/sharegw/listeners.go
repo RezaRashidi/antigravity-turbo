@@ -378,6 +378,18 @@ func (s *Server) serveServerSessionRequest(w http.ResponseWriter, r *http.Reques
 		s.handleBrowserDownloadsAPI(w, r, normPath)
 		return
 	}
+	if normPath == "/api/server/browser-screenshot" && r.Method == http.MethodGet {
+		s.handleBrowserScreenshotAPI(w, r)
+		return
+	}
+	if normPath == "/api/server/browser-clear-site-data" && r.Method == http.MethodPost {
+		s.handleBrowserClearSiteDataAPI(w, r)
+		return
+	}
+	if normPath == "/api/server/browser-stop-agent" && r.Method == http.MethodPost {
+		s.handleBrowserStopAgentAPI(w, r)
+		return
+	}
 	if normPath == "/api/server/browser-stream-ws" && websocket.IsWebSocketUpgrade(r) {
 		s.serveServerBrowserStreamWS(w, r, sid, cfg)
 		return

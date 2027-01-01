@@ -116,6 +116,7 @@ func SuperviseHeadlessAppWithOptions(ctx context.Context, opts SupervisorOptions
 		if useElectron {
 			cmd.Env = append(cmd.Env,
 				"ANTIGRAVITY_SERVER_BROWSER_BRIDGE=1",
+				"ANTIGRAVITY_SHARED_BROWSER_SESSION=1",
 				fmt.Sprintf("ANTIGRAVITY_ROUTER_PORT=%d", routerPort),
 			)
 		}
@@ -214,10 +215,27 @@ func buildHeadlessAppCommand(appExe string) (string, []string) {
 		hasDisplay := strings.TrimSpace(os.Getenv("DISPLAY")) != "" || strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) != ""
 		if !hasDisplay {
 			if xvfb, err := exec.LookPath("xvfb-run"); err == nil {
-				args := []string{"-a", "-s", "-screen 0 1440x900x24", "--", appExe, "--no-sandbox", "--disable-gpu", "--password-store=basic"}
+				args := []string{
+					"-a", "-s", "-screen 0 1280x720x24", "--",
+					appExe,
+					"--no-sandbox",
+					"--disable-gpu",
+					"--disable-gpu-compositing",
+					"--disable-software-rasterizer",
+					"--disable-smooth-scrolling",
+					"--disable-dev-shm-usage",
+					"--password-store=basic",
+				}
 				return xvfb, args
 			}
-			appArgs = append(appArgs, "--ozone-platform=headless", "--no-sandbox", "--disable-gpu")
+			appArgs = append(appArgs,
+				"--ozone-platform=headless",
+				"--no-sandbox",
+				"--disable-gpu",
+				"--disable-gpu-compositing",
+				"--disable-software-rasterizer",
+				"--disable-dev-shm-usage",
+			)
 		}
 	}
 	return appExe, appArgs

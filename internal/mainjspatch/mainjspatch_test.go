@@ -85,12 +85,13 @@ func TestPatchServerWebviewBrowser(t *testing.T) {
 		t.Fatalf("expected idempotent PatchServerWebviewBrowser, got cnt=%d", cnt2)
 	}
 
-	// Full native Desktop toolbar + Downloads (XAc) + Side Panel auto-open (YUd) + Browser Actuator fixture.
+	// Full native Desktop toolbar + Shared Partition (kS) + Downloads (XAc) + Side Panel auto-open (YUd) + Browser Actuator fixture.
 	full := raw + `;` +
+		`function kS(a){return(a=a?.trim().toLowerCase())?` + "`persist:hub-browser-${UHa(a).toString(16).padStart(8,\"0\")}`" + `:"persist:hub-browser-anonymous"}` +
 		`function QUd(a){if(!a)return[];var b=new Set,c=PUd(a);C2(c)||(a=RV(a,c),C2(a)||b.add(a));return Array.from(b).sort()}` +
 		`function MUd(a){var c=new MTd();c.register(a.client);return{reportTakeover:(d,f)=>{c.onUserTakeoverChanged(d,f)},readvertise:()=>{c.readvertise()}}}` +
 		`function XAc(){var a=wk().get("electronNativeFeature"),b=a?.onWebviewDownloadProgress;return b?a:null}` +
-		`function YUd(){var a=wk(),b=(0,I.useContext)(dA),c=b?.subscribeToAgentBrowserRequests;var x=Jl();var host={openOrSelectTab:({conversationId:ca,tabId:na,url:Ba,title:ra,background:ea,agentOwned:ia})=>{var oa=x.getState();ca=RV(oa,ca);WU(x.dispatch,{panelScope:ca,tabId:na,keepOpen:!0,background:!ia,deferActivation:!ia,content:{type:"customView",customView:{customPaneKey:"browser",serializedInputs:Ba}}});ia&&(x.dispatch(Gs({panelScope:ca,isOpen:!0,dismissTransientCollapse:!1})),x.dispatch(ts({panelScope:ca,tabId:na})))}};return host}` +
+		`function YUd(){var a=wk(),b=(0,I.useContext)(dA),c=b?.subscribeToAgentBrowserRequests;var x=Jl();var la={openOrSelectTab:({conversationId:ca,tabId:na,url:Ba,title:ra,background:ea,agentOwned:ia})=>{var oa=x.getState();ca=RV(oa,ca);WU(x.dispatch,{panelScope:ca,tabId:na,keepOpen:!0,background:!ia,deferActivation:!ia,content:{type:"customView",customView:{customPaneKey:"browser",serializedInputs:Ba}}});ia&&(x.dispatch(Gs({panelScope:ca,isOpen:!0,dismissTransientCollapse:!1})),x.dispatch(ts({panelScope:ca,tabId:na})))},stopAgentBrowser:(ca,na,Ba)=>{return ca}};var ua=(a=Dpc())?new KUd(a):void 0;M.current=ua;a=new avc({pool:rS(),paneHost:la,isScriptExecutionEnabled:()=>!0});return la}` +
 		`function Hvc({className:a,testId:b,children:c}){var d=Gvc(),f=pU(d?"v50":null,["impression"]);return I.createElement("div",null,c)}` +
 		`var YAc=({currentUrl:a,securityState:b,reserveLeadingSlot:c,loading:d,canGoBack:f,canGoForward:g})=>null;` +
 		`function Lyc({loading:a}){var [b,c]=(0,I.useState)(a),[d,f]=(0,I.useState)(a?"loading":"idle");return null}` +
@@ -99,14 +100,20 @@ func TestPatchServerWebviewBrowser(t *testing.T) {
 		`async function cBc({dataUrl:a,sourceMimeType:b,initialInputBox:c,maxMedia:d,getActiveInputBox:f}){return}` +
 		`function C9b(){var {getLexicalEditor:a,isNested:b}=(0,I.useContext)(oM),{getActiveEditor:c,isNoop:d}=(0,I.useContext)(lP);return{addTextToChat:()=>!0,isNoop:d}}`
 	outFull, cntFull := PatchServerWebviewBrowser(full)
-	if cntFull != 8 {
-		t.Fatalf("expected 8 matches on full fixture (HQb + EQb/GQb + QUd + XAc + YUd + MUd + bap + hvc/YAc), got %d", cntFull)
+	if cntFull != 10 {
+		t.Fatalf("expected 10 matches on full fixture (HQb + EQb/GQb + QUd + XAc + kS + YUd + stopAgent + MUd + bap + hvc/YAc), got %d", cntFull)
 	}
 	for _, want := range []string{
 		`__AGY_REMOTE_CONVOS__`,
 		`__AGY_ACTUATOR_READVERTISE__`,
 		`__AGY_SERVER_DOWNLOADS_API__`,
 		`__AGY_AUTO_OPEN_BROWSER_PANE__`,
+		`__AGY_UPDATE_BROWSER_TAB_META__`,
+		`__AGY_GET_ACTIVE_CONVO_ID__`,
+		`__AGY_STOP_AGENT_BROWSER__`,
+		`persist:hub-browser-shared`,
+		`captureFullScreenshot`,
+		`onClearSiteData:`,
 		`I.createElement(Hvc,{className:"flex flex-col h-full w-full",testId:"builtin-browser-pane"}`,
 		`I.createElement(YAc,{securityState:sec,currentUrl:st.url`,
 		`I.createElement(Lyc,{loading:st.loading})`,
@@ -142,7 +149,12 @@ const ctx = {
   kR: () => null, bJ: () => null,
 };
 ctx.globalThis = ctx;
+ctx.__AGY_SHARED_BROWSER_SESSION__ = true;
+ctx.UHa = () => 1;
 vm.runInNewContext(src, ctx);
+if (ctx.kS('user1@example.com') !== 'persist:hub-browser-shared' || ctx.kS('user2@example.com') !== 'persist:hub-browser-shared') {
+  throw new Error('expected unified shared partition across accounts');
+}
 ctx.MUd({ client: {} });
 if (typeof ctx.__AGY_ACTUATOR_READVERTISE__ !== 'function') throw new Error('missing readvertise hook');
 ctx.__AGY_ACTUATOR_READVERTISE__('convo-remote-99');

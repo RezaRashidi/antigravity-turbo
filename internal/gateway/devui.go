@@ -136,6 +136,23 @@ func (dv *DevUIService) load(lsBinPath string) error {
 	return nil
 }
 
+func isSharedBrowserSessionEnabled() bool {
+	if os.Getenv("ANTIGRAVITY_SHARED_BROWSER_SESSION") == "1" {
+		return true
+	}
+	raw, err := os.ReadFile(filepath.Join(paths.ConfigDir(), "shares.json"))
+	if err != nil {
+		return false
+	}
+	var doc struct {
+		Server struct {
+			Enabled         bool `json:"enabled"`
+			ElectronBrowser bool `json:"electronBrowser"`
+		} `json:"server"`
+	}
+	return json.Unmarshal(raw, &doc) == nil && doc.Server.Enabled && doc.Server.ElectronBrowser
+}
+
 func buildPatchedMainJSBytes(rawMain []byte, prefs map[string]any, fbCfg usage.PricingFallbackConfig) []byte {
 	if len(rawMain) == 0 {
 		return nil
@@ -143,9 +160,13 @@ func buildPatchedMainJSBytes(rawMain []byte, prefs map[string]any, fbCfg usage.P
 	flagsMap, _ := prefs["flags"].(map[string]any)
 	flagsBytes, _ := json.Marshal(flagsMap)
 	cfgBytes, _ := json.Marshal(prefs["config"])
+	sharedFlag := ""
+	if isSharedBrowserSessionEnabled() {
+		sharedFlag = "globalThis.__AGY_SHARED_BROWSER_SESSION__=true;"
+	}
 	preamble := fmt.Sprintf(
-		";(function(){try{if(typeof window!=='undefined'){var __enDev=function(g){if(g&&typeof g==='object')g.devMode=true;return g;};if(window.__APP_CONFIG__){__enDev(window.__APP_CONFIG__);}else{try{var __ac;Object.defineProperty(window,'__APP_CONFIG__',{configurable:true,enumerable:true,get:function(){return __ac;},set:function(v){__ac=__enDev(v);}});}catch(_){}}}var s=%s,c=%s,k='jetski.developer.customFlagOverrides',f={};try{f=JSON.parse(localStorage.getItem(k)||'{}')}catch(_){}if(!f||typeof f!=='object'||Array.isArray(f))f={};for(var id in s){if(typeof s[id]==='boolean')f[id]=s[id];}if(s['enable-conversation-forking']!==false){f['enable-fork-provenance']=true;f['enable-fork-with-subagents']=true;}var leg={'enable-developer-mode':false,'enable-git-vcs-ui':false,'enable-jj-vcs-ui':false,'enable-abfs-workspace-ui':false,'google-workspace-mentions':false};for(var lk in leg){if(!(lk in f))f[lk]=leg[lk];}localStorage.setItem(k,JSON.stringify(f));try{localStorage.removeItem('jetski.developer.featureEnvironmentOverride');}catch(_){}if(typeof s['enable-context-usage-indicator']==='boolean'){localStorage.setItem('contextUsageIndicatorEnabled',s['enable-context-usage-indicator']?'true':'false');}globalThis.__SUITE_SIDEBAR_LIMIT=Number(c.sidebarChatLimit||0);globalThis.__SUITE_CONTEXT_TARGET=Number(c.contextTarget||0);}catch(_){}})();\n",
-		flagsBytes, cfgBytes,
+		";(function(){try{%sif(typeof window!=='undefined'){var __enDev=function(g){if(g&&typeof g==='object')g.devMode=true;return g;};if(window.__APP_CONFIG__){__enDev(window.__APP_CONFIG__);}else{try{var __ac;Object.defineProperty(window,'__APP_CONFIG__',{configurable:true,enumerable:true,get:function(){return __ac;},set:function(v){__ac=__enDev(v);}});}catch(_){}}}var s=%s,c=%s,k='jetski.developer.customFlagOverrides',f={};try{f=JSON.parse(localStorage.getItem(k)||'{}')}catch(_){}if(!f||typeof f!=='object'||Array.isArray(f))f={};for(var id in s){if(typeof s[id]==='boolean')f[id]=s[id];}if(s['enable-conversation-forking']!==false){f['enable-fork-provenance']=true;f['enable-fork-with-subagents']=true;}var leg={'enable-developer-mode':false,'enable-git-vcs-ui':false,'enable-jj-vcs-ui':false,'enable-abfs-workspace-ui':false,'google-workspace-mentions':false};for(var lk in leg){if(!(lk in f))f[lk]=leg[lk];}localStorage.setItem(k,JSON.stringify(f));try{localStorage.removeItem('jetski.developer.featureEnvironmentOverride');}catch(_){}if(typeof s['enable-context-usage-indicator']==='boolean'){localStorage.setItem('contextUsageIndicatorEnabled',s['enable-context-usage-indicator']?'true':'false');}globalThis.__SUITE_SIDEBAR_LIMIT=Number(c.sidebarChatLimit||0);globalThis.__SUITE_CONTEXT_TARGET=Number(c.contextTarget||0);}catch(_){}})();\n",
+		sharedFlag, flagsBytes, cfgBytes,
 	)
 	s := string(rawMain)
 	if enabled, ok := flagsMap["enable-cost-accumulator"].(bool); !ok || enabled {
@@ -229,7 +250,7 @@ func devUIMainCacheHash(binPath string, size, mtime int64, prefs map[string]any,
 	fbBytes, _ := json.Marshal(fbCfg)
 	rawRates, _ := os.ReadFile(filepath.Join(paths.ConfigDir(), "model_prices.json"))
 	h := sha256.New()
-	fmt.Fprintf(h, "v8-native-yac-downloads-autoopen|%s|%d|%d|", binPath, size, mtime)
+	fmt.Fprintf(h, "v9-shared-session-perf-parity|%v|%s|%d|%d|", isSharedBrowserSessionEnabled(), binPath, size, mtime)
 	_, _ = h.Write(expBytes)
 	_, _ = h.Write([]byte("|"))
 	_, _ = h.Write(fbBytes)

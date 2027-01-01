@@ -81,10 +81,37 @@ function ensureWcvLoopbackBridge() {
     try { electronMod = require('electron'); } catch (_) {}
     if (!electronMod || typeof electronMod.BrowserWindow !== 'function') return;
 
+    const SHARED_PARTITION = 'persist:hub-browser-shared';
     const token = crypto.randomBytes(32).toString('hex');
     const fallbackTabs = new Map();
     const downloadsMap = new Map();
+    const certErrorWcIds = new Set();
+    const activeSubs = new Map();
     const downloadDir = path.join(os.tmpdir(), 'agy-wcv-downloads');
+
+    const cleanupStaleDownloads = () => {
+        try {
+            if (!fs.existsSync(downloadDir)) return;
+            const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+            for (const name of fs.readdirSync(downloadDir)) {
+                const fp = path.join(downloadDir, name);
+                try {
+                    const st = fs.statSync(fp);
+                    if (st.isFile() && st.mtimeMs < cutoff) fs.unlinkSync(fp);
+                } catch (_) {}
+            }
+        } catch (_) {}
+    };
+    cleanupStaleDownloads();
+
+    const unlinkIfTempDownload = (savePath) => {
+        try {
+            if (!savePath) return;
+            const resolved = path.resolve(savePath);
+            const base = path.resolve(downloadDir) + path.sep;
+            if (resolved.startsWith(base) && fs.existsSync(resolved)) fs.unlinkSync(resolved);
+        } catch (_) {}
+    };
 
     const serializeDownloads = () => {
         const out = [];
@@ -106,17 +133,21 @@ function ensureWcvLoopbackBridge() {
         return out.slice(0, 40);
     };
 
-    try {
-        const ses = electronMod.session?.fromPartition?.('persist:antigravity-browser');
-        if (ses && !ses.__agySuiteDownloadHooked) {
+    const attachDownloadSession = (ses) => {
+        try {
+            if (!ses || ses.__agySuiteDownloadHooked || typeof ses.on !== 'function') return;
             ses.__agySuiteDownloadHooked = true;
             ses.on('will-download', (_ev, item, wc) => {
                 try {
-                    fs.mkdirSync(downloadDir, { recursive: true, mode: 0o700 });
                     const id = `dl_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
                     const rawName = path.basename(String(item.getFilename?.() || 'download')).replace(/[^\w.\- ()\u0600-\u06FF]+/g, '_').slice(0, 140) || 'download';
-                    const targetPath = path.join(downloadDir, `${id}_${rawName}`);
-                    if (typeof item.setSavePath === 'function') item.setSavePath(targetPath);
+                    let targetPath = String(item.getSavePath?.() || '');
+                    // Respect savePath already chosen by Antigravity's built-in webviewDownloadRouting.js (e.g. agent downloads).
+                    if (!targetPath) {
+                        fs.mkdirSync(downloadDir, { recursive: true, mode: 0o700 });
+                        targetPath = path.join(downloadDir, `${id}_${rawName}`);
+                        if (typeof item.setSavePath === 'function') item.setSavePath(targetPath);
+                    }
                     let isAgent = false;
                     try {
                         const reg = getWcvRegistry();
@@ -140,13 +171,17 @@ function ensureWcvLoopbackBridge() {
                         item,
                     };
                     downloadsMap.set(id, rec);
-                    if (downloadsMap.size > 50) {
+                    while (downloadsMap.size > 50) {
                         const oldest = downloadsMap.keys().next().value;
-                        if (oldest && oldest !== id) downloadsMap.delete(oldest);
+                        if (!oldest || oldest === id) break;
+                        const oldRec = downloadsMap.get(oldest);
+                        downloadsMap.delete(oldest);
+                        if (oldRec && !oldRec.item) unlinkIfTempDownload(oldRec.savePath);
                     }
                     item.on('updated', (_e, st) => {
                         rec.receivedBytes = Number(item.getReceivedBytes?.() || rec.receivedBytes || 0);
                         rec.totalBytes = Number(item.getTotalBytes?.() || rec.totalBytes || 0);
+                        if (item.getSavePath?.()) rec.savePath = String(item.getSavePath());
                         rec.state = st === 'interrupted' ? 'interrupted' : 'progressing';
                         rec.updatedAt = Date.now();
                     });
@@ -160,8 +195,135 @@ function ensureWcvLoopbackBridge() {
                     });
                 } catch (_) {}
             });
+        } catch (_) {}
+    };
+
+    try {
+        attachDownloadSession(electronMod.session?.fromPartition?.(SHARED_PARTITION));
+        attachDownloadSession(electronMod.session?.defaultSession);
+        const reg = getWcvRegistry();
+        if (reg && reg.entries && typeof reg.entries.values === 'function') {
+            for (const ent of reg.entries.values()) {
+                if (ent?.view?.webContents?.session) attachDownloadSession(ent.view.webContents.session);
+            }
         }
+        electronMod.app?.on?.('session-created', (ses) => {
+            attachDownloadSession(ses);
+        });
+        electronMod.app?.on?.('certificate-error', (_ev, wc) => {
+            if (wc && typeof wc.id === 'number') certErrorWcIds.add(wc.id);
+        });
     } catch (_) {}
+
+    const computeSecurityLevel = (wc, urlStr) => {
+        if (wc && typeof wc.id === 'number' && certErrorWcIds.has(wc.id)) return 'dangerous';
+        if (/^https:\/\//i.test(String(urlStr || ''))) return 'secure';
+        return 'neutral';
+    };
+
+    const stopDirtySub = (tabKey, releaseRemote) => {
+        const sub = activeSubs.get(tabKey);
+        if (sub) {
+            if (sub.settleTimer) clearTimeout(sub.settleTimer);
+            try {
+                if (sub.wc && !sub.wc.isDestroyed() && typeof sub.wc.endFrameSubscription === 'function') {
+                    sub.wc.endFrameSubscription();
+                }
+            } catch (_) {}
+            activeSubs.delete(tabKey);
+        }
+        if (releaseRemote) {
+            const target = resolveTabTarget(tabKey);
+            if (target && target.kind === 'wcv') {
+                // Never call setBackgroundThrottling(true); releasing remoteStreamActive lets Antigravity's
+                // built-in safe hidden view visibility & eviction policy pause compositing while keeping JS alive.
+                try { target.reg.setRemoteStreamActive?.(tabKey, false); } catch (_) {}
+            }
+        }
+    };
+
+    const startDirtySub = (target, quality) => {
+        const tabKey = target.tabKey;
+        const q = Math.max(35, Math.min(90, Number(quality) || 68));
+        if (target.kind === 'wcv') {
+            try { target.reg.setRemoteStreamActive?.(tabKey, true); } catch (_) {}
+            if (!target.entry.visible) {
+                try { target.reg.prepareHiddenCapture?.(tabKey); } catch (_) {}
+            }
+        }
+        const existing = activeSubs.get(tabKey);
+        if (existing && existing.wc === target.wc && !target.wc.isDestroyed()) {
+            existing.quality = q;
+            return existing;
+        }
+        if (existing) stopDirtySub(tabKey, false);
+        const sub = {
+            tabKey,
+            wc: target.wc,
+            quality: q,
+            seq: 0,
+            jpg: null,
+            width: 1280,
+            height: 800,
+            lastEncodeAt: 0,
+            settleTimer: null,
+            subscribed: false,
+        };
+        activeSubs.set(tabKey, sub);
+        const encodeImage = (img, useQuality) => {
+            if (!img || (typeof img.isEmpty === 'function' && img.isEmpty())) return;
+            const sz = typeof img.getSize === 'function' ? img.getSize() : { width: 1280, height: 800 };
+            sub.jpg = img.toJPEG(Math.max(35, Math.min(92, useQuality)));
+            sub.width = sz.width || 1280;
+            sub.height = sz.height || 800;
+            sub.seq += 1;
+        };
+        if (typeof target.wc.beginFrameSubscription === 'function') {
+            try {
+                target.wc.beginFrameSubscription(true, (img) => {
+                    if (activeSubs.get(tabKey) !== sub || target.wc.isDestroyed()) return;
+                    const now = Date.now();
+                    const gap = now - sub.lastEncodeAt;
+                    if (gap < 75) {
+                        if (!sub.settleTimer) {
+                            sub.settleTimer = setTimeout(() => {
+                                sub.settleTimer = null;
+                                if (activeSubs.get(tabKey) !== sub || target.wc.isDestroyed()) return;
+                                void target.wc.capturePage().then((im) => {
+                                    if (activeSubs.get(tabKey) === sub) {
+                                        sub.lastEncodeAt = Date.now();
+                                        encodeImage(im, Math.min(84, sub.quality + 10));
+                                    }
+                                }).catch(() => {});
+                            }, 220);
+                            if (sub.settleTimer && typeof sub.settleTimer.unref === 'function') sub.settleTimer.unref();
+                        }
+                        return;
+                    }
+                    sub.lastEncodeAt = now;
+                    const adaptiveQ = gap < 180 ? Math.max(45, sub.quality - 12) : sub.quality;
+                    try { encodeImage(img, adaptiveQ); } catch (_) {}
+                    if (sub.settleTimer) clearTimeout(sub.settleTimer);
+                    if (adaptiveQ < sub.quality) {
+                        sub.settleTimer = setTimeout(() => {
+                            sub.settleTimer = null;
+                            if (activeSubs.get(tabKey) !== sub || target.wc.isDestroyed()) return;
+                            void target.wc.capturePage().then((im) => {
+                                if (activeSubs.get(tabKey) === sub) {
+                                    sub.lastEncodeAt = Date.now();
+                                    encodeImage(im, Math.min(84, sub.quality + 10));
+                                }
+                            }).catch(() => {});
+                        }, 240);
+                        if (sub.settleTimer && typeof sub.settleTimer.unref === 'function') sub.settleTimer.unref();
+                    }
+                });
+                sub.subscribed = true;
+                target.wc.once('destroyed', () => stopDirtySub(tabKey, false));
+            } catch (_) {}
+        }
+        return sub;
+    };
 
     const isBrowserTabWc = (wc) => {
         if (!wc) return false;
@@ -291,13 +453,15 @@ function ensureWcvLoopbackBridge() {
                 if (!k || seen.has(k)) continue;
                 seen.add(k);
                 const b = typeof entry.view?.getBounds === 'function' ? entry.view.getBounds() : (entry.boundsDip || { width: 1280, height: 800 });
+                const tabUrl = String((typeof wc.getURL === 'function' ? wc.getURL() : '') || entry.lastUrl || '');
                 out.push({
                     tabKey: k,
-                    url: String((typeof wc.getURL === 'function' ? wc.getURL() : '') || entry.lastUrl || ''),
+                    url: tabUrl,
                     title: String((typeof wc.getTitle === 'function' ? wc.getTitle() : '') || entry.lastTitle || ''),
                     loading: Boolean(typeof wc.isLoading === 'function' && wc.isLoading()),
                     canGoBack: Boolean(wc.navigationHistory?.canGoBack?.() ?? wc.canGoBack?.()),
                     canGoForward: Boolean(wc.navigationHistory?.canGoForward?.() ?? wc.canGoForward?.()),
+                    securityLevel: computeSecurityLevel(wc, tabUrl),
                     agentOwned: Boolean(entry.everAgentOwned || (typeof reg.isTabEverAgentOwned === 'function' && reg.isTabEverAgentOwned(k))),
                     width: b?.width || 1280,
                     height: b?.height || 800,
@@ -313,13 +477,15 @@ function ensureWcvLoopbackBridge() {
             if (seen.has(k)) continue;
             const wc = win.webContents;
             const sz = typeof win.getContentSize === 'function' ? win.getContentSize() : [1280, 800];
+            const fbUrl = String(wc.getURL() || '');
             out.push({
                 tabKey: k,
-                url: String(wc.getURL() || ''),
+                url: fbUrl,
                 title: String(wc.getTitle() || ''),
                 loading: Boolean(wc.isLoading()),
                 canGoBack: Boolean(wc.navigationHistory?.canGoBack?.() ?? wc.canGoBack?.()),
                 canGoForward: Boolean(wc.navigationHistory?.canGoForward?.() ?? wc.canGoForward?.()),
+                securityLevel: computeSecurityLevel(wc, fbUrl),
                 agentOwned: false,
                 width: sz[0] || 1280,
                 height: sz[1] || 800,
@@ -347,6 +513,29 @@ function ensureWcvLoopbackBridge() {
         return null;
     };
 
+    const wireManualTabGuards = (wc) => {
+        if (!wc || wc.__agyManualGuardsWired || wc.isDestroyed()) return;
+        wc.__agyManualGuardsWired = true;
+        try {
+            if (wc.session) attachDownloadSession(wc.session);
+            wc.on('did-finish-load', () => {
+                if (typeof wc.id === 'number') certErrorWcIds.delete(wc.id);
+            });
+            wc.on('did-fail-load', (_e, code) => {
+                if (typeof wc.id === 'number' && code <= -200 && code >= -217) certErrorWcIds.add(wc.id);
+            });
+            if (typeof wc.setWindowOpenHandler === 'function') {
+                wc.setWindowOpenHandler((details) => {
+                    const nextUrl = String(details?.url || '').trim();
+                    if (isAllowedWcvUrl(nextUrl)) {
+                        void openTab(nextUrl, 1280, 800).catch(() => {});
+                    }
+                    return { action: 'deny' };
+                });
+            }
+        } catch (_) {}
+    };
+
     const openTab = async (rawUrl, width, height) => {
         const w = Math.max(320, Math.min(2560, Number(width) || 1280));
         const h = Math.max(320, Math.min(1600, Number(height) || 800));
@@ -357,11 +546,12 @@ function ensureWcvLoopbackBridge() {
             try {
                 await reg.acquire(mainWin, mainWin.webContents, {
                     tabKey,
-                    partition: 'persist:antigravity-browser',
+                    partition: SHARED_PARTITION,
                     initialUrl: rawUrl,
                 });
                 const entry = reg.getEntry?.(tabKey);
                 if (entry?.view?.webContents && !entry.view.webContents.isDestroyed()) {
+                    wireManualTabGuards(entry.view.webContents);
                     try { reg.setRemoteStreamActive?.(tabKey, true); } catch (_) {}
                     try { reg.prepareHiddenCapture?.(tabKey); } catch (_) {}
                     try { entry.view.setBounds({ x: 0, y: 0, width: w, height: h }); } catch (_) {}
@@ -378,7 +568,7 @@ function ensureWcvLoopbackBridge() {
             height: h,
             useContentSize: true,
             webPreferences: {
-                partition: 'persist:antigravity-browser',
+                partition: SHARED_PARTITION,
                 contextIsolation: true,
                 nodeIntegration: false,
                 sandbox: true,
@@ -386,8 +576,9 @@ function ensureWcvLoopbackBridge() {
             },
         });
         win.__agyFallbackWcvWin = true;
+        wireManualTabGuards(win.webContents);
         fallbackTabs.set(tabKey, win);
-        win.on('closed', () => { fallbackTabs.delete(tabKey); });
+        win.on('closed', () => { stopDirtySub(tabKey, false); fallbackTabs.delete(tabKey); });
         void win.loadURL(rawUrl).catch(() => {});
         return tabKey;
     };
@@ -475,6 +666,55 @@ function ensureWcvLoopbackBridge() {
                 res.end(JSON.stringify(out));
                 return;
             }
+            if (req.method === 'POST' && u.pathname === '/wcv/stream-state') {
+                const body = await readJsonBody(req);
+                const k = String(body.tabKey || '').trim();
+                const active = Boolean(body.active);
+                if (k) {
+                    if (active) {
+                        const target = resolveTabTarget(k);
+                        if (target) startDirtySub(target, body.quality);
+                    } else {
+                        stopDirtySub(k, true);
+                    }
+                }
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end('{"ok":true}');
+                return;
+            }
+            if (req.method === 'POST' && u.pathname === '/wcv/clear-site-data') {
+                const body = await readJsonBody(req);
+                const target = resolveTabTarget(body.tabKey);
+                const origin = String(body.origin || '').trim();
+                if (!target || !isAllowedWcvUrl(origin)) {
+                    res.writeHead(400, { 'Content-Type': 'application/json' });
+                    res.end('{"error":"invalid_origin_or_tab"}');
+                    return;
+                }
+                const parsedOrigin = new URL(origin).origin;
+                if (target.wc.session && typeof target.wc.session.clearStorageData === 'function') {
+                    await target.wc.session.clearStorageData({ origin: parsedOrigin }).catch(() => {});
+                    await target.wc.session.clearCache?.().catch(() => {});
+                }
+                target.wc.reload();
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end('{"ok":true}');
+                return;
+            }
+            if (req.method === 'POST' && u.pathname === '/wcv/stop-agent') {
+                const body = await readJsonBody(req);
+                const scopeId = String(body.scopeId || '').trim().slice(0, 128);
+                let stopped = false;
+                const expr = `typeof globalThis.__AGY_STOP_AGENT_BROWSER__==='function'?Boolean(globalThis.__AGY_STOP_AGENT_BROWSER__(${JSON.stringify(scopeId)})):false`;
+                for (const wc of listHubWebContents()) {
+                    if (!wc || wc.isDestroyed()) continue;
+                    const ok = await wc.executeJavaScript(expr).catch(() => false);
+                    if (ok) { stopped = true; break; }
+                }
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true, stopped }));
+                return;
+            }
             if (req.method === 'GET' && u.pathname === '/wcv/frame') {
                 const target = resolveTabTarget(u.searchParams.get('tabKey'));
                 if (!target) {
@@ -482,13 +722,60 @@ function ensureWcvLoopbackBridge() {
                     res.end('{"error":"tab_not_found"}');
                     return;
                 }
-                if (target.kind === 'wcv') {
-                    try { target.reg.setRemoteStreamActive?.(target.tabKey, true); } catch (_) {}
-                    if (!target.entry.visible) {
+                const fmt = String(u.searchParams.get('format') || 'jpeg').toLowerCase();
+                const curUrl = String(target.wc.getURL() || '');
+                const baseHeaders = {
+                    'X-Wcv-Url': encodeURIComponent(curUrl),
+                    'X-Wcv-Title': encodeURIComponent(String(target.wc.getTitle() || '')),
+                    'X-Wcv-Loading': target.wc.isLoading() ? '1' : '0',
+                    'X-Wcv-Back': (target.wc.navigationHistory?.canGoBack?.() ?? target.wc.canGoBack?.()) ? '1' : '0',
+                    'X-Wcv-Forward': (target.wc.navigationHistory?.canGoForward?.() ?? target.wc.canGoForward?.()) ? '1' : '0',
+                    'X-Wcv-Security': computeSecurityLevel(target.wc, curUrl),
+                };
+                if (fmt === 'png') {
+                    if (target.kind === 'wcv' && !target.entry.visible) {
                         try { target.reg.prepareHiddenCapture?.(target.tabKey); } catch (_) {}
                     }
+                    const img = await target.wc.capturePage();
+                    if (!img || (typeof img.isEmpty === 'function' && img.isEmpty())) {
+                        res.writeHead(204);
+                        res.end();
+                        return;
+                    }
+                    const sz = typeof img.getSize === 'function' ? img.getSize() : { width: 1280, height: 800 };
+                    const png = img.toPNG();
+                    res.writeHead(200, {
+                        ...baseHeaders,
+                        'Content-Type': 'image/png',
+                        'Content-Length': String(png.length),
+                        'X-Wcv-Width': String(sz.width || 1280),
+                        'X-Wcv-Height': String(sz.height || 800),
+                    });
+                    res.end(png);
+                    return;
                 }
-                const q = Math.max(30, Math.min(92, Number(u.searchParams.get('q')) || 68));
+                const q = Math.max(35, Math.min(92, Number(u.searchParams.get('q')) || 68));
+                const sinceSeq = Number(u.searchParams.get('sinceSeq') || 0) || 0;
+                const sub = startDirtySub(target, q);
+                if (sub.subscribed && sub.seq > 0) {
+                    if (sinceSeq > 0 && sub.seq <= sinceSeq) {
+                        res.writeHead(204, { ...baseHeaders, 'X-Wcv-Seq': String(sub.seq) });
+                        res.end();
+                        return;
+                    }
+                    if (sub.jpg && sub.jpg.length > 0) {
+                        res.writeHead(200, {
+                            ...baseHeaders,
+                            'Content-Type': 'image/jpeg',
+                            'Content-Length': String(sub.jpg.length),
+                            'X-Wcv-Width': String(sub.width),
+                            'X-Wcv-Height': String(sub.height),
+                            'X-Wcv-Seq': String(sub.seq),
+                        });
+                        res.end(sub.jpg);
+                        return;
+                    }
+                }
                 const img = await target.wc.capturePage();
                 if (!img || (typeof img.isEmpty === 'function' && img.isEmpty())) {
                     res.writeHead(204);
@@ -497,16 +784,17 @@ function ensureWcvLoopbackBridge() {
                 }
                 const sz = typeof img.getSize === 'function' ? img.getSize() : { width: 1280, height: 800 };
                 const jpg = img.toJPEG(q);
+                sub.jpg = jpg;
+                sub.width = sz.width || 1280;
+                sub.height = sz.height || 800;
+                sub.seq += 1;
                 res.writeHead(200, {
+                    ...baseHeaders,
                     'Content-Type': 'image/jpeg',
                     'Content-Length': String(jpg.length),
-                    'X-Wcv-Width': String(sz.width || 1280),
-                    'X-Wcv-Height': String(sz.height || 800),
-                    'X-Wcv-Url': encodeURIComponent(String(target.wc.getURL() || '')),
-                    'X-Wcv-Title': encodeURIComponent(String(target.wc.getTitle() || '')),
-                    'X-Wcv-Loading': target.wc.isLoading() ? '1' : '0',
-                    'X-Wcv-Back': (target.wc.navigationHistory?.canGoBack?.() ?? target.wc.canGoBack?.()) ? '1' : '0',
-                    'X-Wcv-Forward': (target.wc.navigationHistory?.canGoForward?.() ?? target.wc.canGoForward?.()) ? '1' : '0',
+                    'X-Wcv-Width': String(sub.width),
+                    'X-Wcv-Height': String(sub.height),
+                    'X-Wcv-Seq': String(sub.seq),
                 });
                 res.end(jpg);
                 return;
@@ -528,6 +816,7 @@ function ensureWcvLoopbackBridge() {
                 const body = await readJsonBody(req);
                 const target = resolveTabTarget(body.tabKey);
                 if (target) {
+                    stopDirtySub(target.tabKey, false);
                     if (target.kind === 'wcv') {
                         try { target.reg.setRemoteStreamActive?.(target.tabKey, false); } catch (_) {}
                         try { target.reg.dispose?.(target.tabKey); } catch (_) {}
@@ -780,7 +1069,10 @@ module.exports = function attachAppShareHook(win) {
             const routerPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
             let tokBoot = '';
             try { tokBoot = require('./agy_turbo_client.js').buildRendererSessionBootstrapJS(routerPort) + '\n;\n'; } catch (_) {}
-            const payload = `${tokBoot}window.__AGY_ROUTER_HOST__ = ${JSON.stringify(`http://127.0.0.1:${routerPort}`)};\n${code}`;
+            const headlessPerf = process.env.ANTIGRAVITY_SERVER_BROWSER_BRIDGE === '1'
+                ? 'globalThis.__AGY_SHARED_BROWSER_SESSION__=true;(function(){try{if(!document.getElementById("agy-headless-perf-css")){var s=document.createElement("style");s.id="agy-headless-perf-css";s.textContent="*,*::before,*::after{animation-duration:0s!important;animation-iteration-count:1!important;transition-duration:0s!important;backdrop-filter:none!important}";(document.head||document.documentElement).appendChild(s);}}catch(_){}})();\n'
+                : '';
+            const payload = `${headlessPerf}${tokBoot}window.__AGY_ROUTER_HOST__ = ${JSON.stringify(`http://127.0.0.1:${routerPort}`)};\n${code}`;
             if (typeof target.executeJavaScript === 'function') {
                 void target.executeJavaScript(payload).catch(() => {});
             }
