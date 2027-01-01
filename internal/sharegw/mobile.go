@@ -18,6 +18,74 @@ func buildMobileShellJS() string {
       }
     } catch(_) {}
   }
+  function rgbToHex(r, g, b) {
+    function h(n) { var s = Math.max(0, Math.min(255, n | 0)).toString(16); return s.length < 2 ? '0' + s : s; }
+    return '#' + h(r) + h(g) + h(b);
+  }
+  function sampleOpaqueBg(el) {
+    if (!el || typeof window.getComputedStyle !== 'function') return null;
+    var bg = window.getComputedStyle(el).backgroundColor || '';
+    var m = bg.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?/i);
+    if (!m) return null;
+    if (m[4] !== undefined && Number(m[4]) < 0.2) return null;
+    return [Number(m[1]), Number(m[2]), Number(m[3])];
+  }
+  function syncPwaThemeColor() {
+    try {
+      var root = document.getElementById('root');
+      var topbar = document.querySelector('header, [data-testid="titlebar"], [data-testid="sidebar-split"] > :last-child');
+      var rgb = sampleOpaqueBg(topbar) || sampleOpaqueBg(root && root.firstElementChild) || sampleOpaqueBg(document.body) || sampleOpaqueBg(document.documentElement);
+      var dark = false;
+      var hex = '#ffffff';
+      if (rgb) {
+        dark = ((rgb[0] * 299 + rgb[1] * 587 + rgb[2] * 114) / 1000) < 128;
+        hex = rgbToHex(rgb[0], rgb[1], rgb[2]);
+      } else {
+        var de = document.documentElement;
+        if (de && (de.classList.contains('dark') || de.getAttribute('data-theme') === 'dark')) dark = true;
+        else if (de && (de.classList.contains('light') || de.getAttribute('data-theme') === 'light')) dark = false;
+        else dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        hex = dark ? '#121317' : '#ffffff';
+      }
+      var metas = document.querySelectorAll('meta[name="theme-color"]');
+      var target = metas[0];
+      if (!target && document.head) {
+        target = document.createElement('meta');
+        target.name = 'theme-color';
+        document.head.appendChild(target);
+      }
+      if (target) {
+        target.removeAttribute('media');
+        if (target.getAttribute('content') !== hex) target.setAttribute('content', hex);
+        for (var i = 1; i < metas.length; i++) metas[i].remove();
+      }
+      try {
+        localStorage.setItem('agy_pwa_theme', dark ? 'dark' : 'light');
+        localStorage.setItem('agy_pwa_bg', hex);
+      } catch(_) {}
+    } catch(_) {}
+  }
+  function bindThemeSync() {
+    syncPwaThemeColor();
+    setTimeout(syncPwaThemeColor, 350);
+    setTimeout(syncPwaThemeColor, 1500);
+    if (typeof MutationObserver !== 'undefined') {
+      var thTid = null;
+      var sched = function() {
+        if (thTid) return;
+        thTid = setTimeout(function(){ thTid = null; syncPwaThemeColor(); }, 120);
+      };
+      var mo = new MutationObserver(sched);
+      if (document.documentElement) mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+      if (document.body) mo.observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+    }
+    try {
+      if (window.matchMedia) {
+        var mq = window.matchMedia('(prefers-color-scheme: dark)');
+        if (mq.addEventListener) mq.addEventListener('change', syncPwaThemeColor);
+      }
+    } catch(_) {}
+  }
   function hapticTick() {
     try { if (navigator.vibrate) navigator.vibrate(8); } catch(_) {}
   }
@@ -192,9 +260,10 @@ func buildMobileShellJS() string {
     });
   }
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', setupDrawer);
+    document.addEventListener('DOMContentLoaded', function(){ setupDrawer(); bindThemeSync(); });
   } else {
     setupDrawer();
+    bindThemeSync();
   }
   var tries = 0;
   var tid = setInterval(function(){

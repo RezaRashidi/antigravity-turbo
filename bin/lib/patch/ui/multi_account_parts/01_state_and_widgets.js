@@ -197,14 +197,22 @@ async function fetchState(force = false, waitRefresh = false, targetEmail = null
             const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
             const timeoutMs = waitRefresh ? 8500 : (!state.accounts?.length ? 5000 : 2500);
             const tid = ac ? setTimeout(() => ac.abort(), timeoutMs) : null;
-            const r = await agyFetch(apiH() + "/api/multi-account/state" + qs, ac ? { signal: ac.signal } : undefined);
-            if (tid) clearTimeout(tid);
-            if (r && r.ok) {
-                res = await r.json().catch(() => null);
-                if (emKey) lastAccRefresh[emKey] = Date.now();
+            const reqUrl = apiH() + "/api/multi-account/state" + qs;
+            let reqProm;
+            if (!force && !emKey && window.__agyStateInFlight) {
+                reqProm = window.__agyStateInFlight;
             } else {
-                res = null;
+                reqProm = agyFetch(reqUrl, ac ? { signal: ac.signal } : undefined)
+                    .then(r => (r && r.ok ? r.json().catch(() => null) : null))
+                    .catch(() => null);
+                if (!force && !emKey) {
+                    window.__agyStateInFlight = reqProm;
+                    reqProm.finally(() => { if (window.__agyStateInFlight === reqProm) window.__agyStateInFlight = null; });
+                }
             }
+            res = await reqProm;
+            if (tid) clearTimeout(tid);
+            if (res && emKey) lastAccRefresh[emKey] = Date.now();
         } catch (_) {
             res = null;
         }

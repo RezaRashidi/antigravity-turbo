@@ -106,8 +106,7 @@ func (d *DaemonServer) handleAccountState(w http.ResponseWriter, r *http.Request
 		}
 	}
 	patches := cachedInstalledPatches()
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSONDaemon(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"ok":              true,
 		"router_online":   true,
 		"accounts":        snap.Accounts,
@@ -119,7 +118,13 @@ func (d *DaemonServer) handleAccountState(w http.ResponseWriter, r *http.Request
 		"active_default":  snap.ActiveDefault,
 		"active_app":      snap.ActiveApp,
 		"active_ide":      snap.ActiveIde,
-	})
+	}
+	if r.URL.Query().Has("refresh") {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSONDaemon(w, http.StatusOK, payload)
+		return
+	}
+	writeJSONDaemonETag(w, r, payload)
 }
 
 func (d *DaemonServer) handleAccountBind(w http.ResponseWriter, r *http.Request) {

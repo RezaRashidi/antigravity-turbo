@@ -350,8 +350,8 @@ func (s *Server) tryServeCachedLSStaticAsset(w http.ResponseWriter, r *http.Requ
 			if upgradeAsync {
 				rawCopy := raw
 				go func() {
-					if better := compressBrotli(rawCopy, 9); len(better) > 0 {
-						sc.upgradeBrotli(key, etag, better, 9)
+					if better := compressBrotli(rawCopy, brotli.BestCompression); len(better) > 0 {
+						sc.upgradeBrotli(key, etag, better, brotli.BestCompression)
 					}
 				}()
 			}

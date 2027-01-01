@@ -1,41 +1,43 @@
 package sharegw
 
-// buildInlineBootSkeletonHTML returns a zero-flash, theme-aware native app skeleton
-// injected directly inside <body> so mobile First Paint happens at 0ms before main.js parses.
+// buildInlineBootSkeletonHTML returns a zero-flash, theme-aware native Antigravity skeleton
+// injected directly inside <body> alongside a synchronous 0ms theme-color & surface sync script.
 func buildInlineBootSkeletonHTML() string {
-	ver := pwaIconVersion()
 	return `<style id="agy-boot-splash-css">` +
-		`#agy-boot-splash{position:fixed;inset:0;z-index:2147483000;display:flex;flex-direction:column;justify-content:space-between;background:#121317;color:#e4e4e7;padding:max(12px,env(safe-area-inset-top,12px)) 16px max(16px,env(safe-area-inset-bottom,16px));box-sizing:border-box;transition:opacity 150ms ease;pointer-events:none;font-family:system-ui,-apple-system,sans-serif}` +
-		`@media (prefers-color-scheme:light){#agy-boot-splash:not([data-theme="dark"]){background:#ffffff;color:#18181b}}` +
+		`#agy-boot-splash{position:fixed;inset:0;z-index:2147483000;display:flex;flex-direction:column;background:#ffffff;color:#18181b;transition:opacity 140ms ease;pointer-events:none;font-family:system-ui,-apple-system,sans-serif;box-sizing:border-box}` +
+		`@media (prefers-color-scheme:dark){#agy-boot-splash:not([data-theme="light"]){background:#121317;color:#e4e4e7}}` +
+		`#agy-boot-splash[data-theme="dark"]{background:#121317;color:#e4e4e7}` +
 		`#agy-boot-splash[data-theme="light"]{background:#ffffff;color:#18181b}` +
-		`#agy-boot-splash .agy-sk-bar{display:flex;align-items:center;justify-content:space-between;height:36px}` +
-		`#agy-boot-splash .agy-sk-pill{height:12px;border-radius:999px;background:currentColor;opacity:.09;animation:agySkPulse 1.35s ease-in-out infinite}` +
-		`#agy-boot-splash .agy-sk-mid{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;flex:1}` +
-		`#agy-boot-splash .agy-sk-logo{width:52px;height:52px;border-radius:13px;object-fit:contain}` +
-		`#agy-boot-splash .agy-sk-lines{width:min(320px,82vw);display:flex;flex-direction:column;gap:9px}` +
-		`#agy-boot-splash .agy-sk-comp{width:min(560px,100%);height:48px;margin:0 auto;border-radius:16px;background:currentColor;opacity:.07;animation:agySkPulse 1.35s ease-in-out infinite}` +
-		`@keyframes agySkPulse{0%,100%{opacity:.06}50%{opacity:.14}}` +
-		`@media (prefers-reduced-motion:reduce){#agy-boot-splash,#agy-boot-splash .agy-sk-pill,#agy-boot-splash .agy-sk-comp{animation:none!important;transition:none!important}}` +
+		`#agy-boot-splash .agy-sk-top{display:flex;align-items:center;justify-content:space-between;height:52px;padding:env(safe-area-inset-top,0px) 16px 0;border-bottom:1px solid rgba(127,127,127,.12);flex-shrink:0}` +
+		`#agy-boot-splash .agy-sk-icons{display:flex;align-items:center;gap:14px}` +
+		`#agy-boot-splash .agy-sk-dot{width:20px;height:20px;border-radius:999px;background:linear-gradient(90deg,rgba(127,127,127,.07) 25%,rgba(127,127,127,.14) 50%,rgba(127,127,127,.07) 75%);background-size:200% 100%;animation:agySkShimmer 1.5s linear infinite}` +
+		`#agy-boot-splash .agy-sk-list{flex:1;padding:18px 18px 12px;display:flex;flex-direction:column;gap:18px;overflow:hidden}` +
+		`#agy-boot-splash .agy-sk-row{display:flex;align-items:center;justify-content:space-between;gap:14px}` +
+		`#agy-boot-splash .agy-sk-bar{height:13px;border-radius:7px;background:linear-gradient(90deg,rgba(127,127,127,.06) 25%,rgba(127,127,127,.13) 50%,rgba(127,127,127,.06) 75%);background-size:200% 100%;animation:agySkShimmer 1.5s linear infinite}` +
+		`#agy-boot-splash .agy-sk-foot{padding:8px 12px max(12px,env(safe-area-inset-bottom,12px));flex-shrink:0}` +
+		`#agy-boot-splash .agy-sk-box{max-width:680px;height:78px;margin:0 auto;border-radius:20px;border:1px solid rgba(127,127,127,.18);background:rgba(127,127,127,.03);display:flex;flex-direction:column;justify-content:space-between;padding:14px 16px;box-sizing:border-box}` +
+		`@keyframes agySkShimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}` +
+		`@media (prefers-reduced-motion:reduce){#agy-boot-splash,#agy-boot-splash .agy-sk-bar,#agy-boot-splash .agy-sk-dot{animation:none!important;transition:none!important}}` +
 		`</style>` +
 		`<div id="agy-boot-splash" aria-hidden="true">` +
-		`<div class="agy-sk-bar"><span class="agy-sk-pill" style="width:76px;height:26px;border-radius:8px"></span><span class="agy-sk-pill" style="width:28px;height:28px;border-radius:9px"></span></div>` +
-		`<div class="agy-sk-mid"><img class="agy-sk-logo" src="/_suite/favicon.png?v=` + ver + `" alt="" width="52" height="52"/><div class="agy-sk-lines"><span class="agy-sk-pill" style="width:72%"></span><span class="agy-sk-pill" style="width:100%"></span><span class="agy-sk-pill" style="width:56%"></span></div></div>` +
-		`<div class="agy-sk-comp"></div>` +
-		`</div>`
+		`<div class="agy-sk-top"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3.2c1.1 0 2 .6 2.5 1.7l5.3 13.6c.4 1-.4 2-1.4 1.8-2.4-.5-4.3-2.6-6.4-2.6s-4 2.1-6.4 2.6c-1 .2-1.8-.8-1.4-1.8L9.5 4.9C10 3.8 10.9 3.2 12 3.2z" fill="url(#agySkG)"/><defs><linearGradient id="agySkG" x1="4" y1="20" x2="20" y2="4" gradientUnits="userSpaceOnUse"><stop stop-color="#4285F4"/><stop offset="0.55" stop-color="#34A853"/><stop offset="1" stop-color="#FBBC05"/></linearGradient></defs></svg><div class="agy-sk-icons"><span class="agy-sk-dot"></span><span class="agy-sk-dot"></span></div></div>` +
+		`<div class="agy-sk-list">` +
+		`<div class="agy-sk-row"><span class="agy-sk-bar" style="width:42%;height:11px;opacity:.7"></span></div>` +
+		`<div class="agy-sk-row"><span class="agy-sk-bar" style="width:62%"></span><span class="agy-sk-bar" style="width:26px;height:11px;opacity:.6"></span></div>` +
+		`<div class="agy-sk-row"><span class="agy-sk-bar" style="width:48%"></span><span class="agy-sk-bar" style="width:24px;height:11px;opacity:.6"></span></div>` +
+		`<div class="agy-sk-row"><span class="agy-sk-bar" style="width:74%"></span><span class="agy-sk-bar" style="width:28px;height:11px;opacity:.6"></span></div>` +
+		`<div class="agy-sk-row"><span class="agy-sk-bar" style="width:56%"></span><span class="agy-sk-bar" style="width:22px;height:11px;opacity:.6"></span></div>` +
+		`</div>` +
+		`<div class="agy-sk-foot"><div class="agy-sk-box"><span class="agy-sk-bar" style="width:52%;height:12px"></span><span class="agy-sk-bar" style="width:36%;height:11px;opacity:.7"></span></div></div>` +
+		`</div>` +
+		`<script>(function(){try{var ov=document.getElementById('agy-boot-splash');var t=localStorage.getItem('agy_pwa_theme')||localStorage.getItem('agy_turbo_theme')||'';var bg=localStorage.getItem('agy_pwa_bg')||'';if(!t&&window.matchMedia)t=window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';if(ov&&(t==='light'||t==='dark'))ov.setAttribute('data-theme',t);if(ov&&bg&&/^#[0-9a-fA-F]{6}$/.test(bg))ov.style.background=bg;var col=(bg&&/^#[0-9a-fA-F]{6}$/.test(bg))?bg:(t==='dark'?'#121317':'#ffffff');var ms=document.querySelectorAll('meta[name="theme-color"]');if(ms.length){ms[0].removeAttribute('media');ms[0].setAttribute('content',col);for(var i=1;i<ms.length;i++)ms[i].remove();}}catch(_){}})();</script>`
 }
 
 // buildBootSplashJS coordinates fade-out of the inline boot skeleton once #root mounts cleanly.
 func buildBootSplashJS() string {
-	ver := pwaIconVersion()
 	return `
 (function(){
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
-  function syncTheme(ov) {
-    try {
-      var pref = localStorage.getItem('agy_turbo_theme') || localStorage.getItem('theme') || '';
-      if (pref === 'light' || pref === 'dark') ov.setAttribute('data-theme', pref);
-    } catch(_) {}
-  }
   function attachSplash() {
     var root = document.getElementById('root');
     var ov = document.getElementById('agy-boot-splash');
@@ -45,21 +47,7 @@ func buildBootSplashJS() string {
       if (st0) { try { st0.remove(); } catch(_) {} }
       return;
     }
-    if (!ov && document.body) {
-      ov = document.createElement('div');
-      ov.id = 'agy-boot-splash';
-      ov.style.cssText = 'position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:#121317;transition:opacity 150ms ease;pointer-events:none;';
-      var img = document.createElement('img');
-      img.src = '/_suite/favicon.png?v=` + ver + `';
-      img.alt = 'Antigravity';
-      img.width = 52;
-      img.height = 52;
-      img.style.cssText = 'width:52px;height:52px;object-fit:contain;border-radius:13px;';
-      ov.appendChild(img);
-      document.body.appendChild(ov);
-    }
     if (!ov) return;
-    syncTheme(ov);
     var cleared = false;
     function done() {
       if (cleared) return;
@@ -69,7 +57,7 @@ func buildBootSplashJS() string {
         try { ov.remove(); } catch(_) {}
         var st = document.getElementById('agy-boot-splash-css');
         if (st) { try { st.remove(); } catch(_) {} }
-      }, 170);
+      }, 160);
     }
     if (root && typeof MutationObserver !== 'undefined') {
       var obs = new MutationObserver(function(){

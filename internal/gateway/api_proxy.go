@@ -48,10 +48,8 @@ func readSanitizedProxyMap() map[string]any {
 	return cfg
 }
 
-func (d *DaemonServer) handleProxyStatus(w http.ResponseWriter, _ *http.Request) {
-	rep := d.discoverForStatusPoll()
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSONDaemon(w, http.StatusOK, d.buildProxyStatusPayload(rep))
+func (d *DaemonServer) handleProxyStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSONDaemonETag(w, r, d.buildProxyStatusPayload(d.discoverForStatusPoll()))
 }
 
 func (d *DaemonServer) handleProxyScan(w http.ResponseWriter, r *http.Request) {

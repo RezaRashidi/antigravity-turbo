@@ -54,7 +54,7 @@ func (d *DaemonServer) handleShareControl(w http.ResponseWriter, r *http.Request
 		}
 		ports := d.shareSrv.Ports()
 		runningModes := d.shareSrv.RunningModes()
-		writeJSONDaemon(w, http.StatusOK, map[string]any{
+		writeJSONDaemonETag(w, r, map[string]any{
 			"ok":            true,
 			"shares":        shares,
 			"history":       d.shareSrv.History(200),

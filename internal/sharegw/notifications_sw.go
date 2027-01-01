@@ -28,8 +28,7 @@ func buildManifestJSON() string {
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#121317",
-  "theme_color": "#121317",
+  "background_color": "#ffffff",
   "prefer_related_applications": false,
   "icons": [
     {
@@ -289,10 +288,31 @@ func writeCachedPNG(w http.ResponseWriter, r *http.Request, data []byte) {
 }
 
 func buildServiceWorkerJS() string {
-	assetVer := suiteAssetBundleVersion() + "-" + pwaIconVersion() + "-b3"
+	assetVer := suiteAssetBundleVersion() + "-" + pwaIconVersion() + "-b4"
 	out := strings.ReplaceAll(serverServiceWorkerJS, "__ICON_VER__", fmt.Sprintf("%q", pwaIconVersion()))
 	out = strings.ReplaceAll(out, "__MAIN_VER__", fmt.Sprintf("%q", mainJSSuiteVersion()))
 	return strings.ReplaceAll(out, "__ASSET_VER__", fmt.Sprintf("%q", assetVer))
+}
+
+func writeETagText(w http.ResponseWriter, r *http.Request, contentType, body string, extraHeaders map[string]string) {
+	raw := []byte(body)
+	sum := sha256.Sum256(raw)
+	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", etag)
+	for k, v := range extraHeaders {
+		w.Header().Set(k, v)
+	}
+	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && strings.Contains(inm, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = w.Write(raw)
 }
 
 func (s *Server) serveServiceWorkerJS(w http.ResponseWriter, r *http.Request) {
@@ -300,24 +320,13 @@ func (s *Server) serveServiceWorkerJS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-	w.Header().Set("Service-Worker-Allowed", "/")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.WriteHeader(http.StatusOK)
-	if r.Method == http.MethodHead {
-		return
-	}
-	_, _ = w.Write([]byte(buildServiceWorkerJS()))
+	writeETagText(w, r, "application/javascript; charset=utf-8", buildServiceWorkerJS(), map[string]string{
+		"Service-Worker-Allowed": "/",
+	})
 }
 
 func (s *Server) serveWebManifest(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.WriteHeader(http.StatusOK)
-	if r.Method == http.MethodHead {
-		return
-	}
-	_, _ = w.Write([]byte(buildManifestJSON()))
+	writeETagText(w, r, "application/manifest+json; charset=utf-8", buildManifestJSON(), nil)
 }
 
 func (s *Server) servePWABadge(w http.ResponseWriter, r *http.Request, size int) {

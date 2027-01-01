@@ -26,6 +26,7 @@ function isImmutableStaticAsset(urlObj) {
   if (p === '/sw.js' || p === '/_suite/manifest.webmanifest') return false;
   if (p.indexOf('/api/') === 0 || p.indexOf('/_auth/') === 0) return false;
   if (isMainCoreAsset(urlObj)) return true;
+  if (p.indexOf('/symbols-icons/') === 0 || p === '/favicon.ico') return true;
   if (p.indexOf('/_suite/') === 0 && (hasVer || p === '/_suite/badge-96.png')) {
     return true;
   }

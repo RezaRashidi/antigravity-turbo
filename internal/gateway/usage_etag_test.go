@@ -40,3 +40,25 @@ func TestHandleUsageActive_ETagAnd304(t *testing.T) {
 		t.Fatalf("expected empty body on 304 response, got %d bytes", rec2.Body.Len())
 	}
 }
+
+func TestHotPollingEndpoints_ETag304(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("HOME", t.TempDir())
+
+	d := NewDaemonServer(DaemonOptions{})
+	tok := d.SessionToken()
+	for _, path := range []string{"/api/multi-account/state", "/api/multi-account/proxy-status"} {
+		r1 := doDaemonReq(t, d.Handler(), http.MethodGet, path, tok, nil, nil)
+		if r1.Code != http.StatusOK {
+			t.Fatalf("%s first GET expected 200, got %d", path, r1.Code)
+		}
+		etag := r1.Header().Get("ETag")
+		if etag == "" {
+			t.Fatalf("%s expected non-empty ETag", path)
+		}
+		r2 := doDaemonReq(t, d.Handler(), http.MethodGet, path, tok, nil, map[string]string{"If-None-Match": etag})
+		if r2.Code != http.StatusNotModified || r2.Body.Len() != 0 {
+			t.Fatalf("%s conditional GET expected 304 empty body, got code=%d len=%d", path, r2.Code, r2.Body.Len())
+		}
+	}
+}

@@ -14,13 +14,18 @@ func TestBuildSuiteAssetTagsAndGuestHTML_MobileViewportAndTelemetry(t *testing.T
 	for _, want := range []string{
 		mobileViewportMetaTag,
 		`/_suite/mobile.css`,
-		`apple-mobile-web-app-status-bar-style`,
+		`/_suite/server_shell.js?v=`,
+		`apple-mobile-web-app-status-bar-style" content="default"`,
+		`name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff"`,
+		`name="theme-color" media="(prefers-color-scheme: dark)" content="#121317"`,
 		`AudioWorkletNode`,
-		`agy-mobile-sidebar`,
 	} {
 		if !strings.Contains(srvInjection, want) {
 			t.Fatalf("server HTML injection missing %q", want)
 		}
+	}
+	if len(srvInjection) > 12*1024 {
+		t.Fatalf("expected lean Server Mode HTML injection (<12KB) after extracting server_shell.js, got %d bytes", len(srvInjection))
 	}
 
 	fullInjection := buildGuestHTMLInjection(&ShareEntry{Scope: "full"}, false, true, "")
@@ -163,14 +168,9 @@ func TestMobileHeaderHub_TwoRowComposer_ImmutableCaching_AndSWStaticCache(t *tes
 	}
 	srvInj := buildGuestHTMLInjectionWithOpts(nil, true, true, "", false)
 	for _, want := range []string{
-		`__agyOpenMobileHubSheet`,
-		`__agyEnsureTurboLoaded`,
-		`__agyNotifController`,
-		`/_suite/auto_updater.js?v=`,
-		`agy-shell-update-pill`,
-		`agy-mobile-reconn-pill`,
-		`agy-clear-shell-cache`,
-		`silentWakeProbe`,
+		`/_suite/server_shell.js?v=`,
+		`media="(prefers-color-scheme: light)" content="#ffffff"`,
+		`media="(prefers-color-scheme: dark)" content="#121317"`,
 	} {
 		if !strings.Contains(srvInj, want) {
 			t.Fatalf("server HTML injection missing %q", want)
@@ -190,15 +190,47 @@ func TestMobileHeaderHub_TwoRowComposer_ImmutableCaching_AndSWStaticCache(t *tes
 		t.Fatalf("expected /_suite/auto_updater.js to be lazy-loaded rather than eagerly deferred")
 	}
 
-	// Inline zero-flash boot skeleton HTML includes theme-aware styling & shimmer layout
+	// /_suite/server_shell.js serves combined mobile shell + push + hub JS (immutable + 403 for guests)
+	recShell := httptest.NewRecorder()
+	reqShell := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:43001/_suite/server_shell.js?v=test123", nil)
+	if !s.ServeSuiteAsset(recShell, reqShell, ShareEntry{Scope: "full"}, true) || recShell.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /_suite/server_shell.js, got code=%d", recShell.Code)
+	}
+	if cc := recShell.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Fatalf("expected immutable Cache-Control on versioned server_shell.js, got %q", cc)
+	}
+	shellJS := recShell.Body.String()
+	for _, want := range []string{
+		`__agyOpenMobileHubSheet`,
+		`__agyEnsureTurboLoaded`,
+		`__agyNotifController`,
+		`/_suite/auto_updater.js?v=`,
+		`agy-shell-update-pill`,
+		`agy-mobile-reconn-pill`,
+		`agy-clear-shell-cache`,
+		`silentWakeProbe`,
+		`syncPwaThemeColor`,
+		`agy_pwa_theme`,
+	} {
+		if !strings.Contains(shellJS, want) {
+			t.Fatalf("server_shell.js missing %q", want)
+		}
+	}
+	recGuestShell := httptest.NewRecorder()
+	s.ServeSuiteAsset(recGuestShell, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:43001/_suite/server_shell.js", nil), ShareEntry{Scope: "chat"}, false)
+	if recGuestShell.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for guest /_suite/server_shell.js, got %d", recGuestShell.Code)
+	}
+
+	// Inline zero-flash boot skeleton HTML includes light/dark native styling, shimmer & synchronous theme-color sync
 	sk := buildInlineBootSkeletonHTML()
-	for _, want := range []string{`id="agy-boot-splash"`, `prefers-color-scheme:light`, `agySkPulse`, `/_suite/favicon.png?v=`} {
+	for _, want := range []string{`id="agy-boot-splash"`, `prefers-color-scheme:dark`, `agySkShimmer`, `agy_pwa_theme`, `agy_pwa_bg`, `theme-color`} {
 		if !strings.Contains(sk, want) {
 			t.Fatalf("inline boot skeleton missing %q", want)
 		}
 	}
 
-	// 3. Service Worker includes split MAIN/STATIC/SHELL caches, fail-closed auth purge, and valid JS syntax
+	// 3. Service Worker includes split MAIN/STATIC/SHELL caches, icons cache, fail-closed auth purge, and valid JS syntax
 	sw := buildServiceWorkerJS()
 	for _, want := range []string{
 		"isImmutableStaticAsset",
@@ -209,6 +241,7 @@ func TestMobileHeaderHub_TwoRowComposer_ImmutableCaching_AndSWStaticCache(t *tes
 		"SHELL_CACHE",
 		"caches.open(STATIC_CACHE)",
 		"caches.open(MAIN_CACHE)",
+		"/symbols-icons/",
 		"agy-static-",
 		"agy-shell-",
 		"agy-auth-expired",
@@ -222,6 +255,7 @@ func TestMobileHeaderHub_TwoRowComposer_ImmutableCaching_AndSWStaticCache(t *tes
 	if nodePath, err := exec.LookPath("node"); err == nil {
 		for name, src := range map[string]string{
 			"sw.js":           sw,
+			"server_shell.js": shellJS,
 			"mobile_shell.js": buildMobileShellJS(),
 			"boot_splash.js":  buildBootSplashJS(),
 			"mobile_hub.js":   buildMobileHeaderHubJS("/_suite/auto_updater.js?v=test"),

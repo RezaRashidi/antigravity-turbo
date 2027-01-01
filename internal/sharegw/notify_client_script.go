@@ -38,10 +38,7 @@ func buildServerNotificationJS() string {
   var swPromise = null;
   function ensureSW() {
     if (!swPromise) {
-      swPromise = navigator.serviceWorker.register('/sw.js', { scope: '/' }).then(function(reg){
-        if (reg && typeof reg.update === 'function') { try { void reg.update(); } catch (_) {} }
-        return reg;
-      }).catch(function(){ return null; });
+      swPromise = navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function(){ return null; });
     }
     return swPromise;
   }

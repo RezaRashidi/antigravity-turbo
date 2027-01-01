@@ -133,10 +133,12 @@ func buildSuiteAssetTags(entry *ShareEntry, isServerSess bool, includeBrowserPan
 			front = append(front,
 				`<meta name="mobile-web-app-capable" content="yes" />`,
 				`<meta name="apple-mobile-web-app-capable" content="yes" />`,
-				`<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />`,
-				`<meta name="theme-color" content="#121317" />`,
+				`<meta name="apple-mobile-web-app-status-bar-style" content="default" />`,
+				`<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />`,
+				`<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#121317" />`,
 				`<link rel="apple-touch-icon" href="/_suite/icon-192.png?v=`+iv+`" />`,
 				`<link rel="manifest" href="/_suite/manifest.webmanifest" crossorigin="use-credentials" />`,
+				`<script defer src="/_suite/server_shell.js?v=`+av+`"></script>`,
 			)
 			if wantBrowserPanel {
 				front = append(front, `<script defer src="/_suite/browser_panel.js?v=`+av+`"></script>`)
@@ -272,13 +274,14 @@ try {
     var hTid = setInterval(function(){ attempts++; if (mountHelper() || attempts > 40) clearInterval(hTid); }, 1500);
   }
 })();`
-		extraServerJS := ""
+		inlineExtra := ""
 		if isServerSess {
-			autoURL := "/_suite/auto_updater.js?v=" + suiteAssetBundleVersion()
-			extraServerJS = buildBootSplashJS() + buildServerNotificationJS() + buildMobileHeaderHubJS(autoURL)
+			inlineExtra = buildBootSplashJS()
+		} else {
+			inlineExtra = buildMobileShellJS()
 		}
 		return "<script>(function(){\n'use strict';\nwindow.__AGY_ROUTER_HOST__ = window.location.origin;\nwindow.__AGY_SHARE_GATEWAY_CONFIG__ = " +
-			string(gwCfgJSON) + ";" + bootTokJS + buildBrowserPolyfillJS() + buildTitleGuardJS("Antigravity", false) + buildMobileShellJS() + remoteHelperJS + extraServerJS +
+			string(gwCfgJSON) + ";" + bootTokJS + buildBrowserPolyfillJS() + buildTitleGuardJS("Antigravity", false) + remoteHelperJS + inlineExtra +
 			"\n})();</script>\n" + buildSuiteAssetTags(entry, isServerSess, includeBrowserPanel)
 	}
 

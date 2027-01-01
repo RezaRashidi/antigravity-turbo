@@ -134,12 +134,21 @@ func TestServerModeStealthNginxSessionHashAndTurboAccess(t *testing.T) {
 		t.Fatalf("expected reloaded server to validate raw cookie against hashed store")
 	}
 
-	// 4. Server Mode HTML injection + /_suite/auto_updater.js + /api/turbo/* + /api/updater/* access
+	// 4. Server Mode HTML injection + /_suite/server_shell.js + /_suite/auto_updater.js + /api/turbo/* + /api/updater/* access
 	inj := buildGuestHTMLInjection(nil, true, true, "boot-tok-123")
-	for _, tag := range []string{"/_suite/multi_account.js", "/_suite/experiments.js", "/_suite/auto_updater.js", "/_suite/rtl.js"} {
+	for _, tag := range []string{"/_suite/multi_account.js", "/_suite/experiments.js", "/_suite/server_shell.js", "/_suite/rtl.js"} {
 		if !strings.Contains(inj, tag) {
 			t.Fatalf("Server Mode HTML injection missing %s", tag)
 		}
+	}
+	shellRes, err := cli.Get(gw.URL + "/_suite/server_shell.js")
+	if err != nil {
+		t.Fatalf("GET /_suite/server_shell.js failed: %v", err)
+	}
+	shellBody, _ := io.ReadAll(shellRes.Body)
+	_ = shellRes.Body.Close()
+	if shellRes.StatusCode != http.StatusOK || !strings.Contains(string(shellBody), "/_suite/auto_updater.js") {
+		t.Fatalf("expected /_suite/server_shell.js 200 referencing auto_updater.js, got code=%d", shellRes.StatusCode)
 	}
 	autoRes, err := cli.Get(gw.URL + "/_suite/auto_updater.js")
 	if err != nil {

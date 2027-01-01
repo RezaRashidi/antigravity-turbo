@@ -293,14 +293,26 @@ func TestServerModeNotificationsAndGuestIsolation(t *testing.T) {
 		}
 	}
 
-	// 3. Server HTML injection contains SW registration + push helper; guest HTML does not
+	// 3. Server HTML injection references server_shell.js + manifest; guest HTML does not
 	srvHTML := buildGuestHTMLInjection(nil, true, true, "")
-	if !strings.Contains(srvHTML, "/sw.js") || !strings.Contains(srvHTML, "manifest.webmanifest") {
-		t.Fatalf("server HTML missing SW/manifest tags")
+	if !strings.Contains(srvHTML, "/_suite/server_shell.js") || !strings.Contains(srvHTML, "manifest.webmanifest") {
+		t.Fatalf("server HTML missing server_shell.js/manifest tags")
 	}
 	guestHTML := buildGuestHTMLInjection(&chatShare, false, true, "")
-	if strings.Contains(guestHTML, "/sw.js") || strings.Contains(guestHTML, "push/subscribe") {
-		t.Fatalf("guest HTML leaked Server Mode push scripts")
+	if strings.Contains(guestHTML, "/sw.js") || strings.Contains(guestHTML, "push/subscribe") || strings.Contains(guestHTML, "/_suite/server_shell.js") {
+		t.Fatalf("guest HTML leaked Server Mode push/shell scripts")
+	}
+	// /sw.js and manifest.webmanifest return ETag + 304 Not Modified on conditional revalidation
+	if swETag := swRes.Header.Get("ETag"); swETag != "" {
+		req304, _ := http.NewRequest(http.MethodGet, srvGW.URL+"/sw.js", nil)
+		req304.AddCookie(&http.Cookie{Name: serverSessionCookieName, Value: rawSID})
+		req304.Header.Set("If-None-Match", swETag)
+		if r304, err := http.DefaultClient.Do(req304); err == nil {
+			_ = r304.Body.Close()
+			if r304.StatusCode != http.StatusNotModified {
+				t.Fatalf("expected 304 for conditional /sw.js, got %d", r304.StatusCode)
+			}
+		}
 	}
 }
 
