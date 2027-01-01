@@ -20,7 +20,7 @@ func buildInlineBootSkeletonHTML() string {
 		`@media (prefers-reduced-motion:reduce){#agy-boot-splash,#agy-boot-splash .agy-sk-bar,#agy-boot-splash .agy-sk-dot{animation:none!important;transition:none!important}}` +
 		`</style>` +
 		`<div id="agy-boot-splash" aria-hidden="true">` +
-		`<div class="agy-sk-top"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3.2c1.1 0 2 .6 2.5 1.7l5.3 13.6c.4 1-.4 2-1.4 1.8-2.4-.5-4.3-2.6-6.4-2.6s-4 2.1-6.4 2.6c-1 .2-1.8-.8-1.4-1.8L9.5 4.9C10 3.8 10.9 3.2 12 3.2z" fill="url(#agySkG)"/><defs><linearGradient id="agySkG" x1="4" y1="20" x2="20" y2="4" gradientUnits="userSpaceOnUse"><stop stop-color="#4285F4"/><stop offset="0.55" stop-color="#34A853"/><stop offset="1" stop-color="#FBBC05"/></linearGradient></defs></svg><div class="agy-sk-icons"><span class="agy-sk-dot"></span><span class="agy-sk-dot"></span></div></div>` +
+		`<div class="agy-sk-top"><span class="agy-sk-bar" style="width:28px;height:20px;border-radius:6px"></span><div class="agy-sk-icons"><span class="agy-sk-dot"></span><span class="agy-sk-dot"></span></div></div>` +
 		`<div class="agy-sk-list">` +
 		`<div class="agy-sk-row"><span class="agy-sk-bar" style="width:42%;height:11px;opacity:.7"></span></div>` +
 		`<div class="agy-sk-row"><span class="agy-sk-bar" style="width:62%"></span><span class="agy-sk-bar" style="width:26px;height:11px;opacity:.6"></span></div>` +

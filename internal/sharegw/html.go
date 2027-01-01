@@ -204,8 +204,12 @@ func buildGuestHTMLInjectionWithOpts(entry *ShareEntry, isServerSess, isRemote b
 try {
   var _bootTok = ` + string(tokJSON) + `;
   var _prevBootTok = '';
-  try { _prevBootTok = localStorage.getItem('agy_last_boot_tok') || ''; } catch(_) {}
-  if (_bootTok && _bootTok !== _prevBootTok && !/(?:^|[#&])t=/.test(location.hash || '')) {
+  var _hasSess = false;
+  try {
+    _prevBootTok = localStorage.getItem('agy_last_boot_tok') || '';
+    _hasSess = !!localStorage.getItem('agy_session_csrf_token');
+  } catch(_) {}
+  if (_bootTok && (_bootTok !== _prevBootTok || !_hasSess) && !/(?:^|[#&])t=/.test(location.hash || '')) {
     try {
       localStorage.setItem('agy_last_boot_tok', _bootTok);
       localStorage.removeItem('agy_session_csrf_token');

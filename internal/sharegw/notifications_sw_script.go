@@ -78,18 +78,23 @@ self.addEventListener('install', function (event) {
 });
 
 self.addEventListener('activate', function (event) {
+  var prunedShell = false;
   event.waitUntil(
     caches.keys().then(function (keys) {
       return Promise.all(keys.map(function (k) {
         if ((k.indexOf('agy-main-') === 0 && k !== MAIN_CACHE) ||
             (k.indexOf('agy-static-') === 0 && k !== STATIC_CACHE) ||
             (k.indexOf('agy-shell-') === 0 && k !== SHELL_CACHE)) {
+          if (k.indexOf('agy-shell-') === 0) prunedShell = true;
           return caches.delete(k);
         }
         return Promise.resolve();
       }));
     }).catch(function () {}).then(function () {
       return self.clients.claim();
+    }).then(function () {
+      if (prunedShell) return notifyAllClients({ type: 'agy-shell-updated', version: SHELL_CACHE });
+      return undefined;
     })
   );
 });
@@ -114,7 +119,14 @@ self.addEventListener('fetch', function (event) {
       caches.open(SHELL_CACHE).then(function (cache) {
         return cache.match(SHELL_URL).then(function (cached) {
           var revalidate = function () {
-            return fetch(req, { credentials: 'same-origin', redirect: 'follow', cache: 'no-store' }).then(function (res) {
+            var navFetch = new Request(req.url, {
+              method: 'GET',
+              credentials: 'same-origin',
+              redirect: 'follow',
+              cache: 'no-store',
+              headers: { 'Accept': 'text/html,application/xhtml+xml' }
+            });
+            return fetch(navFetch).then(function (res) {
               var authFailed = !res || res.status === 401 || res.status === 403 ||
                 (res.redirected && /\/_auth\/login/.test(res.url || ''));
               if (authFailed) {
@@ -124,11 +136,11 @@ self.addEventListener('fetch', function (event) {
                 }).then(function () { return res; });
               }
               var ct = (res.headers && res.headers.get('content-type') || '').toLowerCase();
-              if (res.ok && res.status === 200 && !res.redirected && res.type === 'basic' && ct.indexOf('text/html') !== -1) {
-                var nextVer = (res.headers.get('x-agy-shell-ver') || '').trim();
+              var nextVer = (res.headers && res.headers.get('x-agy-shell-ver') || '').trim();
+              if (res.ok && res.status === 200 && !res.redirected && res.type === 'basic' && ct.indexOf('text/html') !== -1 && nextVer) {
                 var prevVer = (cached && cached.headers && cached.headers.get('x-agy-shell-ver') || '').trim();
                 try { cache.put(SHELL_URL, res.clone()).catch(function () {}); } catch (_) {}
-                if (cached && prevVer && nextVer && prevVer !== nextVer) {
+                if (cached && prevVer && prevVer !== nextVer) {
                   void notifyAllClients({ type: 'agy-shell-updated', version: nextVer });
                 }
               }

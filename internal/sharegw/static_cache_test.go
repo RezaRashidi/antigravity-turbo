@@ -206,7 +206,7 @@ func TestLSStaticCache_BrotliSingleflightLargeAssetAndServerHTML(t *testing.T) {
 	if cc := rrHTML.Header().Get("Cache-Control"); cc != "no-store" {
 		t.Fatalf("expected Cache-Control: no-store on Server Mode HTML, got %q", cc)
 	}
-	if sv := rrHTML.Header().Get("X-Agy-Shell-Ver"); !strings.Contains(sv, "20270101-"+mainJSSuiteVersion()) || !strings.HasSuffix(sv, "-eb0") {
+	if sv := rrHTML.Header().Get("X-Agy-Shell-Ver"); !strings.Contains(sv, "20270101-"+mainJSSuiteVersion()) || !strings.Contains(sv, "-eb0-") {
 		t.Fatalf("unexpected X-Agy-Shell-Ver=%q", sv)
 	}
 	bodyHTML := rrHTML.Body.String()
@@ -217,12 +217,12 @@ func TestLSStaticCache_BrotliSingleflightLargeAssetAndServerHTML(t *testing.T) {
 		t.Fatalf("expected browser_panel.js omitted when ElectronBrowser=false")
 	}
 
-	// With ElectronBrowser=true, browser_panel.js is included and X-Agy-Shell-Ver flips to -eb1
+	// With ElectronBrowser=true, browser_panel.js is included and X-Agy-Shell-Ver flips to -eb1-
 	s.SetConfig(Config{Enabled: true, ElectronBrowser: true, Port: 43011})
 	rrHTML2 := httptest.NewRecorder()
 	s.proxyToLSWithShare(rrHTML2, httptest.NewRequest(http.MethodGet, "/", nil), ls, nil)
-	if !strings.HasSuffix(rrHTML2.Header().Get("X-Agy-Shell-Ver"), "-eb1") || !strings.Contains(rrHTML2.Body.String(), `/_suite/browser_panel.js`) {
-		t.Fatalf("expected browser_panel.js & -eb1 shell version when ElectronBrowser=true, got ver=%q", rrHTML2.Header().Get("X-Agy-Shell-Ver"))
+	if !strings.Contains(rrHTML2.Header().Get("X-Agy-Shell-Ver"), "-eb1-") || !strings.Contains(rrHTML2.Body.String(), `/_suite/browser_panel.js`) {
+		t.Fatalf("expected browser_panel.js & -eb1- shell version when ElectronBrowser=true, got ver=%q", rrHTML2.Header().Get("X-Agy-Shell-Ver"))
 	}
 
 	// 5. /i18n/en.json?v=... and /prism/components/*.js are Brotli-cached via static_cache.go
@@ -243,23 +243,21 @@ func TestLSStaticCache_BrotliSingleflightLargeAssetAndServerHTML(t *testing.T) {
 		t.Fatalf("expected /i18n/en.json fetched once from LS and cached, got %d fetches", mainHits.Load()-hitsBefore)
 	}
 
-	// 6. Non-navigation fetch('/') probe (Sec-Fetch-Mode: cors) skips /auth/mint bootstrap token
-	reqProbe := httptest.NewRequest(http.MethodGet, "/", nil)
-	reqProbe.Header.Set("Sec-Fetch-Mode", "cors")
-	reqProbe.Header.Set("Accept", "*/*")
-	rrProbe := httptest.NewRecorder()
-	s.proxyToLSWithShare(rrProbe, reqProbe, ls, nil)
-	if strings.Contains(rrProbe.Body.String(), "minted-tok-xyz") {
-		t.Fatalf("expected non-navigation cors fetch('/') probe to skip /auth/mint")
+	// 6. SW revalidation (Sec-Fetch-Mode: same-origin/cors) MUST still mint bootstrap token so SHELL_CACHE never stores token-less HTML
+	reqSWReval := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqSWReval.Header.Set("Sec-Fetch-Mode", "same-origin")
+	reqSWReval.Header.Set("Accept", "text/html,application/xhtml+xml")
+	rrSWReval := httptest.NewRecorder()
+	s.proxyToLSWithShare(rrSWReval, reqSWReval, ls, nil)
+	if !strings.Contains(rrSWReval.Body.String(), "minted-tok-xyz") {
+		t.Fatalf("expected SW revalidation GET / to ALWAYS mint bootstrap token")
 	}
-	// Navigation request still mints bootstrap token normally
-	reqNav := httptest.NewRequest(http.MethodGet, "/", nil)
-	reqNav.Header.Set("Sec-Fetch-Mode", "navigate")
-	reqNav.Header.Set("Accept", "text/html")
-	rrNav := httptest.NewRecorder()
-	s.proxyToLSWithShare(rrNav, reqNav, ls, nil)
-	if !strings.Contains(rrNav.Body.String(), "minted-tok-xyz") {
-		t.Fatalf("expected navigate GET / to mint bootstrap token")
+	// Changing LS CSRF token (e.g. server restart) changes X-Agy-Shell-Ver so SW auto-refreshes stale App Shell
+	lsRestarted := LSAuthInfo{Port: port, CSRFToken: "csrf-after-restart"}
+	rrRestarted := httptest.NewRecorder()
+	s.proxyToLSWithShare(rrRestarted, httptest.NewRequest(http.MethodGet, "/", nil), lsRestarted, nil)
+	if rrRestarted.Header().Get("X-Agy-Shell-Ver") == rrSWReval.Header().Get("X-Agy-Shell-Ver") {
+		t.Fatalf("expected X-Agy-Shell-Ver to change after LS restart, stayed %q", rrRestarted.Header().Get("X-Agy-Shell-Ver"))
 	}
 }
 

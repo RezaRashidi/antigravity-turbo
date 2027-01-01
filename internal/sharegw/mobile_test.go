@@ -222,12 +222,15 @@ func TestMobileHeaderHub_TwoRowComposer_ImmutableCaching_AndSWStaticCache(t *tes
 		t.Fatalf("expected 403 for guest /_suite/server_shell.js, got %d", recGuestShell.Code)
 	}
 
-	// Inline zero-flash boot skeleton HTML includes light/dark native styling, shimmer & synchronous theme-color sync
+	// Inline zero-flash boot skeleton HTML includes light/dark native styling, shimmer & synchronous theme-color sync without fake colored SVG
 	sk := buildInlineBootSkeletonHTML()
 	for _, want := range []string{`id="agy-boot-splash"`, `prefers-color-scheme:dark`, `agySkShimmer`, `agy_pwa_theme`, `agy_pwa_bg`, `theme-color`} {
 		if !strings.Contains(sk, want) {
 			t.Fatalf("inline boot skeleton missing %q", want)
 		}
+	}
+	if strings.Contains(sk, `#34A853`) || strings.Contains(sk, `<svg`) {
+		t.Fatalf("inline boot skeleton should not render fake green SVG logo")
 	}
 
 	// 3. Service Worker includes split MAIN/STATIC/SHELL caches, icons cache, fail-closed auth purge, and valid JS syntax

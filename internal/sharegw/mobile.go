@@ -33,8 +33,9 @@ func buildMobileShellJS() string {
   function syncPwaThemeColor() {
     try {
       var root = document.getElementById('root');
-      var topbar = document.querySelector('header, [data-testid="titlebar"], [data-testid="sidebar-split"] > :last-child');
-      var rgb = sampleOpaqueBg(topbar) || sampleOpaqueBg(root && root.firstElementChild) || sampleOpaqueBg(document.body) || sampleOpaqueBg(document.documentElement);
+      var mounted = !!(root && root.childElementCount > 0);
+      var topbar = mounted ? document.querySelector('header, [data-testid="titlebar"], [data-testid="sidebar-split"] > :last-child') : null;
+      var rgb = (mounted && (sampleOpaqueBg(topbar) || sampleOpaqueBg(root.firstElementChild))) || sampleOpaqueBg(document.body) || sampleOpaqueBg(document.documentElement);
       var dark = false;
       var hex = '#ffffff';
       if (rgb) {
@@ -59,10 +60,12 @@ func buildMobileShellJS() string {
         if (target.getAttribute('content') !== hex) target.setAttribute('content', hex);
         for (var i = 1; i < metas.length; i++) metas[i].remove();
       }
-      try {
-        localStorage.setItem('agy_pwa_theme', dark ? 'dark' : 'light');
-        localStorage.setItem('agy_pwa_bg', hex);
-      } catch(_) {}
+      if (mounted) {
+        try {
+          localStorage.setItem('agy_pwa_theme', dark ? 'dark' : 'light');
+          localStorage.setItem('agy_pwa_bg', hex);
+        } catch(_) {}
+      }
     } catch(_) {}
   }
   function bindThemeSync() {
@@ -78,6 +81,13 @@ func buildMobileShellJS() string {
       var mo = new MutationObserver(sched);
       if (document.documentElement) mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
       if (document.body) mo.observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+      var rootEl = document.getElementById('root');
+      if (rootEl) {
+        var rmo = new MutationObserver(function(){
+          if (rootEl.childElementCount > 0) { rmo.disconnect(); sched(); }
+        });
+        rmo.observe(rootEl, { childList: true });
+      }
     }
     try {
       if (window.matchMedia) {
@@ -255,6 +265,19 @@ func buildMobileShellJS() string {
         clearShellCache();
         window.location.assign(d.url || '/_auth/login');
       } else if (d.type === 'agy-shell-updated') {
+        var rootEl = document.getElementById('root');
+        if (!rootEl || rootEl.childElementCount === 0) {
+          var lastReload = 0;
+          try { lastReload = Number(sessionStorage.getItem('agy_shell_auto_reload_at') || '0'); } catch(_) {}
+          if (Date.now() - lastReload > 8000) {
+            try {
+              sessionStorage.setItem('agy_shell_auto_reload_at', String(Date.now()));
+              localStorage.removeItem('agy_last_boot_tok');
+            } catch(_) {}
+            window.location.reload();
+            return;
+          }
+        }
         showShellUpdatePill();
       }
     });
