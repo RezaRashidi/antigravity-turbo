@@ -142,9 +142,12 @@ func (p *IsolatedUpstreamPool) RefreshAccount(ctx context.Context, id string) er
 	} else if status == "" {
 		status = "ok"
 	}
+	prevQuotas := append([]QuotaBucketView(nil), sec.View.Quotas...)
 	quotas := sec.View.Quotas
+	gotFreshQuotas := false
 	if qCode, qRaw, qErr := doCC("/v1internal:retrieveUserQuotaSummary", projBody); qErr == nil {
 		if qCode == http.StatusOK {
+			gotFreshQuotas = true
 			if mStatus == "" {
 				status, msg = "ok", ""
 				p.clearCooldown(id)
@@ -179,6 +182,11 @@ func (p *IsolatedUpstreamPool) RefreshAccount(ctx context.Context, id string) er
 	if p.onAccountsUpdated != nil {
 		if list, lErr := p.store.ListUpstreamAccountsCached(ctx); lErr == nil {
 			p.onAccountsUpdated(list)
+		}
+	}
+	if gotFreshQuotas && p.onQuotaResetDetected != nil {
+		if resets := DetectUpstreamQuotaResets(prevQuotas, quotas); len(resets) > 0 {
+			p.onQuotaResetDetected(ctx, sec.View.ID, sec.View.Email, resets)
 		}
 	}
 	return nil

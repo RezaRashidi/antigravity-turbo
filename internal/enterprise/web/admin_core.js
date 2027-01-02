@@ -17,11 +17,20 @@
     overviewPollTimer: null,
     overviewInFlight: false,
     overviewLastUpdated: '',
+    overviewLiveSSE: null,
+    overviewLivePollTimer: null,
+    overviewLiveRetryTimer: null,
+    overviewLiveInFlight: false,
+    overviewLiveMode: 'idle',
+    overviewSummaryRefreshTimer: null,
     config: null,
     secDraft: null,
     confirmRevokeSessions: false,
     upstreamAccounts: [],
     upstreamIsolatedDir: '',
+    oauthStatus: null,
+    showOAuthConfigBox: false,
+    oauthDraft: { client_id: '', client_secret: '', raw_json: '' },
     oauthSessionId: '',
     oauthAuthURL: '',
     showImportBox: false,
@@ -38,6 +47,10 @@
     confirmRevokeToken: {},
     confirmRevokeInvite: {},
     confirmResetQuota: {},
+    userResetFamily: {},
+    confirmBulkReset: false,
+    bulkResetWindow: 'weekly',
+    bulkResetFamily: 'all',
     confirmClearLogs: false,
     manageUserTab: {},
     userInvites: {},
@@ -195,6 +208,23 @@
       clearInterval(state.overviewPollTimer);
       state.overviewPollTimer = null;
     }
+    if (state.overviewLivePollTimer) {
+      clearInterval(state.overviewLivePollTimer);
+      state.overviewLivePollTimer = null;
+    }
+    if (state.overviewLiveRetryTimer) {
+      clearTimeout(state.overviewLiveRetryTimer);
+      state.overviewLiveRetryTimer = null;
+    }
+    if (state.overviewSummaryRefreshTimer) {
+      clearTimeout(state.overviewSummaryRefreshTimer);
+      state.overviewSummaryRefreshTimer = null;
+    }
+    if (state.overviewLiveSSE) {
+      try { state.overviewLiveSSE.close(); } catch (_) {}
+      state.overviewLiveSSE = null;
+    }
+    state.overviewLiveMode = state.overviewAutoRefresh ? 'idle' : 'paused';
   }
 
   function stopUsageTurnsTimer() {
@@ -462,22 +492,37 @@
     }
   }
 
-  async function api(path, method, body) {
+  async function api(path, method, body, opts) {
     const headers = {};
     if (state.csrf && method && method !== 'GET') headers['X-CSRF-Token'] = state.csrf;
-    const opts = { method: method || 'GET', credentials: 'same-origin', headers };
+    const fetchOpts = { method: method || 'GET', credentials: 'same-origin', headers };
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
-      opts.body = JSON.stringify(body);
+      fetchOpts.body = JSON.stringify(body);
     }
-    const resp = await fetch(path, opts);
-    const data = await resp.json().catch(() => ({ ok: false, error: 'HTTP ' + resp.status }));
-    if (resp.status === 401 && path !== '/enterprise/api/auth/admin/login' && !path.startsWith('/enterprise/api/auth/me')) {
-      stopAllPollTimers();
-      state.authed = false;
-      render();
+    const timeoutMs = (opts && Number(opts.timeoutMs)) || 12000;
+    let ctrl = null;
+    let timer = null;
+    if (typeof AbortController === 'function' && timeoutMs > 0) {
+      ctrl = new AbortController();
+      fetchOpts.signal = ctrl.signal;
+      timer = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, timeoutMs);
     }
-    return { status: resp.status, data };
+    try {
+      const resp = await fetch(path, fetchOpts);
+      const data = await resp.json().catch(() => ({ ok: false, error: 'HTTP ' + resp.status }));
+      if (resp.status === 401 && path !== '/enterprise/api/auth/admin/login' && !path.startsWith('/enterprise/api/auth/me')) {
+        stopAllPollTimers();
+        state.authed = false;
+        render();
+      }
+      return { status: resp.status, data };
+    } catch (err) {
+      const msg = (err && err.name === 'AbortError') ? 'Request timed out' : 'Network error';
+      return { status: 0, data: { ok: false, error: msg } };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   function buildUsageQueryParams(includePaging) {
@@ -624,6 +669,7 @@
       if (up.data.ok) {
         state.upstreamAccounts = up.data.accounts || [];
         state.upstreamIsolatedDir = up.data.isolated_dir || '';
+        if (up.data.oauth_status) state.oauthStatus = up.data.oauth_status;
       }
       if (us.data.ok) state.users = us.data.users || [];
       const dt = new Date();
@@ -638,6 +684,10 @@
       if (up.data.ok) {
         state.upstreamAccounts = up.data.accounts || [];
         state.upstreamIsolatedDir = up.data.isolated_dir || '';
+        state.oauthStatus = up.data.oauth_status || null;
+        if (state.oauthStatus && !state.oauthStatus.configured) {
+          state.showOAuthConfigBox = true;
+        }
       }
       if (cfg.data.ok) state.config = cfg.data.config;
       if (px.data.ok) state.proxy = px.data;
@@ -915,9 +965,13 @@
     document.addEventListener('visibilitychange', async () => {
       if (document.hidden || !state.authed) return;
       const NS = window.__agyEntAdmin;
-      if (state.tab === 'overview' && state.overviewAutoRefresh && NS.refreshOverviewData) {
-        const ok = await NS.refreshOverviewData();
-        if (ok && state.tab === 'overview') render();
+      if (state.tab === 'overview' && state.overviewAutoRefresh) {
+        if (NS.refreshLiveStreamsOnly) await NS.refreshLiveStreamsOnly();
+        if (NS.syncOverviewTimer && !state.overviewLiveSSE) NS.syncOverviewTimer();
+        if (NS.refreshOverviewData && !state.confirmBulkReset) {
+          const ok = await NS.refreshOverviewData();
+          if (ok && state.tab === 'overview' && !state.confirmBulkReset) render();
+        }
       } else if (state.tab === 'usage' && state.usageSubTab === 'turns' && state.usageAutoRefresh && (state.usageFilters.page || 1) <= 1) {
         await fetchUsageTurns({ silent: true, highlightNew: true });
         if (state.tab === 'usage' && state.usageSubTab === 'turns' && NS.updateUsageTurnsInPlace) {

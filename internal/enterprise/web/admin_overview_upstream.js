@@ -30,25 +30,38 @@
     return `${s}s`;
   }
 
+  function nowHMS() {
+    const dt = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
+  }
+
+  function liveModeBadgeText() {
+    if (!state.overviewAutoRefresh) return 'Paused';
+    if (state.overviewLiveMode === 'sse') return 'SSE · Live';
+    if (state.overviewLiveMode === 'poll') return '2s Poll';
+    if (state.overviewLiveMode === 'reconnecting') return 'Reconnecting...';
+    return 'Connecting...';
+  }
+
   async function refreshOverviewData() {
     if (!state.authed || state.overviewInFlight) return false;
     state.overviewInFlight = true;
     try {
       const [ov, up, us] = await Promise.all([
-        api('/enterprise/api/admin/overview', 'GET'),
-        api('/enterprise/api/admin/upstream', 'GET'),
-        api('/enterprise/api/admin/users', 'GET'),
+        api('/enterprise/api/admin/overview', 'GET', undefined, { timeoutMs: 10000 }),
+        api('/enterprise/api/admin/upstream', 'GET', undefined, { timeoutMs: 10000 }),
+        api('/enterprise/api/admin/users', 'GET', undefined, { timeoutMs: 12000 }),
       ]);
       if (ov.data && ov.data.ok) state.overview = ov.data;
       if (up.data && up.data.ok) {
         state.upstreamAccounts = up.data.accounts || [];
         state.upstreamIsolatedDir = up.data.isolated_dir || '';
+        if (up.data.oauth_status) state.oauthStatus = up.data.oauth_status;
       }
       if (us.data && us.data.ok) state.users = us.data.users || [];
-      const dt = new Date();
-      const pad = (n) => String(n).padStart(2, '0');
-      state.overviewLastUpdated = `${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
-      return true;
+      state.overviewLastUpdated = nowHMS();
+      return Boolean((ov.data && ov.data.ok) || (up.data && up.data.ok) || (us.data && us.data.ok));
     } catch (_) {
       return false;
     } finally {
@@ -56,20 +69,263 @@
     }
   }
 
+  function applyLivePayload(data) {
+    if (!data || !data.ok) return;
+    const prevActive = Number((state.overview && state.overview.active_streams) || 0);
+    const nextActive = Number(data.active_streams || 0);
+    if (!state.overview) state.overview = {};
+    state.overview.active_streams = nextActive;
+    state.overview.active_stream_users = Number(data.active_stream_users || 0);
+    state.overview.active_by_upstream = data.active_by_upstream || {};
+    state.overview.live_streams = Array.isArray(data.live_streams) ? data.live_streams : [];
+    state.overviewLastUpdated = nowHMS();
+    patchLiveStreamsDOM();
+    if (prevActive > nextActive && state.tab === 'overview' && !state.confirmBulkReset) {
+      if (state.overviewSummaryRefreshTimer) clearTimeout(state.overviewSummaryRefreshTimer);
+      state.overviewSummaryRefreshTimer = setTimeout(async () => {
+        state.overviewSummaryRefreshTimer = null;
+        if (!state.authed || state.tab !== 'overview' || state.confirmBulkReset) return;
+        const ok = await refreshOverviewData();
+        if (ok && state.authed && state.tab === 'overview' && !state.confirmBulkReset) render();
+      }, 450);
+    }
+  }
+
+  async function refreshLiveStreamsOnly() {
+    if (!state.authed || state.overviewLiveInFlight) return false;
+    state.overviewLiveInFlight = true;
+    try {
+      const r = await api('/enterprise/api/admin/overview/live', 'GET', undefined, { timeoutMs: 6000 });
+      if (r.data && r.data.ok) {
+        applyLivePayload(r.data);
+        return true;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    } finally {
+      state.overviewLiveInFlight = false;
+    }
+  }
+
+  function startFallbackLivePoll() {
+    if (state.overviewLivePollTimer) return;
+    state.overviewLiveMode = 'poll';
+    patchLiveStreamsDOM();
+    state.overviewLivePollTimer = setInterval(async () => {
+      if (!state.authed || state.tab !== 'overview' || !state.overviewAutoRefresh) {
+        stopOverviewTimer();
+        return;
+      }
+      if (document.hidden || state.overviewLiveInFlight) return;
+      await refreshLiveStreamsOnly();
+    }, 2000);
+    if (!state.overviewLiveRetryTimer && typeof EventSource === 'function') {
+      state.overviewLiveRetryTimer = setTimeout(() => {
+        state.overviewLiveRetryTimer = null;
+        if (state.authed && state.tab === 'overview' && state.overviewAutoRefresh && !state.overviewLiveSSE) {
+          connectLiveSSE();
+        }
+      }, 15000);
+    }
+  }
+
+  function connectLiveSSE() {
+    if (typeof EventSource !== 'function') {
+      startFallbackLivePoll();
+      return;
+    }
+    if (state.overviewLiveSSE) {
+      try { state.overviewLiveSSE.close(); } catch (_) {}
+      state.overviewLiveSSE = null;
+    }
+    try {
+      const es = new EventSource('/enterprise/api/admin/overview/events');
+      state.overviewLiveSSE = es;
+      state.overviewLiveMode = 'sse';
+      es.addEventListener('live', (ev) => {
+        if (!state.authed || state.tab !== 'overview' || !state.overviewAutoRefresh) {
+          stopOverviewTimer();
+          return;
+        }
+        if (state.overviewLivePollTimer) {
+          clearInterval(state.overviewLivePollTimer);
+          state.overviewLivePollTimer = null;
+        }
+        state.overviewLiveMode = 'sse';
+        try {
+          applyLivePayload(JSON.parse(ev.data));
+        } catch (_) {}
+      });
+      es.onerror = () => {
+        if (state.overviewLiveSSE === es) {
+          try { es.close(); } catch (_) {}
+          state.overviewLiveSSE = null;
+        }
+        if (!state.authed || state.tab !== 'overview' || !state.overviewAutoRefresh) return;
+        startFallbackLivePoll();
+      };
+    } catch (_) {
+      startFallbackLivePoll();
+    }
+  }
+
   function syncOverviewTimer() {
     stopOverviewTimer();
-    if (!state.authed || state.tab !== 'overview' || !state.overviewAutoRefresh) return;
+    if (!state.authed || state.tab !== 'overview' || !state.overviewAutoRefresh) {
+      state.overviewLiveMode = 'paused';
+      patchLiveStreamsDOM();
+      return;
+    }
+    connectLiveSSE();
     state.overviewPollTimer = setInterval(async () => {
       if (!state.authed || state.tab !== 'overview' || !state.overviewAutoRefresh) {
         stopOverviewTimer();
         return;
       }
-      if (document.hidden || state.overviewInFlight) return;
+      if (document.hidden || state.overviewInFlight || state.confirmBulkReset) return;
       const ok = await refreshOverviewData();
-      if (ok && state.authed && state.tab === 'overview') {
+      if (ok && state.authed && state.tab === 'overview' && !state.confirmBulkReset) {
         render();
       }
-    }, 3000);
+    }, 15000);
+  }
+
+  function openUserById(userId, username) {
+    return (async () => {
+      stopAllPollTimers();
+      state.tab = 'users';
+      state.msg = '';
+      state.expandedUser[userId] = 'manage';
+      if (!state.manageUserTab[userId]) state.manageUserTab[userId] = 'quota';
+      const found = (state.users || []).find((x) => x.user && x.user.id === userId);
+      const uObj = found ? found.user : { id: userId, username };
+      state.userDrafts[userId] = {
+        display_name: uObj.display_name || uObj.username || '',
+        quota_profile_id: uObj.quota_profile_id || '',
+        max_concurrent_streams: String(uObj.max_concurrent_streams || 0),
+        allowed_cidrs: (uObj.allowed_cidrs || []).join(', '),
+        anchor_upstream_id: uObj.anchor_upstream_id || '',
+        notes: uObj.notes || '',
+      };
+      syncRouteHash(true);
+      await loadTabData();
+      await loadUserManageData(userId);
+      render();
+      const targetRow = document.querySelector(`[data-user-row-id="${userId}"]`);
+      if (targetRow && typeof targetRow.scrollIntoView === 'function') {
+        targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    })();
+  }
+
+  function buildLiveStreamsCardChildren() {
+    const ov = state.overview || {};
+    const liveList = Array.isArray(ov.live_streams) ? ov.live_streams : [];
+    const fmtLiveSpeed = (s) => {
+      const tps = Number(s.live_tok_per_sec || 0);
+      const estTok = Number(s.est_tokens || 0);
+      const phase = s.phase || (s.waiting_content ? 'waiting' : 'streaming');
+      const prefix = s.exact_tokens ? '' : '~';
+      const stallThresh = phase === 'streaming' ? 15 : 30;
+      if (Number(s.stalled_sec || 0) >= stallThresh) {
+        return tps > 0 ? `${prefix}${tps.toFixed(0)} tok/s · stalled ${s.stalled_sec}s` : `stalled ${s.stalled_sec}s`;
+      }
+      if (phase === 'waiting') return `waiting ${fmtElapsed(s.elapsed_sec)}`;
+      if (phase === 'thinking' && tps <= 0) return `thinking ${fmtElapsed(s.elapsed_sec)}`;
+      if (tps <= 0) return `streaming ${fmtElapsed(s.elapsed_sec)}`;
+      return estTok > 0 ? `${prefix}${tps.toFixed(0)} tok/s (${prefix}${fmtTok(estTok)})` : `${prefix}${tps.toFixed(0)} tok/s`;
+    };
+    let totalLiveTPS = 0;
+    let activeSpeedCount = 0;
+    let hasApprox = false;
+    for (const s of liveList) {
+      const v = Number(s.live_tok_per_sec || 0);
+      if (v > 0) {
+        totalLiveTPS += v;
+        activeSpeedCount++;
+        if (!s.exact_tokens) hasApprox = true;
+      }
+    }
+    const pfx = hasApprox ? '~' : '';
+    const liveTitle = activeSpeedCount > 0
+      ? `Live Active Streams (${liveList.length}) · ${pfx}${totalLiveTPS.toFixed(0)} tok/s total · ${pfx}${(totalLiveTPS / activeSpeedCount).toFixed(0)}/stream`
+      : `Live Active Streams (${liveList.length})`;
+
+    const liveRows = liveList.map((s) => el('tr', {}, [
+      el('td', {}, [el('button', {
+        className: 'ent-user-link-btn',
+        type: 'button',
+        text: s.username || s.user_id || '-',
+        onClick: () => openUserById(s.user_id, s.username),
+      })]),
+      el('td', { className: 'ent-mono', text: s.model_id || '-' }),
+      el('td', { className: 'ent-muted', text: s.upstream_account || 'selecting...' }),
+      el('td', { className: Number(s.stalled_sec || 0) >= ((s.phase === 'streaming') ? 15 : 30) ? 'ent-err' : 'ent-muted', text: fmtLiveSpeed(s) }),
+      el('td', { text: fmtElapsed(s.elapsed_sec) }),
+    ]));
+
+    return [
+      el('div', { className: 'ent-turns-hdr' }, [
+        el('div', { className: 'ent-row' }, [
+          el('h3', { text: liveTitle }),
+          el('span', {
+            className: 'ent-badge ' + (state.overviewAutoRefresh ? (state.overviewLiveMode === 'sse' ? 'ok' : 'accent') : 'warn'),
+            text: liveModeBadgeText(),
+          }),
+          state.overviewLastUpdated ? el('span', { className: 'ent-turns-status', text: `Updated ${state.overviewLastUpdated}` }) : null,
+        ]),
+        el('div', { className: 'ent-turns-controls' }, [
+          el('button', {
+            className: 'ent-btn sm secondary',
+            text: 'Refresh',
+            onClick: async () => {
+              await refreshLiveStreamsOnly();
+              refreshOverviewData().then((ok) => {
+                if (ok && state.tab === 'overview' && !state.confirmBulkReset) render();
+              });
+            },
+          }),
+        ]),
+      ]),
+      liveList.length === 0
+        ? el('div', { className: 'ent-muted', text: 'No active streams right now.' })
+        : el('div', { className: 'ent-table-wrap' }, [
+            el('table', { className: 'ent-table' }, [
+              el('thead', {}, [el('tr', {}, [
+                el('th', { text: 'User' }),
+                el('th', { text: 'Model' }),
+                el('th', { text: 'Upstream Pool Account' }),
+                el('th', { text: 'Live Speed' }),
+                el('th', { text: 'Elapsed' }),
+              ])]),
+              el('tbody', {}, liveRows),
+            ]),
+          ]),
+    ];
+  }
+
+  function patchLiveStreamsDOM() {
+    if (typeof document === 'undefined' || state.tab !== 'overview') return;
+    const card = document.querySelector('[data-live-streams-card="1"]');
+    if (card) {
+      card.textContent = '';
+      for (const child of buildLiveStreamsCardChildren()) {
+        if (child) card.appendChild(child);
+      }
+    }
+    const ov = state.overview || {};
+    const connVal = document.querySelector('[data-live-conn-val="1"]');
+    if (connVal) connVal.textContent = `${ov.active_stream_users || 0} users`;
+    const connSub = document.querySelector('[data-live-conn-sub="1"]');
+    if (connSub) connSub.textContent = `${ov.active_streams || 0} active streams`;
+    const byUp = ov.active_by_upstream || {};
+    document.querySelectorAll('[data-upstream-live-badge]').forEach((node) => {
+      const em = node.getAttribute('data-upstream-live-badge') || '';
+      const n = Number(byUp[em] || 0);
+      node.textContent = n > 0 ? `${n} live` : '';
+      node.className = n > 0 ? 'ent-badge accent' : 'ent-badge accent ent-hidden';
+    });
   }
 
   function renderOverview() {
@@ -79,9 +335,15 @@
     const byUpstream = ov.active_by_upstream || {};
     const liveList = Array.isArray(ov.live_streams) ? ov.live_streams : [];
 
+    const liveConnCard = el('div', { className: 'ent-stat' }, [
+      el('div', { className: 'ent-stat-label', text: 'Live Connections' }),
+      el('div', { className: 'ent-stat-val', 'data-live-conn-val': '1', text: `${ov.active_stream_users || 0} users` }),
+      el('div', { className: 'ent-stat-sub', 'data-live-conn-sub': '1', text: `${ov.active_streams || 0} active streams` }),
+    ]);
+
     const stats = el('div', { className: 'ent-grid' }, [
       statCard('Pool Accounts', `${enabledUp} / ${upList.length}`, enabledUp === 0 ? 'Add one in Upstream Pool' : 'Isolated from host desktop'),
-      statCard('Live Connections', `${ov.active_stream_users || 0} users`, `${ov.active_streams || 0} active streams`),
+      liveConnCard,
       statCard('Enabled Accounts', `${ov.users_active || 0} / ${ov.users_total || 0}`, `${ov.users_suspended || 0} suspended`),
       statCard('System Usage (5h)', fmtM(ov.tokens_5h), 'Effective tokens across team'),
       statCard('System Usage (Weekly)', fmtM(ov.tokens_weekly), `Est. $${Number(ov.cost_usd_display || 0).toFixed(2)} display`),
@@ -92,11 +354,16 @@
       ? [el('div', { className: 'ent-muted', text: 'No Google pool accounts connected yet. Open "Upstream Pool" to add accounts.' })]
       : upList.map((a) => {
           const upLive = Number(byUpstream[a.email] || 0);
+          const liveBadge = el('span', {
+            className: upLive > 0 ? 'ent-badge accent' : 'ent-badge accent ent-hidden',
+            'data-upstream-live-badge': a.email,
+            text: upLive > 0 ? `${upLive} live` : '',
+          });
           return el('div', { className: 'ent-acct-card ent-col' }, [
             el('div', { className: 'ent-row ent-between' }, [
               el('div', { className: 'ent-row' }, [
                 el('strong', { text: a.email }),
-                upLive > 0 ? el('span', { className: 'ent-badge accent', text: `${upLive} live` }) : null,
+                liveBadge,
                 el('span', { className: 'ent-badge accent', text: a.tier || 'Google Account' }),
                 el('span', { className: 'ent-badge ' + (a.enabled ? 'ok' : 'warn'), text: a.enabled ? 'ENABLED' : 'DISABLED' }),
                 a.license_status && a.license_status !== 'ok' ? el('span', { className: 'ent-badge err', text: a.license_status }) : null,
@@ -187,110 +454,71 @@
       ]);
     });
 
-    const openUserById = async (userId, username) => {
-      stopAllPollTimers();
-      state.tab = 'users';
-      state.msg = '';
-      state.expandedUser[userId] = 'manage';
-      if (!state.manageUserTab[userId]) state.manageUserTab[userId] = 'quota';
-      const found = (state.users || []).find((x) => x.user && x.user.id === userId);
-      const uObj = found ? found.user : { id: userId, username };
-      state.userDrafts[userId] = {
-        display_name: uObj.display_name || uObj.username || '',
-        quota_profile_id: uObj.quota_profile_id || '',
-        max_concurrent_streams: String(uObj.max_concurrent_streams || 0),
-        allowed_cidrs: (uObj.allowed_cidrs || []).join(', '),
-        anchor_upstream_id: uObj.anchor_upstream_id || '',
-        notes: uObj.notes || '',
-      };
-      syncRouteHash(true);
-      await loadTabData();
-      await loadUserManageData(userId);
-      render();
-      const targetRow = document.querySelector(`[data-user-row-id="${userId}"]`);
-      if (targetRow && typeof targetRow.scrollIntoView === 'function') {
-        targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
-    };
+    const liveCard = el('div', { className: 'ent-card', 'data-live-streams-card': '1' }, buildLiveStreamsCardChildren());
 
-    const fmtLiveSpeed = (s) => {
-      const tps = Number(s.live_tok_per_sec || 0);
-      const estTok = Number(s.est_tokens || 0);
-      const phase = s.phase || (s.waiting_content ? 'waiting' : 'streaming');
-      const prefix = s.exact_tokens ? '' : '~';
-      const stallThresh = phase === 'streaming' ? 15 : 30;
-      if (Number(s.stalled_sec || 0) >= stallThresh) {
-        return tps > 0 ? `${prefix}${tps.toFixed(0)} tok/s · stalled ${s.stalled_sec}s` : `stalled ${s.stalled_sec}s`;
-      }
-      if (phase === 'waiting') {
-        return `waiting ${fmtElapsed(s.elapsed_sec)}`;
-      }
-      if (phase === 'thinking' && tps <= 0) {
-        return `thinking ${fmtElapsed(s.elapsed_sec)}`;
-      }
-      if (tps <= 0) {
-        return `streaming ${fmtElapsed(s.elapsed_sec)}`;
-      }
-      return estTok > 0 ? `${prefix}${tps.toFixed(0)} tok/s (${prefix}${fmtTok(estTok)})` : `${prefix}${tps.toFixed(0)} tok/s`;
-    };
-    let totalLiveTPS = 0;
-    let activeSpeedCount = 0;
-    let hasApprox = false;
-    for (const s of liveList) {
-      const v = Number(s.live_tok_per_sec || 0);
-      if (v > 0) {
-        totalLiveTPS += v;
-        activeSpeedCount++;
-        if (!s.exact_tokens) hasApprox = true;
-      }
-    }
-    const pfx = hasApprox ? '~' : '';
-    const liveTitle = activeSpeedCount > 0
-      ? `Live Active Streams (${liveList.length}) · ${pfx}${totalLiveTPS.toFixed(0)} tok/s total · ${pfx}${(totalLiveTPS / activeSpeedCount).toFixed(0)}/stream`
-      : `Live Active Streams (${liveList.length})`;
-
-    const liveRows = liveList.map((s) => el('tr', {}, [
-      el('td', {}, [el('button', {
-        className: 'ent-user-link-btn',
-        type: 'button',
-        text: s.username || s.user_id || '-',
-        onClick: () => openUserById(s.user_id, s.username),
-      })]),
-      el('td', { className: 'ent-mono', text: s.model_id || '-' }),
-      el('td', { className: 'ent-muted', text: s.upstream_account || 'selecting...' }),
-      el('td', { className: Number(s.stalled_sec || 0) >= ((s.phase === 'streaming') ? 15 : 30) ? 'ent-err' : 'ent-muted', text: fmtLiveSpeed(s) }),
-      el('td', { text: fmtElapsed(s.elapsed_sec) }),
-    ]));
-
-    const liveCard = el('div', { className: 'ent-card' }, [
-      el('div', { className: 'ent-turns-hdr' }, [
+    const renderBulkResetBar = () => {
+      if (!state.confirmBulkReset) return null;
+      const winSel = el('select', {
+        className: 'ent-select',
+        onChange: (e) => { state.bulkResetWindow = e.target.value; },
+      }, [
+        ['weekly', 'Weekly Window'],
+        ['5h', '5h Window'],
+        ['both', 'Both (5h + Weekly)'],
+      ].map(([v, t]) => {
+        const o = el('option', { value: v, text: t });
+        if ((state.bulkResetWindow || 'weekly') === v) o.selected = true;
+        return o;
+      }));
+      const famSel = el('select', {
+        className: 'ent-select',
+        onChange: (e) => { state.bulkResetFamily = e.target.value; },
+      }, [
+        ['all', 'All Pools (Gemini + Claude)'],
+        ['gemini', 'Gemini Only'],
+        ['claude', 'Claude Only'],
+      ].map(([v, t]) => {
+        const o = el('option', { value: v, text: t });
+        if ((state.bulkResetFamily || 'all') === v) o.selected = true;
+        return o;
+      }));
+      return el('div', { className: 'ent-step-box ent-row ent-between' }, [
         el('div', { className: 'ent-row' }, [
-          el('h3', { text: liveTitle }),
-          state.overviewLastUpdated ? el('span', { className: 'ent-turns-status', text: `Updated ${state.overviewLastUpdated}` }) : null,
+          el('strong', { text: `Reset Quota for All Users (${(state.users || []).length}):` }),
+          famSel,
+          winSel,
         ]),
-        el('div', { className: 'ent-turns-controls' }, [
+        el('div', { className: 'ent-row' }, [
+          el('button', {
+            className: 'ent-btn sm warn',
+            text: `Confirm Reset All (${(state.users || []).length})`,
+            onClick: async () => {
+              const win = state.bulkResetWindow || 'weekly';
+              const fam = state.bulkResetFamily || 'all';
+              state.confirmBulkReset = false;
+              const r = await api('/enterprise/api/admin/users/reset-quota-all', 'POST', {
+                window: win,
+                family: fam,
+                reason: 'admin_bulk_reset',
+              });
+              setMsg(
+                r.data.ok
+                  ? `Reset ${win} quota (${fam}) for ${r.data.users_reset} users.`
+                  : (r.data.error || 'Bulk quota reset failed'),
+                !r.data.ok
+              );
+              await refreshOverviewData();
+              render();
+            },
+          }),
           el('button', {
             className: 'ent-btn sm secondary',
-            text: 'Refresh',
-            onClick: async () => { await refreshOverviewData(); render(); },
+            text: 'Cancel',
+            onClick: () => { state.confirmBulkReset = false; render(); },
           }),
         ]),
-      ]),
-      liveList.length === 0
-        ? el('div', { className: 'ent-muted', text: 'No active streams right now.' })
-        : el('div', { className: 'ent-table-wrap' }, [
-            el('table', { className: 'ent-table' }, [
-              el('thead', {}, [el('tr', {}, [
-                el('th', { text: 'User' }),
-                el('th', { text: 'Model' }),
-                el('th', { text: 'Upstream Pool Account' }),
-                el('th', { text: 'Live Speed' }),
-                el('th', { text: 'Elapsed' }),
-              ])]),
-              el('tbody', {}, liveRows),
-            ]),
-          ]),
-    ]);
+      ]);
+    };
 
     return el('div', {}, [
       el('div', { className: 'ent-page-hdr' }, [
@@ -298,11 +526,11 @@
         el('div', { className: 'ent-turns-controls' }, [
           el('button', {
             className: 'ent-btn sm secondary', text: 'Refresh',
-            onClick: async () => { await refreshOverviewData(); render(); },
+            onClick: async () => { await refreshLiveStreamsOnly(); await refreshOverviewData(); render(); },
           }),
           el('button', {
             className: 'ent-btn sm ' + (state.overviewAutoRefresh ? 'ok' : 'secondary'),
-            text: state.overviewAutoRefresh ? 'Live: ON (3s)' : 'Live: OFF',
+            text: state.overviewAutoRefresh ? 'Live: ON' : 'Live: OFF',
             onClick: () => {
               state.overviewAutoRefresh = !state.overviewAutoRefresh;
               syncOverviewTimer();
@@ -345,6 +573,11 @@
             state.overviewLastUpdated ? el('span', { className: 'ent-turns-status', text: `Updated ${state.overviewLastUpdated}` }) : null,
           ]),
           el('div', { className: 'ent-turns-controls' }, [
+            (state.users || []).length > 0 ? el('button', {
+              className: 'ent-btn sm ' + (state.confirmBulkReset ? 'warn' : 'secondary'),
+              text: 'Reset All Quotas',
+              onClick: () => { state.confirmBulkReset = !state.confirmBulkReset; render(); },
+            }) : null,
             el('button', {
               className: 'ent-btn sm secondary',
               text: 'Refresh',
@@ -352,6 +585,7 @@
             }),
           ]),
         ]),
+        renderBulkResetBar(),
         userCards.length === 0
           ? el('div', { className: 'ent-muted', text: 'No enterprise users yet.' })
           : el('div', { className: 'ent-user-snap-grid' }, userCards),
@@ -386,7 +620,11 @@
       onClick: async () => {
         const r = await api('/enterprise/api/admin/upstream/oauth/start', 'POST', {});
         if (!r.data.ok) {
+          if (String(r.data.error || '').toLowerCase().includes('oauth client credentials')) {
+            state.showOAuthConfigBox = true;
+          }
           setMsg(r.data.error || 'Failed to start Google OAuth', true);
+          render();
           return;
         }
         state.oauthSessionId = r.data.session_id;
@@ -395,6 +633,79 @@
         render();
       },
     });
+
+    const oauthSt = state.oauthStatus || { configured: false, source: 'none' };
+    const oauthSourceLabel = {
+      env: 'Environment',
+      db: 'Encrypted DB',
+      data_dir: 'Data Dir File',
+      local_binary: 'Local Antigravity',
+      none: 'Not Configured',
+    }[oauthSt.source || 'none'] || (oauthSt.source || 'Not Configured');
+
+    let oauthConfigBox = null;
+    if (state.showOAuthConfigBox) {
+      const draft = state.oauthDraft || (state.oauthDraft = { client_id: '', client_secret: '', raw_json: '' });
+      const cidIn = el('input', {
+        className: 'ent-input ent-full',
+        value: draft.client_id,
+        placeholder: 'Google OAuth Client ID (e.g. 1071006060591-....apps.googleusercontent.com)',
+        onInput: (e) => { draft.client_id = e.target.value; },
+      });
+      const secIn = el('input', {
+        className: 'ent-input ent-full',
+        type: 'password',
+        value: draft.client_secret,
+        placeholder: 'Google OAuth Client Secret (GOCSPX-...)',
+        onInput: (e) => { draft.client_secret = e.target.value; },
+      });
+      const rawIn = el('textarea', {
+        className: 'ent-textarea',
+        value: draft.raw_json,
+        placeholder: 'Or paste full contents of ~/.config/antigravity/accounts/oauth_credentials.json directly...',
+        onInput: (e) => { draft.raw_json = e.target.value; },
+      });
+      oauthConfigBox = el('div', { className: 'ent-step-box ent-col' }, [
+        el('strong', { text: 'Google OAuth Client Credentials (Headless Server Support)' }),
+        el('div', { className: 'ent-muted', text: 'Encrypted with master.key inside enterprise.db. Required on headless Linux servers without Antigravity Desktop installed.' }),
+        el('div', { className: 'ent-grid2' }, [cidIn, secIn]),
+        rawIn,
+        el('div', { className: 'ent-row' }, [
+          el('button', {
+            className: 'ent-btn sm',
+            text: 'Save Encrypted to DB',
+            onClick: async () => {
+              const payload = draft.raw_json.trim()
+                ? { raw_json: draft.raw_json.trim() }
+                : { client_id: draft.client_id.trim(), client_secret: draft.client_secret.trim() };
+              const r = await api('/enterprise/api/admin/upstream/oauth-config', 'PUT', payload);
+              if (!r.data.ok) { setMsg(r.data.error || 'Failed to save OAuth credentials', true); return; }
+              state.oauthStatus = r.data.oauth_status || state.oauthStatus;
+              state.oauthDraft = { client_id: '', client_secret: '', raw_json: '' };
+              state.showOAuthConfigBox = false;
+              setMsg('Google OAuth client credentials encrypted and saved in Enterprise DB.', false);
+              render();
+            },
+          }),
+          oauthSt.db_configured ? el('button', {
+            className: 'ent-btn sm danger',
+            text: 'Clear Saved DB Creds',
+            onClick: async () => {
+              const r = await api('/enterprise/api/admin/upstream/oauth-config', 'PUT', { clear: true });
+              if (!r.data.ok) { setMsg(r.data.error || 'Failed to clear', true); return; }
+              state.oauthStatus = r.data.oauth_status || null;
+              setMsg('Cleared saved DB Google OAuth client credentials.', false);
+              render();
+            },
+          }) : null,
+          el('button', {
+            className: 'ent-btn sm secondary',
+            text: 'Close',
+            onClick: () => { state.showOAuthConfigBox = false; render(); },
+          }),
+        ]),
+      ]);
+    }
 
     const toggleImportBtn = el('button', {
       className: 'ent-btn secondary',
@@ -532,6 +843,18 @@
             onClick: async () => { stopAllPollTimers(); state.tab = 'network'; state.msg = ''; syncRouteHash(true); await loadTabData(); },
           }),
         ]),
+        el('div', { className: 'ent-proxy-bar' }, [
+          el('div', { className: 'ent-row' }, [
+            el('span', { className: 'ent-muted', text: 'Google OAuth Client:' }),
+            el('span', { className: 'ent-badge ' + (oauthSt.configured ? 'ok' : 'err'), text: oauthSt.configured ? `${oauthSourceLabel}${oauthSt.client_id_prefix ? ' · ' + oauthSt.client_id_prefix : ''}` : 'Not Configured' }),
+          ]),
+          el('button', {
+            className: 'ent-btn sm ' + (oauthSt.configured ? 'secondary' : 'warn'),
+            text: state.showOAuthConfigBox ? 'Hide OAuth Config' : 'Configure OAuth Credentials',
+            onClick: () => { state.showOAuthConfigBox = !state.showOAuthConfigBox; render(); },
+          }),
+        ]),
+        oauthConfigBox,
         el('div', { className: 'ent-row' }, [addOAuthBtn, toggleImportBtn, el('label', { className: 'ent-row' }, ['Routing: ', modeSel])]),
         oauthBox,
         importBox,
@@ -544,6 +867,8 @@
   }
 
   NS.refreshOverviewData = refreshOverviewData;
+  NS.refreshLiveStreamsOnly = refreshLiveStreamsOnly;
+  NS.patchLiveStreamsDOM = patchLiveStreamsDOM;
   NS.renderOverview = renderOverview;
   NS.renderUpstreamAccounts = renderUpstreamAccounts;
   NS.syncOverviewTimer = syncOverviewTimer;

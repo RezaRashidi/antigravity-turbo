@@ -17,9 +17,9 @@ import (
 
 // StartGoogleOAuth creates a headless-friendly Google OAuth login URL for adding a server Ultra account.
 func (p *IsolatedUpstreamPool) StartGoogleOAuth() (sessionID, authURL string, err error) {
-	creds := accounts.DiscoverAllGoogleOAuthCreds("")
+	creds, _ := p.discoverOAuthCreds(context.Background(), "")
 	if len(creds) == 0 {
-		return "", "", fmt.Errorf("no Google OAuth client credentials discovered; install Antigravity or set ANTIGRAVITY_GOOGLE_CLIENT_ID/SECRET")
+		return "", "", fmt.Errorf("no Google OAuth client credentials configured; configure them in Upstream Pool -> Google OAuth Client Credentials, run `antigravity-turbo enterprise oauth-config --from-file ...`, or set ANTIGRAVITY_GOOGLE_CLIENT_ID/SECRET")
 	}
 	// Prefer the primary consumer OAuth client (1071006060591-) when discovered.
 	cred := creds[0]
@@ -110,6 +110,7 @@ func (p *IsolatedUpstreamPool) CompleteGoogleOAuth(ctx context.Context, sessionI
 		Error        string `json:"error"`
 	}
 	var winCID string
+	var winCred accounts.GoogleOAuthCred
 	for _, cand := range flow.creds {
 		form := url.Values{
 			"code":          {code},
@@ -137,6 +138,7 @@ func (p *IsolatedUpstreamPool) CompleteGoogleOAuth(ctx context.Context, sessionI
 		}{}
 		if json.Unmarshal(body, &tokResp) == nil && tokResp.AccessToken != "" {
 			winCID = cand.ClientID
+			winCred = cand
 			break
 		}
 	}
@@ -144,6 +146,7 @@ func (p *IsolatedUpstreamPool) CompleteGoogleOAuth(ctx context.Context, sessionI
 		p.hubLog.Error("oauth", "google OAuth token exchange rejected", map[string]any{"proxy": p.ProxySummary(), "oauth_error": tokResp.Error})
 		return nil, fmt.Errorf("google OAuth token exchange failed (%s)", tokResp.Error)
 	}
+	p.AutoSeedOAuthCreds(ctx, winCred)
 
 	// Fetch account email from Google UserInfo.
 	uReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, googleOAuthUserInfoURL, nil)
@@ -200,6 +203,13 @@ func (p *IsolatedUpstreamPool) ImportAccountJSON(ctx context.Context, rawJSON []
 	cid := strings.TrimSpace(gjson.GetBytes(rawJSON, "token.client_id").String())
 	if cid == "" {
 		cid = strings.TrimSpace(gjson.GetBytes(rawJSON, "client_id").String())
+	}
+	csec := strings.TrimSpace(gjson.GetBytes(rawJSON, "token.client_secret").String())
+	if csec == "" {
+		csec = strings.TrimSpace(gjson.GetBytes(rawJSON, "client_secret").String())
+	}
+	if cid != "" && csec != "" {
+		p.AutoSeedOAuthCreds(ctx, accounts.GoogleOAuthCred{ClientID: cid, ClientSecret: csec})
 	}
 	proj := strings.TrimSpace(gjson.GetBytes(rawJSON, "cloudaicompanion_project").String())
 	authMeth := strings.TrimSpace(gjson.GetBytes(rawJSON, "auth_method").String())

@@ -296,6 +296,12 @@ func (h *Hub) handleAdminUserQuotaAdjust(w http.ResponseWriter, r *http.Request,
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "window must be 5h or weekly"})
 		return
 	}
+	fam, famErr := NormalizeResetFamily(in.Family)
+	if famErr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": famErr.Error()})
+		return
+	}
+	in.Family = fam
 	if in.Kind != "reset_marker" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "only reset_marker is supported (bonus adjustments are disabled)"})
 		return

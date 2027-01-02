@@ -29,6 +29,27 @@ type LiveStreamInfo struct {
 	lastChunkAt    time.Time `json:"-"`
 }
 
+// SetLiveChangeHook registers a non-blocking callback invoked when live streams start, bind upstream, or finish.
+func (qe *QuotaEngine) SetLiveChangeHook(fn func()) {
+	if qe == nil {
+		return
+	}
+	if fn == nil {
+		qe.onLiveChange.Store(nil)
+		return
+	}
+	qe.onLiveChange.Store(&fn)
+}
+
+func (qe *QuotaEngine) notifyLiveChange() {
+	if qe == nil {
+		return
+	}
+	if p := qe.onLiveChange.Load(); p != nil && *p != nil {
+		(*p)()
+	}
+}
+
 // RegisterStreamCancel binds a live stream's CancelFunc so Suspend/Revoke/Shutdown terminates it immediately.
 func (qe *QuotaEngine) RegisterStreamCancel(res *QuotaReservation, cancel context.CancelFunc) {
 	qe.RegisterLiveStream(res, "", cancel)
@@ -54,6 +75,7 @@ func (qe *QuotaEngine) RegisterLiveStream(res *QuotaReservation, username string
 			StartedAt: now.Format(time.RFC3339Nano),
 		}
 		st.mu.Unlock()
+		qe.notifyLiveChange()
 	}
 }
 
@@ -63,12 +85,17 @@ func (qe *QuotaEngine) SetStreamUpstream(res *QuotaReservation, upstreamEmail st
 		return
 	}
 	if st := qe.getUserState(res.UserID); st != nil {
+		changed := false
 		st.mu.Lock()
-		if info, ok := st.liveStreams[res.StreamSeq]; ok {
+		if info, ok := st.liveStreams[res.StreamSeq]; ok && info.UpstreamEmail != upstreamEmail {
 			info.UpstreamEmail = upstreamEmail
 			st.liveStreams[res.StreamSeq] = info
+			changed = true
 		}
 		st.mu.Unlock()
+		if changed {
+			qe.notifyLiveChange()
+		}
 	}
 }
 

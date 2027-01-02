@@ -294,3 +294,52 @@ test('all admin UI bundles render overview (with live stream speeds), users, and
     NS.render();
     assert.match(collectText(NS.app), /119\.0t\/s e2e/);
 });
+
+test('overview live streams in-place patch, bulk reset all quotas bar, and upstream OAuth config panel', () => {
+    const { NS, sandbox } = loadAdminCore();
+    const webDir = path.join(__dirname, '..', 'internal', 'enterprise', 'web');
+    for (const f of ['admin_overview_upstream.js', 'admin_users_profiles.js']) {
+        vm.runInNewContext(fs.readFileSync(path.join(webDir, f), 'utf8'), sandbox, { filename: f });
+    }
+    const collectText = (n) => {
+        if (!n) return '';
+        let out = n.textContent || '';
+        for (const c of (n.children || [])) out += ' ' + collectText(c);
+        return out;
+    };
+
+    NS.state.authed = true;
+    NS.state.username = 'admin';
+    NS.state.users = [
+        { user: { id: 'u1', username: 'alice', status: 'active' }, quota: { quotas: [] }, active_streams: 0 },
+        { user: { id: 'u2', username: 'bob', status: 'active' }, quota: { quotas: [] }, active_streams: 0 },
+    ];
+    NS.state.overview = { active_streams: 0, active_stream_users: 0, live_streams: [] };
+
+    // Overview: Reset All Quotas inline confirmation bar renders family & window selectors.
+    NS.state.tab = 'overview';
+    NS.state.confirmBulkReset = true;
+    NS.render();
+    const ovText = collectText(NS.app);
+    assert.match(ovText, /Reset All Quotas/);
+    assert.match(ovText, /Confirm Reset All \(2\)/);
+    assert.match(ovText, /Gemini Only/);
+    assert.match(ovText, /Claude Only/);
+
+    // Users tab: Reset All Quotas toolbar button + inline confirmation bar.
+    NS.state.tab = 'users';
+    NS.render();
+    const usersText = collectText(NS.app);
+    assert.match(usersText, /Reset Quota for All Users \(2\)/);
+    assert.match(usersText, /Confirm Reset All \(2\)/);
+
+    // Upstream tab: OAuth credentials status + inline headless configuration panel.
+    NS.state.tab = 'upstream';
+    NS.state.oauthStatus = { configured: false, source: 'none', db_configured: false };
+    NS.state.showOAuthConfigBox = true;
+    NS.render();
+    const upText = collectText(NS.app);
+    assert.match(upText, /Google OAuth Client:/);
+    assert.match(upText, /Not Configured/);
+    assert.match(upText, /Save Encrypted to DB/);
+});

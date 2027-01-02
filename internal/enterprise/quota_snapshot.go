@@ -135,7 +135,7 @@ func (qe *QuotaEngine) SnapshotUserQuota(cfg Config, user *User, upstreamModels 
 		fStates[fam] = fs
 	}
 
-	// Single-pass per-model aggregation when model-specific limits exist (avoids O(Models*Events) scans).
+	// Single-pass per-model aggregation respecting each family's upstream reset anchor & reset_marker cutoffs.
 	var modUsed5h, modUsedW map[string]int64
 	var modOldest5h, modOldestW map[string]time.Time
 	if st != nil && hasModelLimits && len(st.events) > 0 {
@@ -143,16 +143,40 @@ func (qe *QuotaEngine) SnapshotUserQuota(cfg Config, user *User, upstreamModels 
 		modUsedW = make(map[string]int64, len(allowedIDs))
 		modOldest5h = make(map[string]time.Time, len(allowedIDs))
 		modOldestW = make(map[string]time.Time, len(allowedIDs))
-		cutW := now.Add(-windowWeeklyDuration)
-		cut5 := now.Add(-window5hDuration)
-		startW := sort.Search(len(st.events), func(i int) bool { return !st.events[i].at.Before(cutW) })
-		for _, ev := range st.events[startW:] {
-			lowM := strings.ToLower(ev.modelID)
-			modUsedW[lowM] += ev.effectiveTokens
-			if modOldestW[lowM].IsZero() {
-				modOldestW[lowM] = ev.at
+		famCut5 := make(map[string]modelWindowCutoff, len(fams))
+		famCutW := make(map[string]modelWindowCutoff, len(fams))
+		earliestW := now.Add(-windowWeeklyDuration)
+		for _, fam := range fams {
+			c5 := resolveFamilyWindowCutoffLocked(st, now, fam, Window5h, ResolveResetAnchor(cfg, user, fam, Window5h, accts, now))
+			cW := resolveFamilyWindowCutoffLocked(st, now, fam, WindowWeekly, ResolveResetAnchor(cfg, user, fam, WindowWeekly, accts, now))
+			famCut5[fam] = c5
+			famCutW[fam] = cW
+			if cW.winStart.Before(earliestW) {
+				earliestW = cW.winStart
 			}
-			if !ev.at.Before(cut5) {
+		}
+		startW := sort.Search(len(st.events), func(i int) bool { return !st.events[i].at.Before(earliestW) })
+		for _, ev := range st.events[startW:] {
+			evFam := ev.family
+			if evFam == "" {
+				evFam = InferModelFamily(ev.modelID)
+			}
+			cW, okW := famCutW[evFam]
+			if !okW {
+				cW = modelWindowCutoff{winStart: now.Add(-windowWeeklyDuration)}
+			}
+			c5, ok5 := famCut5[evFam]
+			if !ok5 {
+				c5 = modelWindowCutoff{winStart: now.Add(-window5hDuration)}
+			}
+			lowM := strings.ToLower(ev.modelID)
+			if !ev.at.Before(cW.winStart) && (!cW.hasResetSeq || ev.seq > cW.resetSeq) {
+				modUsedW[lowM] += ev.effectiveTokens
+				if modOldestW[lowM].IsZero() {
+					modOldestW[lowM] = ev.at
+				}
+			}
+			if !ev.at.Before(c5.winStart) && (!c5.hasResetSeq || ev.seq > c5.resetSeq) {
 				modUsed5h[lowM] += ev.effectiveTokens
 				if modOldest5h[lowM].IsZero() {
 					modOldest5h[lowM] = ev.at
@@ -445,45 +469,4 @@ func maxInt64(a, b int64) int64 {
 		return a
 	}
 	return b
-}
-
-func (qe *QuotaEngine) pruneExpiredLocked(st *userQuotaState, now time.Time) {
-	cutoff := now.Add(-windowWeeklyDuration)
-	start := sort.Search(len(st.events), func(i int) bool { return !st.events[i].at.Before(cutoff) })
-	if start > 0 {
-		n := copy(st.events, st.events[start:])
-		st.events = st.events[:n]
-	}
-}
-
-func appendUsageEventLocked(st *userQuotaState, ev usageEvent) {
-	st.nextEventSeq++
-	ev.seq = st.nextEventSeq
-	st.events = append(st.events, ev)
-}
-
-// recordNewResetEventSeqLocked stamps newly observed reset_marker adjustments with the current
-// monotonic event sequence so events committed within the same OS clock tick (Windows 15.6ms)
-// before a reset are excluded while events committed after the reset are always counted.
-func recordNewResetEventSeqLocked(st *userQuotaState, incoming []QuotaAdjustment) {
-	existing := make(map[string]struct{}, len(st.adjustments))
-	for _, old := range st.adjustments {
-		if old.Kind == "reset_marker" {
-			existing[old.ID] = struct{}{}
-		}
-	}
-	for _, adj := range incoming {
-		if adj.Kind != "reset_marker" {
-			continue
-		}
-		if _, seen := existing[adj.ID]; seen {
-			continue
-		}
-		if st.resetEventSeq == nil {
-			st.resetEventSeq = make(map[string]uint64, 4)
-		}
-		if _, recorded := st.resetEventSeq[adj.ID]; !recorded {
-			st.resetEventSeq[adj.ID] = st.nextEventSeq
-		}
-	}
 }

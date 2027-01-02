@@ -866,6 +866,10 @@ progress.ent-progress.err::-moz-progress-bar { background: var(--err); opacity: 
   border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px;
   cursor: text;
 }
+.ent-hidden {
+  display: none !important;
+}
+
 .ent-hidden-copy {
   position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none;
 }

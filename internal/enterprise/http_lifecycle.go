@@ -218,6 +218,9 @@ func (h *Hub) drainAndClose(ctx context.Context, cancelStreamsImmediately, isHan
 	if bgCancel != nil {
 		bgCancel()
 	}
+	if h.liveHub != nil {
+		h.liveHub.CloseAll()
+	}
 	if cancelStreamsImmediately {
 		if h.quota != nil {
 			h.quota.CancelAllStreams()

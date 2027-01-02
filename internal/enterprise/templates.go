@@ -194,6 +194,8 @@ MemoryMax=1G
 
 # Secret injection via systemd LoadCredential
 LoadCredential=master_key:/etc/antigravity-hub/master.key
+# Optional headless Google OAuth credentials (or configure via Admin UI / enterprise oauth-config)
+EnvironmentFile=-/etc/antigravity-hub/oauth.env
 
 # Strict OS sandboxing
 NoNewPrivileges=true

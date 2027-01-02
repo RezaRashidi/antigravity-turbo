@@ -267,10 +267,15 @@ func (h *Hub) handleAdminUpstream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := h.GetConfig()
+	oauthSt := OAuthCredStatus{Source: "none"}
+	if h.isoPool != nil {
+		oauthSt = h.isoPool.OAuthCredStatus(r.Context())
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
 		"accounts":      list,
 		"upstream_mode": cfg.UpstreamMode,
+		"oauth_status":  oauthSt,
 	})
 }
 

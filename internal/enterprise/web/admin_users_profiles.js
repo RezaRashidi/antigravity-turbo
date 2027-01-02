@@ -285,6 +285,73 @@
       ]),
     ]);
 
+    const renderUsersBulkResetBar = () => {
+      if (!state.confirmBulkReset) return null;
+      const winSel = el('select', {
+        className: 'ent-select',
+        'data-bulk-reset-window': '1',
+        onChange: (e) => { state.bulkResetWindow = e.target.value; },
+      }, [
+        ['weekly', 'Weekly Window'],
+        ['5h', '5h Window'],
+        ['both', 'Both (5h + Weekly)'],
+      ].map(([v, t]) => {
+        const o = el('option', { value: v, text: t });
+        if ((state.bulkResetWindow || 'weekly') === v) o.selected = true;
+        return o;
+      }));
+      const famSel = el('select', {
+        className: 'ent-select',
+        'data-bulk-reset-family': '1',
+        onChange: (e) => { state.bulkResetFamily = e.target.value; },
+      }, [
+        ['all', 'All Pools (Gemini + Claude)'],
+        ['gemini', 'Gemini Only'],
+        ['claude', 'Claude Only'],
+      ].map(([v, t]) => {
+        const o = el('option', { value: v, text: t });
+        if ((state.bulkResetFamily || 'all') === v) o.selected = true;
+        return o;
+      }));
+      const totalUsers = (state.users || []).length;
+      return el('div', { className: 'ent-step-box ent-row ent-between', 'data-bulk-reset-bar': '1' }, [
+        el('div', { className: 'ent-row' }, [
+          el('strong', { text: `Reset Quota for All Users (${totalUsers}):` }),
+          famSel,
+          winSel,
+        ]),
+        el('div', { className: 'ent-row' }, [
+          el('button', {
+            className: 'ent-btn sm warn',
+            'data-bulk-reset-confirm': '1',
+            text: `Confirm Reset All (${totalUsers})`,
+            onClick: async () => {
+              const win = state.bulkResetWindow || 'weekly';
+              const fam = state.bulkResetFamily || 'all';
+              state.confirmBulkReset = false;
+              const r = await api('/enterprise/api/admin/users/reset-quota-all', 'POST', {
+                window: win,
+                family: fam,
+                reason: 'admin_bulk_reset',
+              });
+              setMsg(
+                r.data.ok
+                  ? `Reset ${win} quota (${fam}) for ${r.data.users_reset} users.`
+                  : (r.data.error || 'Bulk quota reset failed'),
+                !r.data.ok
+              );
+              await loadTabData();
+            },
+          }),
+          el('button', {
+            className: 'ent-btn sm secondary',
+            text: 'Cancel',
+            onClick: () => { state.confirmBulkReset = false; render(); },
+          }),
+        ]),
+      ]);
+    };
+
     return el('div', {}, [
       el('div', { className: 'ent-page-hdr' }, [el('h2', { className: 'ent-page-title', text: 'Users' })]),
       guideCard,
@@ -292,8 +359,18 @@
       el('div', { className: 'ent-card' }, [
         el('div', { className: 'ent-row ent-between' }, [
           el('h3', { text: `Team Members (${rows.length})` }),
-          el('div', { className: 'ent-users-toolbar' }, [sortSel, searchIn]),
+          el('div', { className: 'ent-users-toolbar' }, [
+            (state.users || []).length > 0 ? el('button', {
+              className: 'ent-btn sm ' + (state.confirmBulkReset ? 'warn' : 'secondary'),
+              'data-bulk-reset-trigger': '1',
+              text: 'Reset All Quotas',
+              onClick: () => { state.confirmBulkReset = !state.confirmBulkReset; render(); },
+            }) : null,
+            sortSel,
+            searchIn,
+          ]),
         ]),
+        renderUsersBulkResetBar(),
         el('div', { className: 'ent-table-wrap' }, [
           el('table', { className: 'ent-table' }, [
             el('thead', {}, [el('tr', {}, [
@@ -590,6 +667,25 @@
     } else if (activeTab === 'quota') {
       const key5h = u.id + ':5h';
       const keyWk = u.id + ':weekly';
+      const chosenFam = state.userResetFamily[u.id] || 'all';
+      const famLabel = chosenFam === 'gemini' ? 'Gemini' : (chosenFam === 'claude' ? 'Claude' : 'All Pools');
+      const famSel = el('select', {
+        className: 'ent-select',
+        onChange: (e) => {
+          state.userResetFamily[u.id] = e.target.value;
+          delete state.confirmResetQuota[key5h];
+          delete state.confirmResetQuota[keyWk];
+          render();
+        },
+      }, [
+        ['all', 'All Pools (Gemini + Claude)'],
+        ['gemini', 'Gemini Only'],
+        ['claude', 'Claude Only'],
+      ].map(([v, t]) => {
+        const o = el('option', { value: v, text: t });
+        if (chosenFam === v) o.selected = true;
+        return o;
+      }));
       const renderResetBtn = (winKey, winVal, btnLabel) => {
         const confirming = Boolean(state.confirmResetQuota[winKey]);
         if (!confirming) {
@@ -602,16 +698,16 @@
         return el('div', { className: 'ent-row' }, [
           el('button', {
             className: 'ent-btn sm warn',
-            text: 'Confirm ' + btnLabel,
+            text: `Confirm ${btnLabel} (${famLabel})`,
             onClick: async () => {
               delete state.confirmResetQuota[winKey];
               const r = await api('/enterprise/api/admin/users/' + u.id + '/quota-adjust', 'POST', {
                 kind: 'reset_marker',
-                family: 'all',
+                family: chosenFam,
                 window: winVal,
                 reason: 'admin_reset',
               });
-              setMsg(r.data.ok ? `Reset ${winVal} quota window for ${u.username}.` : (r.data.error || 'Reset failed'), !r.data.ok);
+              setMsg(r.data.ok ? `Reset ${winVal} quota (${famLabel}) for ${u.username}.` : (r.data.error || 'Reset failed'), !r.data.ok);
               await loadTabData();
             },
           }),
@@ -638,9 +734,10 @@
         el('div', { className: 'ent-action-card' }, [
           el('div', {}, [
             el('div', { className: 'ent-manage-sec-title', text: 'Reset Usage Counters' }),
-            el('div', { className: 'ent-muted', text: 'Clears current window usage across Gemini & Claude without changing profile ceilings.' }),
+            el('div', { className: 'ent-muted', text: 'Clears current window usage for the selected pool without changing profile ceilings.' }),
           ]),
           el('div', { className: 'ent-row' }, [
+            famSel,
             renderResetBtn(key5h, '5h', 'Reset 5h Quota'),
             renderResetBtn(keyWk, 'weekly', 'Reset Weekly Quota'),
           ]),

@@ -109,6 +109,8 @@ func (h *Hub) buildMux(includeAdmin bool) *http.ServeMux {
 
 func (h *Hub) mountAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/enterprise/api/admin/overview", h.handleAdminOverview)
+	mux.HandleFunc("/enterprise/api/admin/overview/live", h.handleAdminOverviewLive)
+	mux.HandleFunc("/enterprise/api/admin/overview/events", h.handleAdminOverviewEvents)
 	mux.HandleFunc("/enterprise/api/admin/config", h.handleAdminConfig)
 	mux.HandleFunc("/enterprise/api/admin/baseline", h.handleAdminBaseline)
 	mux.HandleFunc("/enterprise/api/admin/baseline/apply-all", h.handleAdminBaselineApplyAll)
@@ -117,6 +119,7 @@ func (h *Hub) mountAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/enterprise/api/admin/boost/revert", h.handleAdminBoostRevert)
 	mux.HandleFunc("/enterprise/api/admin/reserve/grant", h.handleAdminReserveGrant)
 	mux.HandleFunc("/enterprise/api/admin/users", h.handleAdminUsers)
+	mux.HandleFunc("/enterprise/api/admin/users/reset-quota-all", h.handleAdminUsersResetQuotaAll)
 	mux.HandleFunc("/enterprise/api/admin/users/", h.handleAdminUserItem)
 	mux.HandleFunc("/enterprise/api/admin/invites/", h.handleAdminInviteItem)
 	mux.HandleFunc("/enterprise/api/admin/tokens", h.handleAdminAllTokens)
@@ -135,6 +138,7 @@ func (h *Hub) mountAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/enterprise/api/admin/security/password", h.handleAdminPasswordChange)
 	mux.HandleFunc("/enterprise/api/admin/security/sessions/revoke-all", h.handleAdminRevokeAllSessions)
 	mux.HandleFunc("/enterprise/api/admin/upstream", h.handleAdminUpstream)
+	mux.HandleFunc("/enterprise/api/admin/upstream/oauth-config", h.handleAdminUpstreamOAuthConfig)
 	mux.HandleFunc("/enterprise/api/admin/upstream/oauth/start", h.handleAdminUpstreamOAuthStart)
 	mux.HandleFunc("/enterprise/api/admin/upstream/oauth/complete", h.handleAdminUpstreamOAuthComplete)
 	mux.HandleFunc("/enterprise/api/admin/upstream/import", h.handleAdminUpstreamImport)

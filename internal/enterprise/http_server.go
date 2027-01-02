@@ -70,6 +70,7 @@ type Hub struct {
 	cfgPtr        atomic.Pointer[Config]
 	activeStreams atomic.Int64
 	isoPool       *IsolatedUpstreamPool
+	liveHub       *liveStreamHub
 
 	authMu           sync.Mutex
 	pending2FAMu     sync.Mutex
@@ -155,6 +156,7 @@ func NewHub(ctx context.Context, opts HubOptions) (*Hub, error) {
 		logger:         logger,
 		dataDir:        dataDir,
 		pendingUser2FA: make(map[string]*pendingTOTPSetup),
+		liveHub:        newLiveStreamHub(),
 	}
 	h.cfgPtr.Store(&cfg)
 
@@ -174,9 +176,12 @@ func NewHub(ctx context.Context, opts HubOptions) (*Hub, error) {
 		return nil, err
 	}
 	isoPool := NewIsolatedUpstreamPool(store, hubLog)
+	isoPool.SetDataDir(dataDir)
 	isoPool.SyncRuntimeConfig(cfg)
 	isoPool.SetLearnedUAHook(h.persistLearnedUA)
 	isoPool.SetAccountsUpdatedHook(qe.SetUpstreamAccounts)
+	isoPool.SetQuotaResetDetectedHook(h.handleUpstreamQuotaReset)
+	qe.SetLiveChangeHook(h.liveHub.Notify)
 	if initialUp, uErr := store.ListUpstreamAccountsCached(ctx); uErr == nil && len(initialUp) > 0 {
 		qe.SetUpstreamAccounts(initialUp)
 	}

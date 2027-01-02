@@ -48,6 +48,7 @@ type cachedAccessTok struct {
 type IsolatedUpstreamPool struct {
 	store        *Store
 	hubLog       *HubLogger
+	dataDir      string
 	clientMu     sync.RWMutex
 	httpClient   *http.Client
 	proxySummary string
@@ -97,7 +98,8 @@ type IsolatedUpstreamPool struct {
 	slotNotify        chan struct{}
 	slotWaitOverride  time.Duration
 
-	onAccountsUpdated func([]UpstreamAccountView)
+	onAccountsUpdated    func([]UpstreamAccountView)
+	onQuotaResetDetected func(ctx context.Context, accountID, email string, resets []DetectedQuotaReset)
 }
 
 // NewIsolatedUpstreamPool creates a self-contained CloudCode upstream pool bound to Store.
@@ -121,6 +123,13 @@ func NewIsolatedUpstreamPool(store *Store, hubLog *HubLogger) *IsolatedUpstreamP
 func (p *IsolatedUpstreamPool) SetAccountsUpdatedHook(fn func([]UpstreamAccountView)) {
 	if p != nil {
 		p.onAccountsUpdated = fn
+	}
+}
+
+// SetQuotaResetDetectedHook registers a callback invoked when upstream telemetry detects a per-family quota refill/reset.
+func (p *IsolatedUpstreamPool) SetQuotaResetDetectedHook(fn func(ctx context.Context, accountID, email string, resets []DetectedQuotaReset)) {
+	if p != nil {
+		p.onQuotaResetDetected = fn
 	}
 }
 
@@ -251,7 +260,11 @@ func (p *IsolatedUpstreamPool) getCachedAccessToken(ctx context.Context, acctID 
 			return "", fmt.Errorf("missing refresh token")
 		}
 
-		creds := accounts.DiscoverAllGoogleOAuthCreds(sec.View.ClientID)
+		creds, _ := p.discoverOAuthCreds(opCtx, sec.View.ClientID)
+		if len(creds) == 0 {
+			p.setCooldown(acctID, "", 60*time.Second)
+			return "", fmt.Errorf("no Google OAuth client credentials configured (set in Admin UI -> Upstream Pool, enterprise oauth-config, or ANTIGRAVITY_GOOGLE_CLIENT_ID/SECRET)")
+		}
 		triedPair := map[string]bool{}
 		rejectedCID := map[string]bool{}
 		for _, c := range creds {
@@ -284,6 +297,7 @@ func (p *IsolatedUpstreamPool) getCachedAccessToken(ctx context.Context, acctID 
 				}
 				expAt := time.Now().UTC().Add(time.Duration(expIn) * time.Second)
 				_ = p.store.UpdateUpstreamTokens(opCtx, sec.View.ID, tok, c.ClientID, expAt)
+				p.AutoSeedOAuthCreds(opCtx, c)
 				cp := SecretBytes([]byte(tok))
 				p.putCachedAccessToken(acctID, cp, expAt)
 				return tok, nil

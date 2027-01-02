@@ -62,6 +62,7 @@ type QuotaEngine struct {
 	users         map[string]*userQuotaState
 	nowFn         func() time.Time
 	upstreamAccts atomic.Pointer[[]UpstreamAccountView]
+	onLiveChange  atomic.Pointer[func()]
 }
 
 // NewQuotaEngine creates and hydrates a QuotaEngine from SQLite.
@@ -198,43 +199,6 @@ func (qe *QuotaEngine) Hydrate(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-// ReloadUserAdjustments refreshes one user's active reset markers and adjustments from SQLite.
-func (qe *QuotaEngine) ReloadUserAdjustments(ctx context.Context, userID string) error {
-	adjs, err := qe.store.ListActiveAdjustments(ctx, userID, time.Now().UTC())
-	if err != nil {
-		return err
-	}
-	st := qe.getOrCreateUserState(userID)
-	st.mu.Lock()
-	recordNewResetEventSeqLocked(st, adjs)
-	st.adjustments = adjs
-	st.mu.Unlock()
-	return nil
-}
-
-// DeleteUser cancels active streams and removes all in-memory quota state for a deleted user.
-func (qe *QuotaEngine) DeleteUser(userID string) {
-	qe.CancelUserStreams(userID)
-	qe.mu.Lock()
-	delete(qe.users, userID)
-	qe.mu.Unlock()
-}
-
-// PruneIdle evicts stale usage events and removes completely idle user state entries.
-func (qe *QuotaEngine) PruneIdle(now time.Time) {
-	qe.mu.Lock()
-	defer qe.mu.Unlock()
-	for uid, st := range qe.users {
-		st.mu.Lock()
-		qe.pruneExpiredLocked(st, now)
-		idle := st.activeStreams == 0 && len(st.events) == 0 && len(st.adjustments) == 0 && len(st.streamCancels) == 0
-		st.mu.Unlock()
-		if idle {
-			delete(qe.users, uid)
-		}
-	}
 }
 
 // Reserve atomically checks concurrency and dual-gate token limits using DefaultConfig reset policy.
@@ -419,13 +383,17 @@ func (qe *QuotaEngine) Commit(baseline BaselinePolicy, user *User, res *QuotaRes
 	eff := ComputeEffectiveTokens(inTok, cacheTok, outTok, thinkTok, baseline, user, res.ModelID)
 	now := qe.nowFn().UTC()
 
+	hadLiveStream := false
 	if st := qe.getUserState(res.UserID); st != nil {
 		st.mu.Lock()
 		if res.CountsAsStream && st.activeStreams > 0 {
 			st.activeStreams--
 		}
 		delete(st.streamCancels, res.StreamSeq)
-		delete(st.liveStreams, res.StreamSeq)
+		if _, exists := st.liveStreams[res.StreamSeq]; exists {
+			hadLiveStream = true
+			delete(st.liveStreams, res.StreamSeq)
+		}
 		st.inFlightGlobal = maxInt64(0, st.inFlightGlobal-res.ReservedTok)
 		if cur := st.inFlightByFamily[res.Family] - res.ReservedTok; cur > 0 {
 			st.inFlightByFamily[res.Family] = cur
@@ -446,6 +414,9 @@ func (qe *QuotaEngine) Commit(baseline BaselinePolicy, user *User, res *QuotaRes
 			})
 		}
 		st.mu.Unlock()
+	}
+	if hadLiveStream {
+		qe.notifyLiveChange()
 	}
 
 	costUSD := out.CostUSDDisplay

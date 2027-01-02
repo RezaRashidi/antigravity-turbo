@@ -83,6 +83,7 @@ func newEnterpriseCmd() *cobra.Command {
 			if err := hub.SaveConfig(ctx, cfg); err != nil {
 				return err
 			}
+			hub.AutoSeedDiscoveredOAuthCreds(ctx)
 			if no2FA {
 				if err := hub.DisableAdmin2FA(ctx, cfg.AdminUsername, "local-cli"); err != nil {
 					return err
@@ -440,6 +441,6 @@ func newEnterpriseCmd() *cobra.Command {
 	connectCmd.Flags().BoolVar(&cLAN, "allow-lan-http", false, "Allow plain HTTP strictly on RFC1918 LAN")
 	connectCmd.Flags().BoolVar(&cNoActivate, "no-activate", false, "Do not set this Enterprise account as the active default")
 
-	cmd.AddCommand(setupCmd, serveCmd, newEnterpriseUpdateCmd(&dataDir), statusCmd, nginxCmd, systemdCmd, auditCmd, rotateCmd, adminCmd, userCmd, tokenCmd, loginCmd, connectCmd)
+	cmd.AddCommand(setupCmd, serveCmd, newEnterpriseUpdateCmd(&dataDir), newEnterpriseOAuthConfigCmd(&dataDir), statusCmd, nginxCmd, systemdCmd, auditCmd, rotateCmd, adminCmd, userCmd, tokenCmd, loginCmd, connectCmd)
 	return cmd
 }
