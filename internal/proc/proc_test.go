@@ -30,6 +30,16 @@ func TestExistsWaitExitAndRelaunchValidation(t *testing.T) {
 	}
 	// Ensure helper never panics even across invalid target
 	_ = IsAntigravityRunning("unknown")
+	_ = IsAntigravityRunningInDir("unknown", "")
+	if !isProcessUnderDir("language_server_windows_x64.exe", filepath.Join("/opt/antigravity", "resources", "app.asar.unpacked", "language_server_windows_x64.exe"), "/opt/antigravity") {
+		t.Fatalf("expected bundled helper inside installDir to match isProcessUnderDir")
+	}
+	if isProcessUnderDir("antigravity-turbo.exe", filepath.Join("/opt/antigravity", "antigravity-turbo.exe"), "/opt/antigravity") {
+		t.Fatalf("expected turbo binary to be excluded from isProcessUnderDir")
+	}
+	if isProcessUnderDir("other.exe", filepath.Join("/opt/other", "other.exe"), "/opt/antigravity") {
+		t.Fatalf("expected unrelated path not to match isProcessUnderDir")
+	}
 	if WaitExit(pid, 10*time.Millisecond) {
 		t.Fatalf("expected WaitExit on live self PID to return false on short timeout")
 	}

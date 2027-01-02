@@ -1,10 +1,12 @@
 package patcher
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
@@ -20,8 +22,8 @@ var renameRetryBackoffs = []time.Duration{
 	800 * time.Millisecond,
 }
 
-// isFileLockError detects Windows NTFS sharing/lock/access-denied errors and POSIX ETXTBSY
-// caused when a running Electron process or antivirus scan still holds an open handle on app.asar.
+// isFileLockError detects Windows NTFS sharing/lock/access-denied errors (including locale-independent Win32 errnos)
+// and POSIX ETXTBSY caused when a running Electron process or antivirus scan still holds an open handle on app.asar.
 func isFileLockError(err error) bool {
 	if err == nil {
 		return false
@@ -29,9 +31,18 @@ func isFileLockError(err error) bool {
 	if os.IsPermission(err) {
 		return true
 	}
+	if runtime.GOOS == "windows" {
+		// Win32 ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33)
+		var errno syscall.Errno
+		if errors.As(err, &errno) && (errno == 5 || errno == 32 || errno == 33) {
+			return true
+		}
+	}
 	low := strings.ToLower(err.Error())
 	return strings.Contains(low, "access is denied") ||
 		strings.Contains(low, "being used by another process") ||
+		strings.Contains(low, "locked a portion of the file") ||
+		strings.Contains(low, "cannot access the file") ||
 		strings.Contains(low, "sharing violation") ||
 		strings.Contains(low, "lock violation") ||
 		strings.Contains(low, "text file busy")
@@ -40,6 +51,10 @@ func isFileLockError(err error) bool {
 // renameWithRetry atomically renames src over dst, retrying transient file-lock errors
 // (e.g. dying Electron helper handles or Windows Defender real-time scans).
 func renameWithRetry(src, dst string) error {
+	if runtime.GOOS == "windows" {
+		// Clear any read-only attribute on destination before MoveFileEx replacement.
+		_ = os.Chmod(dst, 0o644)
+	}
 	return renameWithRetryFn(os.Rename, src, dst, renameRetryBackoffs)
 }
 
@@ -50,6 +65,9 @@ func renameWithRetryFn(renameFn func(string, string) error, src, dst string, bac
 	}
 	for _, wait := range backoffs {
 		time.Sleep(wait)
+		if runtime.GOOS == "windows" {
+			_ = os.Chmod(dst, 0o644)
+		}
 		if err = renameFn(src, dst); err == nil || !isFileLockError(err) {
 			return err
 		}
@@ -63,20 +81,20 @@ func withWindowsAppUnlocked(appDir string, fn func() error) error {
 	if runtime.GOOS != "windows" || os.Getenv("ANTIGRAVITY_TEST") == "1" {
 		return fn()
 	}
-	wasRunning := proc.IsAntigravityRunning("app")
+	wasRunning := proc.IsAntigravityRunningInDir("app", appDir)
 	var preservedArgs []string
 	if wasRunning {
 		preservedArgs, _ = proc.StopAntigravityTarget("app", appDir, 8*time.Second)
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(350 * time.Millisecond)
 	}
 	err := fn()
 	if err != nil && isFileLockError(err) {
-		// A background tray/helper process may have held app.asar even if initial check missed it.
-		extraArgs, _ := proc.StopAntigravityTarget("app", appDir, 5*time.Second)
+		// A background tray/helper/bundled-LS process may have held app.asar or app.asar.unpacked even if initial check missed it.
+		extraArgs, _ := proc.StopAntigravityTarget("app", appDir, 6*time.Second)
 		if !wasRunning && len(extraArgs) > 0 {
 			preservedArgs = extraArgs
 		}
-		time.Sleep(400 * time.Millisecond)
+		time.Sleep(450 * time.Millisecond)
 		err = fn()
 	}
 	if err != nil {

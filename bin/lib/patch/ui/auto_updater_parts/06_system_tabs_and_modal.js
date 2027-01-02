@@ -1163,8 +1163,9 @@ function startLifecycle() {
     const floatingFallbackTimer = setTimeout(() => {
         _turboFloatingFallbackAllowed = true;
         getOrMountButton();
-    }, 2500);
+    }, 4000);
     if (_updaterLifecycleScope) _updaterLifecycleScope.add(() => clearTimeout(floatingFallbackTimer));
+    if (_updaterLifecycleScope) _updaterLifecycleScope.add(() => stopFloatingMigrateTimer());
     void fetchCheck(false);
     if (!pollTimer) {
         pollTimer = setInterval(() => { if (!document.hidden) void fetchCheck(false); }, 6 * 3600 * 1000);
@@ -1172,6 +1173,7 @@ function startLifecycle() {
     }
     const onFlagsUpd = () => updateButtonVisual();
     const onRtlUpd = () => { if (activeTab === 'rtl') renderModalBody(); };
+    const onVisChange = () => { if (!document.hidden) getOrMountButton(); };
     const onOpenTab = (ev) => {
         const reqTab = ev?.detail?.tab;
         if (reqTab) activeTab = String(reqTab);
@@ -1184,10 +1186,12 @@ function startLifecycle() {
         _updaterLifecycleScope.on(window, 'suite:flags-updated', onFlagsUpd);
         _updaterLifecycleScope.on(window, 'suite:rtl-updated', onRtlUpd);
         _updaterLifecycleScope.on(window, 'antigravity:open-turbo-tab', onOpenTab);
+        _updaterLifecycleScope.on(document, 'visibilitychange', onVisChange);
         window.addEventListener('pagehide', () => {
             stopFastPoll();
             stopCodexOAuthPoll();
             stopSelfUpdateTimers();
+            stopFloatingMigrateTimer();
             if (typeof stopNetLabPoll === 'function') stopNetLabPoll();
             _updaterLifecycleScope.dispose();
         }, { once: true });
@@ -1195,13 +1199,15 @@ function startLifecycle() {
         window.addEventListener('suite:flags-updated', onFlagsUpd);
         window.addEventListener('suite:rtl-updated', onRtlUpd);
         window.addEventListener('antigravity:open-turbo-tab', onOpenTab);
+        document.addEventListener('visibilitychange', onVisChange);
+        window.addEventListener('pagehide', () => { stopFloatingMigrateTimer(); }, { once: true });
     }
     if (typeof MutationObserver === 'function' && (document.body || document.documentElement) && !mountObs) {
         mountObs = new MutationObserver(() => {
             if (document.hidden || mountDebounce) return;
             const curBtn = document.getElementById('suite-turbo-topbar-btn');
             const curWrap = document.getElementById('suite-turbo-topbar-wrapper');
-            if (curBtn?.isConnected && curWrap && !curWrap.classList.contains('suite-turbo-floating')) return;
+            if (curBtn?.isConnected && curWrap && !curWrap.classList.contains('suite-turbo-floating') && curWrap.dataset.agyMountSlot !== 'left') return;
             mountDebounce = setTimeout(() => { mountDebounce = null; getOrMountButton(); }, 250);
         });
         mountObs.observe(document.body || document.documentElement, { childList: true, subtree: true });

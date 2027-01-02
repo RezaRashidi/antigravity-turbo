@@ -1617,9 +1617,13 @@ select.agy-proxy-input option {
 }
 #suite-turbo-topbar-wrapper.suite-turbo-floating {
     position: fixed !important;
-    top: 10px;
-    right: 12px;
+    bottom: 14px;
+    left: 14px;
+    top: auto !important;
+    right: auto !important;
     z-index: 2147483640;
+    app-region: no-drag;
+    -webkit-app-region: no-drag;
     background: var(--agy-dropdown-bg, rgba(30, 31, 34, 0.92));
     border: 1px solid var(--agy-dropdown-border, rgba(128, 128, 128, 0.3));
     border-radius: 8px;

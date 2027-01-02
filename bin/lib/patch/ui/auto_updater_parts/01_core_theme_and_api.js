@@ -365,6 +365,7 @@ function ensureStyles() {
         '.suite-turbo-ide-btn{position:relative;cursor:pointer!important;padding:0 8px!important;display:inline-flex!important;align-items:center!important;gap:4px!important;font-size:11px!important;height:100%!important;line-height:22px!important;user-select:none!important;text-decoration:none!important;white-space:nowrap!important;color:inherit!important;opacity:.92;}',
         '.suite-turbo-ide-btn:hover{opacity:1;background:rgba(128,128,128,0.14);}',
         '.suite-turbo-ide-btn .suite-turbo-dot{position:static;width:5px;height:5px;}',
+        '#suite-turbo-topbar-wrapper.suite-turbo-floating{position:fixed!important;bottom:14px;left:14px;top:auto!important;right:auto!important;z-index:2147483640;app-region:no-drag;-webkit-app-region:no-drag;background:var(--agy-dropdown-bg,rgba(30,31,34,0.92));border:1px solid var(--agy-dropdown-border,rgba(128,128,128,0.3));border-radius:8px;box-shadow:var(--agy-dropdown-shadow,0 4px 16px rgba(0,0,0,0.28));padding:1px;color:var(--agy-dropdown-text,inherit);}',
         '@keyframes tb-scrim-in{from{opacity:0;}to{opacity:1;}}',
         '@keyframes tb-dialog-in{from{opacity:0;transform:scale(0.98);}to{opacity:1;transform:scale(1);}}',
         '#suite-turbo-modal-backdrop{position:fixed;inset:0;z-index:2147483500;display:flex;align-items:center;justify-content:center;padding:max(12px,env(safe-area-inset-top,12px)) 12px max(12px,env(safe-area-inset-bottom,12px));box-sizing:border-box;background:var(--scrim,rgba(0,0,0,0.34));backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);font-family:"Google Sans","Google Sans Text",Inter,var(--vscode-font-family,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;animation:tb-scrim-in 150ms cubic-bezier(0.16,1,0.3,1);transition:opacity 130ms cubic-bezier(0.16,1,0.3,1);}',
@@ -508,6 +509,27 @@ function renderToastSlot() {
 }
 
 let _turboFloatingFallbackAllowed = false;
+let _floatingMigrateTimer = null;
+
+function stopFloatingMigrateTimer() {
+    if (_floatingMigrateTimer) {
+        clearInterval(_floatingMigrateTimer);
+        _floatingMigrateTimer = null;
+    }
+}
+
+function ensureFloatingMigrateTimer() {
+    if (_floatingMigrateTimer) return;
+    _floatingMigrateTimer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        const curWrap = document.getElementById('suite-turbo-topbar-wrapper');
+        if (!curWrap || !curWrap.classList.contains('suite-turbo-floating')) {
+            stopFloatingMigrateTimer();
+            return;
+        }
+        getOrMountButton();
+    }, 1000);
+}
 
 function isTopFrameWindow() {
     try { return window === window.top; } catch (_) { return false; }
@@ -520,15 +542,25 @@ function isIdeWindowContext() {
 
 function findTurboMountPoint() {
     const rtlWrap = document.getElementById('rtl-topbar-wrapper');
-    if (rtlWrap && rtlWrap.parentElement) return { host: rtlWrap.parentElement, before: rtlWrap.nextElementSibling, isIdeStatus: false, isFloating: false };
+    if (rtlWrap && rtlWrap.parentElement) return { host: rtlWrap.parentElement, before: rtlWrap.nextElementSibling, isIdeStatus: false, isFloating: false, slot: 'right' };
     const expWrap = document.getElementById('suite-flags-topbar-wrapper');
-    if (expWrap && expWrap.parentElement) return { host: expWrap.parentElement, before: expWrap, isIdeStatus: false, isFloating: false };
-    const moreBtn = document.querySelector('[data-testid="titlebar-more-actions"], [data-testid="install-editor"]');
-    if (moreBtn && moreBtn.parentElement) return { host: moreBtn.parentElement, before: moreBtn, isIdeStatus: false, isFloating: false };
+    if (expWrap && expWrap.parentElement) return { host: expWrap.parentElement, before: expWrap, isIdeStatus: false, isFloating: false, slot: 'right' };
+    const moreBtn = document.querySelector('[data-testid="titlebar-more-actions"]')
+        || document.querySelector('[data-testid="install-editor"]');
+    if (moreBtn && moreBtn.parentElement) return { host: moreBtn.parentElement, before: moreBtn, isIdeStatus: false, isFloating: false, slot: 'right' };
+    const auxBtn = document.querySelector('[data-testid="toggle-maximize-pane"]')
+        || document.querySelector('[data-testid="toggle-aux-sidebar"]');
+    if (auxBtn && auxBtn.parentElement) return { host: auxBtn.parentElement, before: auxBtn, isIdeStatus: false, isFloating: false, slot: 'right' };
+    const winCtrlReserve = document.querySelector('[data-testid="window-controls-reserve"]')
+        || document.querySelector('[data-testid="legacy-window-controls-reserve"]');
+    if (winCtrlReserve && winCtrlReserve.parentElement) return { host: winCtrlReserve.parentElement, before: winCtrlReserve, isIdeStatus: false, isFloating: false, slot: 'right' };
+    const leftTitleBtn = document.querySelector('[data-testid="sidebar-search-button"]')
+        || document.querySelector('[data-testid="sidebar-toggle"]');
+    if (leftTitleBtn && leftTitleBtn.parentElement) return { host: leftTitleBtn.parentElement, before: leftTitleBtn.nextElementSibling, isIdeStatus: false, isFloating: false, slot: 'left' };
     const statusRight = document.querySelector('.part.statusbar .right-items, .part.statusbar .items-container.right-items, [id="workbench.parts.statusbar"] .right-items');
-    if (statusRight) return { host: statusRight, before: statusRight.firstElementChild, isIdeStatus: true, isFloating: false };
+    if (statusRight) return { host: statusRight, before: statusRight.firstElementChild, isIdeStatus: true, isFloating: false, slot: 'ide' };
     if (_turboFloatingFallbackAllowed && isTopFrameWindow() && !isIdeWindowContext() && document.body) {
-        return { host: document.body, before: null, isIdeStatus: false, isFloating: true };
+        return { host: document.body, before: null, isIdeStatus: false, isFloating: true, slot: 'floating' };
     }
     return null;
 }
@@ -545,10 +577,20 @@ function getOrMountButton() {
     if (!place || !place.host) {
         if (wrap && wrap.classList.contains('suite-turbo-floating') && (!isTopFrameWindow() || isIdeWindowContext())) {
             try { wrap.remove(); } catch (_) {}
+            stopFloatingMigrateTimer();
         }
         return null;
     }
     const wantKind = place.isFloating ? 'floating' : (place.isIdeStatus ? 'ide' : 'app');
+    const wantSlot = place.slot || wantKind;
+    if (!place.isFloating) {
+        stopFloatingMigrateTimer();
+        for (const stray of Array.from(document.querySelectorAll('#suite-turbo-topbar-wrapper.suite-turbo-floating'))) {
+            if (stray !== wrap) {
+                try { stray.remove(); } catch (_) {}
+            }
+        }
+    }
     if (btn && btn.isConnected && wrap) {
         const curKind = wrap.dataset.agyMountKind || (wrap.classList.contains('suite-turbo-floating') ? 'floating' : (btn.tagName === 'A' ? 'ide' : 'app'));
         if (curKind !== wantKind) {
@@ -556,10 +598,14 @@ function getOrMountButton() {
             wrap = null;
             btn = null;
         } else {
-            if (!place.isFloating && wrap.parentElement !== place.host) {
-                if (place.before && place.before.parentElement === place.host) place.host.insertBefore(wrap, place.before);
+            const alreadyInPlace = wrap.parentElement === place.host
+                && (!place.before || place.before === wrap || wrap.nextElementSibling === place.before);
+            if (!place.isFloating && (!alreadyInPlace || wrap.dataset.agyMountSlot !== wantSlot)) {
+                if (place.before && place.before !== wrap && place.before.parentElement === place.host) place.host.insertBefore(wrap, place.before);
                 else place.host.appendChild(wrap);
+                wrap.dataset.agyMountSlot = wantSlot;
             }
+            if (place.isFloating) ensureFloatingMigrateTimer();
             if (btn.dataset.agyHubBound === '1' && !btn.dataset.agyUpdaterSyncBound) {
                 btn.dataset.agyUpdaterSyncBound = '1';
                 btn.addEventListener('click', () => {
@@ -578,6 +624,7 @@ function getOrMountButton() {
             style: place.isIdeStatus ? 'display:inline-flex;align-items:center;height:100%;' : 'position:relative;display:inline-flex;align-items:center;app-region:no-drag;',
         });
         wrap.dataset.agyMountKind = wantKind;
+        wrap.dataset.agyMountSlot = wantSlot;
         const bolt = buildBoltSvg(place.isIdeStatus ? 11 : 12);
         const label = domEl('span', { id: 'suite-turbo-label', text: 'Turbo' });
         const dot = domEl('span', { className: 'suite-turbo-dot', id: 'suite-turbo-dot' });
@@ -604,11 +651,12 @@ function getOrMountButton() {
         wrap.appendChild(btn);
     }
 
-    if (place.before && place.before.parentElement === place.host) {
+    if (place.before && place.before !== wrap && place.before.parentElement === place.host) {
         place.host.insertBefore(wrap, place.before);
     } else {
         place.host.appendChild(wrap);
     }
+    if (place.isFloating) ensureFloatingMigrateTimer();
     return btn;
 }
 

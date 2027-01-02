@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -64,12 +65,23 @@ func isTargetProcessMatch(name, exe, target, appDir, ideDir string) bool {
 
 // IsAntigravityRunning checks whether an Antigravity App or IDE process is currently active.
 func IsAntigravityRunning(target string) bool {
+	return IsAntigravityRunningInDir(target, "")
+}
+
+// IsAntigravityRunningInDir checks whether an Antigravity App or IDE process is active, honoring an explicit installDir override.
+func IsAntigravityRunningInDir(target, installDir string) bool {
 	procs, err := process.Processes()
 	if err != nil {
 		return false
 	}
-	appDir := strings.ToLower(filepath.Clean(paths.DetectApp("").Dir))
-	ideDir := strings.ToLower(filepath.Clean(paths.DetectIDE("").Dir))
+	var appDir, ideDir string
+	if target == "ide" {
+		ideDir = strings.ToLower(filepath.Clean(paths.DetectIDE(installDir).Dir))
+		appDir = strings.ToLower(filepath.Clean(paths.DetectApp("").Dir))
+	} else {
+		appDir = strings.ToLower(filepath.Clean(paths.DetectApp(installDir).Dir))
+		ideDir = strings.ToLower(filepath.Clean(paths.DetectIDE("").Dir))
+	}
 	selfPid := int32(os.Getpid())
 	for _, p := range procs {
 		if p.Pid == selfPid {
@@ -85,6 +97,19 @@ func IsAntigravityRunning(target string) bool {
 		}
 	}
 	return false
+}
+
+func isProcessUnderDir(name, exe, targetDir string) bool {
+	if targetDir == "" || targetDir == "." || strings.TrimSpace(exe) == "" {
+		return false
+	}
+	ln := strings.ToLower(name)
+	if strings.Contains(ln, "turbo") {
+		return false
+	}
+	cleanExe := strings.ToLower(filepath.Clean(exe))
+	cleanDir := strings.ToLower(filepath.Clean(targetDir))
+	return cleanExe == cleanDir || strings.HasPrefix(cleanExe, cleanDir+string(filepath.Separator))
 }
 
 func collectTargetRootArgs(procs []*process.Process, target, appDir, ideDir string) ([]*process.Process, []string) {
@@ -153,6 +178,33 @@ func StopAntigravityTarget(target, installDir string, timeout time.Duration) ([]
 		ideDir = strings.ToLower(filepath.Clean(paths.DetectIDE("").Dir))
 	}
 	matched, preservedArgs := collectTargetRootArgs(procs, target, appDir, ideDir)
+	if runtime.GOOS == "windows" {
+		// On Windows, also stop helper/bundled language_server processes launched from inside targetDir
+		// so app.asar and app.asar.unpacked handles are fully released before atomic rename.
+		targetDir := appDir
+		if target == "ide" {
+			targetDir = ideDir
+		}
+		seen := make(map[int32]bool, len(matched))
+		for _, p := range matched {
+			seen[p.Pid] = true
+		}
+		selfPid := int32(os.Getpid())
+		for _, p := range procs {
+			if p.Pid == selfPid || seen[p.Pid] {
+				continue
+			}
+			name, nErr := p.Name()
+			if nErr != nil {
+				continue
+			}
+			exe, _ := p.Exe()
+			if isProcessUnderDir(name, exe, targetDir) {
+				seen[p.Pid] = true
+				matched = append(matched, p)
+			}
+		}
+	}
 	if len(matched) == 0 {
 		return nil, nil
 	}

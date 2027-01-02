@@ -12,6 +12,8 @@ func TestIsFileLockErrorClassification(t *testing.T) {
 		os.ErrPermission,
 		errors.New("rename C:\\tmp C:\\app.asar: Access is denied."),
 		errors.New("The process cannot access the file because it is being used by another process."),
+		errors.New("The process cannot access the file because another process has locked a portion of the file."),
+		errors.New("cannot access the file"),
 		errors.New("sharing violation"),
 		errors.New("text file busy"),
 	}

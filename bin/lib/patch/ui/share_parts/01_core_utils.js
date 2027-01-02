@@ -209,15 +209,24 @@ function mountShareButtons() {
             className: "relative flex items-center gap-1",
         });
     }
+    if (wrap.isConnected && wrap.parentElement === document.body) {
+        try { wrap.remove(); } catch (_) {}
+    }
     if (!wrap.isConnected) {
         const turboWrap = document.getElementById("suite-turbo-topbar-wrapper");
-        if (turboWrap && turboWrap.parentElement) {
+        if (turboWrap && turboWrap.parentElement && !turboWrap.classList.contains("suite-turbo-floating") && turboWrap.parentElement !== document.body) {
             turboWrap.parentElement.insertBefore(wrap, turboWrap);
         } else {
             const anchor =
                 document.querySelector("[data-testid=\"titlebar-more-actions\"]") ||
-                document.querySelector("[data-testid=\"install-editor\"]");
-            if (anchor && anchor.parentElement) anchor.parentElement.appendChild(wrap);
+                document.querySelector("[data-testid=\"install-editor\"]") ||
+                document.querySelector("[data-testid=\"toggle-maximize-pane\"]") ||
+                document.querySelector("[data-testid=\"toggle-aux-sidebar\"]") ||
+                document.querySelector("[data-testid=\"window-controls-reserve\"]") ||
+                document.querySelector("[data-testid=\"legacy-window-controls-reserve\"]");
+            if (anchor && anchor.parentElement && anchor.parentElement !== document.body) {
+                anchor.parentElement.insertBefore(wrap, anchor);
+            }
         }
     }
 }
