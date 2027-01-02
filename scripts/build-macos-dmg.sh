@@ -41,13 +41,19 @@ codesign --verify --deep --strict -- "$APP_BUNDLE"
 ln -s /Applications "${DMG_ROOT}/Applications"
 
 rm -f "$OUT_DMG"
-hdiutil create \
-    -volname "Antigravity Turbo" \
-    -srcfolder "$DMG_ROOT" \
-    -ov \
-    -format UDZO \
-    -imagekey zlib-level=9 \
-    "$OUT_DMG"
+for attempt in 1 2 3; do
+    if hdiutil create \
+        -volname "Antigravity Turbo" \
+        -srcfolder "$DMG_ROOT" \
+        -ov \
+        -format UDZO \
+        -imagekey zlib-level=9 \
+        "$OUT_DMG"; then
+        break
+    fi
+    [ "$attempt" -eq 3 ] && exit 1
+    sleep 2
+done
 
 if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
     codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" -- "$OUT_DMG"

@@ -58,7 +58,7 @@ func TestCLIOpsSubcommandsInIsolatedHome(t *testing.T) {
 		{"clean-data", "cache", "--yes", "--json"},
 		{"checksums", "--help"},
 	}
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS == "linux" {
 		cases = append(cases, []string{"instances", "list", "--json"})
 	}
 
@@ -69,11 +69,11 @@ func TestCLIOpsSubcommandsInIsolatedHome(t *testing.T) {
 			t.Fatalf("command %v failed: %v", args, err)
 		}
 	}
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS != "linux" {
 		root := buildRootCmd()
 		root.SetArgs([]string{"instances", "list", "--json"})
 		if err := root.Execute(); err == nil || !strings.Contains(strings.ToLower(err.Error()), "unsupported") {
-			t.Fatalf("expected instances list on windows to fail with unsupported, got %v", err)
+			t.Fatalf("expected instances list on %s to fail with unsupported, got %v", runtime.GOOS, err)
 		}
 	}
 
