@@ -39,16 +39,25 @@ func (d *DaemonServer) handleEnterpriseClientLogin(w http.ResponseWriter, r *htt
 		em = acc.Email
 	}
 	snap := d.accountsLoad()
+	switchedToEnt := false
 	if em != "" && len(snap.Accounts) == 1 {
 		_ = accounts.SetActiveTarget(em, "both")
 		accounts.InvalidateCache()
+		switchedToEnt = true
+	}
+	entCount := 0
+	for _, a := range snap.Accounts {
+		if strings.EqualFold(strings.TrimSpace(a.Provider), "enterprise_hub") {
+			entCount++
+		}
 	}
 	bridgeActivated, _ := accounts.EnsureSmartOnboardingBridge()
 	d.getUIBridge().publish(uiBridgeEvent{Type: "accounts_updated", Provider: "enterprise_hub", Email: em})
+	_ = d.refreshLSModelsAsync()
 	writeJSONDaemon(w, http.StatusOK, map[string]any{
 		"ok":               true,
 		"account":          acc,
-		"bridge_activated": bridgeActivated,
+		"bridge_activated": bridgeActivated || switchedToEnt || entCount == 1,
 	})
 }
 
@@ -113,7 +122,7 @@ func enterpriseProxyTimeout(reqPath string, isSSE bool) time.Duration {
 		return 0 // Streaming & non-SSE generation rely on r.Context() + transport ResponseHeaderTimeout
 	}
 	if strings.Contains(reqPath, "fetchAvailableModels") {
-		return 8 * time.Second
+		return 15 * time.Second
 	}
 	return 30 * time.Second
 }

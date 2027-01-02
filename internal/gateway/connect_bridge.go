@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -109,7 +110,7 @@ func loadGoogleAPIsBridgeTLSConfig() (*tls.Config, error) {
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
-		DNSNames:              []string{"www.googleapis.com", "people.googleapis.com"},
+		DNSNames:              []string{"www.googleapis.com", "people.googleapis.com", "oauth2.googleapis.com"},
 		SubjectKeyId:          subjectKeyIDForECDSA(&leafKey.PublicKey),
 		AuthorityKeyId:        caCert.SubjectKeyId,
 	}
@@ -329,41 +330,14 @@ func (d *DaemonServer) handleScopedGoogleAPIsBridgeConn(cliConn net.Conn, target
 	req, rErr := http.ReadRequest(br)
 	if rErr == nil {
 		_ = tConn.SetReadDeadline(time.Time{})
-		isSimUserInfo := req.URL.Path == "/oauth2/v2/userinfo" || req.URL.Path == "/oauth2/v3/userinfo" || req.URL.Path == "/oauth2/v1/userinfo"
-		isSimTokenInfo := req.URL.Path == "/oauth2/v3/tokeninfo" || req.URL.Path == "/oauth2/v1/tokeninfo"
-		if isBridgeUserInfoRequest(req) && (isSimUserInfo || isSimTokenInfo || strings.EqualFold(targetHost, "people.googleapis.com")) {
-			var payload []byte
-			switch {
-			case strings.EqualFold(targetHost, "people.googleapis.com"):
-				payload, _ = json.Marshal(map[string]any{
-					"resourceName":   "people/0",
-					"emailAddresses": []map[string]any{{"value": accounts.EnterpriseBridgeIdentityEmail, "metadata": map[string]any{"primary": true, "verified": true}}},
-					"names":          []map[string]any{{"displayName": "Enterprise Workspace"}},
-				})
-			case isSimUserInfo:
-				payload, _ = json.Marshal(map[string]any{
-					"id":             "0",
-					"email":          accounts.EnterpriseBridgeIdentityEmail,
-					"verified_email": true,
-					"name":           "Enterprise Workspace",
-				})
-			default:
-				payload, _ = json.Marshal(map[string]any{
-					"sub":            "0",
-					"email":          accounts.EnterpriseBridgeIdentityEmail,
-					"email_verified": "true",
-					"expires_in":     "999999999",
-					"scope":          bridgeOAuthScopes,
-				})
-			}
-			_, _ = fmt.Fprintf(tConn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(payload), payload)
-		} else if isBridgeUserInfoRequest(req) {
-			// Never forward synthetic agy-enterprise-bridge-token to live Google APIs on unsimulated paths.
-			payload := []byte(`{"error":"bridge_token_local_only"}`)
-			_, _ = fmt.Fprintf(tConn, "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(payload), payload)
-		} else {
+		handled, bodyBuf := d.tryServeSyntheticGoogleAuth(tConn, req, targetHost, d.isEnterpriseHubActiveForBridge())
+		if !handled {
 			outURL := "https://" + targetHost + req.URL.RequestURI()
-			outReq, reqErr := http.NewRequestWithContext(context.Background(), req.Method, outURL, req.Body)
+			var reqBody io.Reader = req.Body
+			if len(bodyBuf) > 0 {
+				reqBody = io.MultiReader(bytes.NewReader(bodyBuf), req.Body)
+			}
+			outReq, reqErr := http.NewRequestWithContext(context.Background(), req.Method, outURL, reqBody)
 			if reqErr != nil {
 				_, _ = io.WriteString(tConn, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 			} else {
@@ -425,7 +399,7 @@ func (d *DaemonServer) handleConnectBridge(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "hijacking unsupported", http.StatusInternalServerError)
 		return
 	}
-	if (strings.EqualFold(host, "www.googleapis.com") || strings.EqualFold(host, "people.googleapis.com")) && portNum == 443 && accounts.IsEnterpriseBridgeTokenActive() {
+	if d.shouldInterceptGoogleAuthBridge(host, portNum) {
 		cliConn, brw, hErr := hj.Hijack()
 		if hErr != nil {
 			return

@@ -249,9 +249,18 @@ for arg in "$@"; do
     fi
 done
 if [[ $HAS_ENDPOINT -eq 0 && $PROXY_ALIVE -eq 1 ]]; then ARGS+=("--cloud_code_endpoint=${PROXY_ENDPOINT}"); fi
-if [[ $PROXY_ALIVE -eq 1 && -z "${AICODE_ENDPOINT_URL:-}" ]]; then export AICODE_ENDPOINT_URL="${PROXY_ENDPOINT/http:\/\/127.0.0.1:/https:\/\/localhost:}"; fi
-CA_BUNDLE="${ANTIGRAVITY_CONFIG_DIR:-${HOME}/.config/antigravity}/local_ca_bundle.pem"
-CA_CERT="${ANTIGRAVITY_CONFIG_DIR:-${HOME}/.config/antigravity}/local_ca.pem"
+TLS_EP="${PROXY_ENDPOINT/http:\/\/127.0.0.1:/https:\/\/localhost:}"
+if [[ $PROXY_ALIVE -eq 1 && -z "${AICODE_ENDPOINT_URL:-}" ]]; then export AICODE_ENDPOINT_URL="$TLS_EP"; fi
+if [[ $PROXY_ALIVE -eq 1 && -z "${BAICODE_PREDICTION_ENDPOINT_URL:-}" ]]; then export BAICODE_PREDICTION_ENDPOINT_URL="$TLS_EP"; fi
+if [[ $PROXY_ALIVE -eq 1 && -z "${BAICODE_MANAGEMENT_ENDPOINT_URL:-}" ]]; then export BAICODE_MANAGEMENT_ENDPOINT_URL="$TLS_EP"; fi
+CFG_DIR="${ANTIGRAVITY_CONFIG_DIR:-${HOME}/.config/antigravity}"
+CA_BUNDLE="${CFG_DIR}/local_ca_bundle.pem"
+CA_CERT="${CFG_DIR}/local_ca.pem"
+if [[ $PROXY_ALIVE -eq 1 && -f "$CA_CERT" ]]; then
+    if [[ -z "${AGY_CA_CERT:-}" ]]; then export AGY_CA_CERT="$CA_CERT"; fi
+    if [[ -z "${AGY_LLM_GATEWAY_CA_CERT:-}" ]]; then export AGY_LLM_GATEWAY_CA_CERT="$CA_CERT"; fi
+    if [[ -z "${NODE_EXTRA_CA_CERTS:-}" ]]; then export NODE_EXTRA_CA_CERTS="$CA_CERT"; fi
+fi
 if [[ $PROXY_ALIVE -eq 1 && -z "${SSL_CERT_FILE:-}" && -f "$CA_BUNDLE" ]]; then export SSL_CERT_FILE="$CA_BUNDLE"; fi
 if [[ $PROXY_ALIVE -eq 1 ]]; then
     BRIDGE_ACTIVE=0
@@ -261,13 +270,19 @@ if [[ $PROXY_ALIVE -eq 1 ]]; then
             break
         fi
     done
+    ENT_ACTIVE=0
+    ACC_DIR="${ANTIGRAVITY_ACCOUNTS_DIR:-${CFG_DIR}/accounts}"
+    if [[ -d "$ACC_DIR" ]] && grep -ql '"enterprise_hub"' "$ACC_DIR"/*.json 2>/dev/null; then
+        ENT_ACTIVE=1
+    fi
     if [[ $BRIDGE_ACTIVE -eq 1 ]]; then
         export AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
+    fi
+    if [[ $BRIDGE_ACTIVE -eq 1 || $ENT_ACTIVE -eq 1 ]]; then
         if [[ -n "${HTTPS_PROXY:-}" && "${HTTPS_PROXY}" != "${PROXY_ENDPOINT}" ]]; then export ANTIGRAVITY_UPSTREAM_PROXY="${HTTPS_PROXY}"; fi
         export HTTPS_PROXY="${PROXY_ENDPOINT}" https_proxy="${PROXY_ENDPOINT}"
         export NO_PROXY="${NO_PROXY:+${NO_PROXY},}127.0.0.1,localhost,::1"
         export no_proxy="${no_proxy:+${no_proxy},}127.0.0.1,localhost,::1"
-        if [[ -f "$CA_CERT" && -z "${NODE_EXTRA_CA_CERTS:-}" ]]; then export NODE_EXTRA_CA_CERTS="$CA_CERT"; fi
     fi
 fi
 exec "$BIN" "${ARGS[@]}"

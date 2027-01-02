@@ -3,18 +3,12 @@
 package accounts
 
 import (
-	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 )
 
@@ -115,24 +109,7 @@ func tryMirrorHealthyGoogleConsumerToken(gemDir string, snap Snapshot) bool {
 	return false
 }
 
-func trustLocalCAInWindowsUserStore() {
-	cfgDir := paths.ConfigDir()
-	caPath := filepath.Join(cfgDir, "local_ca.pem")
-	raw, err := os.ReadFile(caPath)
-	if err != nil || len(raw) == 0 {
-		return
-	}
-	sum := sha256.Sum256(raw)
-	fp := hex.EncodeToString(sum[:])
-	stampPath := filepath.Join(cfgDir, "local_ca_win_trusted.sha256")
-	if prev, err := os.ReadFile(stampPath); err == nil && strings.TrimSpace(string(prev)) == fp {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "certutil", "-user", "-addstore", "-f", "Root", caPath)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	if cmd.Run() == nil {
-		_ = safefs.WriteFileAtomic(stampPath, []byte(fp+"\n"), 0o600)
-	}
-}
+// trustLocalCAInWindowsUserStore is intentionally a no-op:
+// language_server natively appends AGY_CA_CERT (local_ca.pem) to its x509.SystemCertPool on Windows
+// without triggering interactive CurrentUser\Root Security Warning dialogs via certutil.
+func trustLocalCAInWindowsUserStore() {}

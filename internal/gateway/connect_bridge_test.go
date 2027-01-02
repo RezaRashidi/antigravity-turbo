@@ -117,6 +117,95 @@ func TestConnectBridgeScopedGoogleUserinfoAndTokeninfo(t *testing.T) {
 	if resp2.StatusCode != http.StatusOK || !strings.Contains(string(b2), "userinfo.email") || !strings.Contains(string(b2), "aicode") {
 		t.Fatalf("unexpected tokeninfo response: %d %s", resp2.StatusCode, string(b2))
 	}
+
+	// 3. /token refresh on oauth2.googleapis.com with bridge token -> 200 JSON locally (zero Google call)
+	resp3, err := cli.Post("https://oauth2.googleapis.com/token", "application/x-www-form-urlencoded", strings.NewReader("grant_type=refresh_token&refresh_token=dummy"))
+	if err != nil {
+		t.Fatalf("oauth2 /token refresh bridge call failed: %v", err)
+	}
+	b3, _ := io.ReadAll(resp3.Body)
+	_ = resp3.Body.Close()
+	if resp3.StatusCode != http.StatusOK || !strings.Contains(string(b3), accounts.EnterpriseBridgeAccessToken) {
+		t.Fatalf("unexpected oauth2 /token response: %d %s", resp3.StatusCode, string(b3))
+	}
+}
+
+func TestConnectBridgeEnterpriseActiveWithoutBridgeToken(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
+	t.Setenv("HOME", tmp)
+	t.Setenv("REAL_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, ".config"))
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, ".config", "antigravity"))
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(tmp, ".config", "antigravity", "accounts"))
+	accDir := filepath.Join(tmp, ".config", "antigravity", "accounts")
+	if err := os.MkdirAll(accDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tmp, ".gemini"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Real Google token exists natively on disk (no synthetic bridge file!), while active Turbo account is enterprise_hub.
+	_ = os.WriteFile(filepath.Join(tmp, ".gemini", "jetski-standalone-oauth-token"),
+		[]byte(`{"token":{"access_token":"real_expired_google_tok","refresh_token":"real_refresh","expiry":"2020-01-01T00:00:00Z"},"id_token_email":"user1@example.com"}`), 0o600)
+	_ = os.WriteFile(filepath.Join(accDir, "enterprise-alice-hub.json"),
+		[]byte(`{"email":"enterprise-alice-hub","provider":"enterprise_hub","base_url":"https://hub.example.org","token":{"access_token":"agy_ent_tok"},"license_status":"ok"}`), 0o600)
+	if err := accounts.SetActiveTarget("enterprise-alice-hub", "both"); err != nil {
+		t.Fatalf("SetActiveTarget failed: %v", err)
+	}
+	accounts.InvalidateCache()
+	t.Cleanup(accounts.InvalidateCache)
+
+	if accounts.IsEnterpriseBridgeTokenActive() {
+		t.Fatalf("expected bridge token NOT active when real Google token exists on disk")
+	}
+
+	d := NewDaemonServer(DaemonOptions{})
+	baseURL, err := d.Start(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pxURL, _ := url.Parse(baseURL)
+	_, caPath := BridgeTLSBundlePaths()
+	caPEM, err := os.ReadFile(caPath)
+	if err != nil {
+		t.Fatalf("missing local_ca.pem: %v", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		t.Fatal("failed to parse local_ca.pem")
+	}
+	cli := &http.Client{
+		Transport: &http.Transport{
+			Proxy:           http.ProxyURL(pxURL),
+			TLSClientConfig: &tls.Config{RootCAs: pool},
+		},
+	}
+
+	// OAuth refresh_token must be synthesized locally so Enterprise loads models with ZERO VPN/Google access.
+	respTok, err := cli.Post("https://oauth2.googleapis.com/token", "application/x-www-form-urlencoded", strings.NewReader("grant_type=refresh_token&refresh_token=stale_google_rt"))
+	if err != nil {
+		t.Fatalf("oauth2 refresh without VPN failed: %v", err)
+	}
+	bTok, _ := io.ReadAll(respTok.Body)
+	_ = respTok.Body.Close()
+	if respTok.StatusCode != http.StatusOK || !strings.Contains(string(bTok), `"access_token"`) {
+		t.Fatalf("expected local 200 refresh token response, got %d %s", respTok.StatusCode, string(bTok))
+	}
+
+	// Userinfo with stale non-bridge Google bearer must also be synthesized locally while Enterprise is active.
+	reqUI, _ := http.NewRequest(http.MethodGet, "https://www.googleapis.com/oauth2/v2/userinfo", nil)
+	reqUI.Header.Set("Authorization", "Bearer real_expired_google_tok")
+	respUI, err := cli.Do(reqUI)
+	if err != nil {
+		t.Fatalf("userinfo without VPN failed: %v", err)
+	}
+	bUI, _ := io.ReadAll(respUI.Body)
+	_ = respUI.Body.Close()
+	if respUI.StatusCode != http.StatusOK || !strings.Contains(string(bUI), accounts.EnterpriseBridgeIdentityEmail) {
+		t.Fatalf("expected local 200 userinfo response, got %d %s", respUI.StatusCode, string(bUI))
+	}
 }
 
 func TestCloudCodePathsAndPluginExperimentsOverrides(t *testing.T) {

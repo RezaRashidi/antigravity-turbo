@@ -60,12 +60,21 @@ function syncRouterProcessEnv(rPort = ROUTER_PORT) {
     process.env.ANTIGRAVITY_ROUTER_PORT = String(port);
     process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT = ep;
     process.env.CLOUD_CODE_URL = ep;
-    process.env.AICODE_ENDPOINT_URL = String(ep || '').replace(/^http:\/\/127\.0\.0\.1:/, 'https://localhost:');
+    const tlsEp = String(ep || '').replace(/^http:\/\/127\.0\.0\.1:/, 'https://localhost:');
+    process.env.AICODE_ENDPOINT_URL = tlsEp;
+    process.env.BAICODE_PREDICTION_ENDPOINT_URL = tlsEp;
+    process.env.BAICODE_MANAGEMENT_ENDPOINT_URL = tlsEp;
     process.env.ANTIGRAVITY_ROUTER_ALIVE = '1';
     const cfgDir = process.env.ANTIGRAVITY_CONFIG_DIR || path.join(os.homedir(), '.config', 'antigravity');
     try {
+        const caCert = path.join(cfgDir, 'local_ca.pem');
+        if (fs.existsSync(caCert)) {
+            if (!process.env.AGY_CA_CERT) process.env.AGY_CA_CERT = caCert;
+            if (!process.env.AGY_LLM_GATEWAY_CA_CERT) process.env.AGY_LLM_GATEWAY_CA_CERT = caCert;
+            if (!process.env.NODE_EXTRA_CA_CERTS) process.env.NODE_EXTRA_CA_CERTS = caCert;
+        }
         const caBundle = path.join(cfgDir, 'local_ca_bundle.pem');
-        if (!process.env.SSL_CERT_FILE && fs.existsSync(caBundle)) {
+        if (process.platform !== 'win32' && !process.env.SSL_CERT_FILE && fs.existsSync(caBundle)) {
             process.env.SSL_CERT_FILE = caBundle;
         }
     } catch (_) {}

@@ -165,6 +165,24 @@ function isEnterpriseBridgeActive(fsModule = fs) {
     return false;
 }
 
+function hasEnterpriseAccountConfigured(env, fsModule = fs) {
+    try {
+        if (!fsModule || typeof fsModule.existsSync !== 'function' || typeof fsModule.readdirSync !== 'function') return false;
+        const cfgDir = (env && env.ANTIGRAVITY_CONFIG_DIR) || process.env.ANTIGRAVITY_CONFIG_DIR || path.join(os.homedir(), '.config', 'antigravity');
+        const accDir = (env && env.ANTIGRAVITY_ACCOUNTS_DIR) || process.env.ANTIGRAVITY_ACCOUNTS_DIR || path.join(cfgDir, 'accounts');
+        if (!fsModule.existsSync(accDir)) return false;
+        for (const name of fsModule.readdirSync(accDir)) {
+            if (!name.endsWith('.json') || name === 'state.json' || name === 'bindings.json' || name === 'account_bindings.json') continue;
+            if (name.startsWith('enterprise-')) return true;
+            if (typeof fsModule.readFileSync === 'function') {
+                const raw = String(fsModule.readFileSync(path.join(accDir, name), 'utf8') || '');
+                if (raw.includes('"enterprise_hub"')) return true;
+            }
+        }
+    } catch (_) {}
+    return false;
+}
+
 /**
  * Returns a cloned env object with active router endpoint overrides applied.
  */
@@ -173,34 +191,45 @@ function applyRouterEnv(env, target, fsModule = fs) {
     out.ANTIGRAVITY_ROUTER_PORT = String(target.port);
     out.ANTIGRAVITY_CLOUD_CODE_ENDPOINT = target.endpoint;
     out.ANTIGRAVITY_ROUTER_ALIVE = '1';
+    const tlsEp = String(target.endpoint || '').replace(/^http:\/\/127\.0\.0\.1:/, 'https://localhost:');
     if (shouldOverrideEndpoint(out.CLOUD_CODE_URL, CLOUD_CODE_GOOGLE_RE)) {
         out.CLOUD_CODE_URL = target.endpoint;
     }
     if (shouldOverrideEndpoint(out.AICODE_ENDPOINT_URL, AICODE_GOOGLE_RE)) {
-        out.AICODE_ENDPOINT_URL = String(target.endpoint || '').replace(/^http:\/\/127\.0\.0\.1:/, 'https://localhost:');
+        out.AICODE_ENDPOINT_URL = tlsEp;
+    }
+    if (!out.BAICODE_PREDICTION_ENDPOINT_URL) {
+        out.BAICODE_PREDICTION_ENDPOINT_URL = tlsEp;
+    }
+    if (!out.BAICODE_MANAGEMENT_ENDPOINT_URL) {
+        out.BAICODE_MANAGEMENT_ENDPOINT_URL = tlsEp;
     }
     const cfgDir = out.ANTIGRAVITY_CONFIG_DIR || path.join(os.homedir(), '.config', 'antigravity');
     try {
+        const caCert = path.join(cfgDir, 'local_ca.pem');
+        if (fsModule && typeof fsModule.existsSync === 'function' && fsModule.existsSync(caCert)) {
+            if (!out.AGY_CA_CERT) out.AGY_CA_CERT = caCert;
+            if (!out.AGY_LLM_GATEWAY_CA_CERT) out.AGY_LLM_GATEWAY_CA_CERT = caCert;
+            if (!out.NODE_EXTRA_CA_CERTS) out.NODE_EXTRA_CA_CERTS = caCert;
+        }
         const caBundle = path.join(cfgDir, 'local_ca_bundle.pem');
-        if (!out.SSL_CERT_FILE && fsModule && typeof fsModule.existsSync === 'function' && fsModule.existsSync(caBundle)) {
+        if (process.platform !== 'win32' && !out.SSL_CERT_FILE && fsModule && typeof fsModule.existsSync === 'function' && fsModule.existsSync(caBundle)) {
             out.SSL_CERT_FILE = caBundle;
         }
     } catch (_) {}
     ensureLoopbackNoProxy(out);
-    if (isEnterpriseBridgeActive(fsModule)) {
+    const bridgeActive = isEnterpriseBridgeActive(fsModule);
+    const entConfigured = hasEnterpriseAccountConfigured(out, fsModule);
+    if (bridgeActive) {
         out.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
+    }
+    if (bridgeActive || entConfigured) {
         const prevHttps = String(out.HTTPS_PROXY || out.https_proxy || '').trim();
         if (prevHttps && !prevHttps.includes(target.endpoint)) {
             out.ANTIGRAVITY_UPSTREAM_PROXY = prevHttps;
         }
         out.HTTPS_PROXY = target.endpoint;
         out.https_proxy = target.endpoint;
-        try {
-            const caCert = path.join(cfgDir, 'local_ca.pem');
-            if (!out.NODE_EXTRA_CA_CERTS && fsModule && typeof fsModule.existsSync === 'function' && fsModule.existsSync(caCert)) {
-                out.NODE_EXTRA_CA_CERTS = caCert;
-            }
-        } catch (_) {}
         return out;
     }
     injectGoProxyIfConfigured(out, fsModule);
