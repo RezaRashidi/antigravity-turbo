@@ -10,7 +10,7 @@
 
 <h3>Zero Quota Limits. Unlimited Accounts. Every Model. Desktop &amp; Mobile.</h3>
 
-Upgrade **Google Antigravity** and **Antigravity IDE** on **Linux** and **Windows** with per-chat multi-account switching, direct OpenAI Codex login, Claude & custom models, remote browser access, live usage stats, and smart RTL.
+Upgrade **Google Antigravity** and **Antigravity IDE** on **Linux**, **macOS**, and **Windows** with per-chat multi-account switching, direct OpenAI Codex login, Claude & custom models, remote browser access, live usage stats, and smart RTL.
 
 <p>
   <a href="#-english"><strong>🇺🇸 English</strong></a>
@@ -26,6 +26,12 @@ Upgrade **Google Antigravity** and **Antigravity IDE** on **Linux** and **Window
   </a>
   <a href="https://github.com/RezaRashidi/antigravity-turbo/releases/latest/download/antigravity-turbo-linux-arm64">
     <img src="https://img.shields.io/badge/Linux%20ARM64-Download-0F766E?style=for-the-badge&logo=raspberrypi&logoColor=white" alt="Linux ARM64">
+  </a>
+  <a href="https://github.com/RezaRashidi/antigravity-turbo/releases/latest/download/Antigravity-Turbo-darwin-arm64.dmg">
+    <img src="https://img.shields.io/badge/macOS%20Apple%20Silicon-.dmg-111827?style=for-the-badge&logo=apple&logoColor=white" alt="macOS Apple Silicon">
+  </a>
+  <a href="https://github.com/RezaRashidi/antigravity-turbo/releases/latest/download/Antigravity-Turbo-darwin-amd64.dmg">
+    <img src="https://img.shields.io/badge/macOS%20Intel-.dmg-374151?style=for-the-badge&logo=apple&logoColor=white" alt="macOS Intel">
   </a>
   <a href="https://github.com/RezaRashidi/antigravity-turbo/releases/latest/download/antigravity-turbo-windows-amd64.exe">
     <img src="https://img.shields.io/badge/Windows%20x64-Download-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows x64">
@@ -59,6 +65,8 @@ Upgrade **Google Antigravity** and **Antigravity IDE** on **Linux** and **Window
 
 Just download **Antigravity Turbo** for your system from Releases, open it, and enable the features you want with a single click.
 
+> **macOS:** Open the `.dmg` and drag **Antigravity Turbo.app** into **Applications**. On first launch, if macOS Gatekeeper warns about an unsigned app, run `xattr -dr com.apple.quarantine "/Applications/Antigravity Turbo.app"` once in Terminal — or install via `curl -fsSL https://raw.githubusercontent.com/RezaRashidi/antigravity-turbo/main/install.sh | bash`.
+
 ### 1. 🛡️ Multi-Account & Per-Chat Switching
 Never hit a quota wall or sign out again. Connect all your Google accounts (Free, Pro, Ultra, Personal, Work) inside one Antigravity window.
 
@@ -83,7 +91,7 @@ Bring any AI provider straight into Antigravity's native chat interface.
 ### 4. 🌐 Remote Server, Browser Access & Full Chat Sharing
 Run Antigravity on your server or home PC and use it from **any browser or smartphone**, or share conversations securely with anyone.
 
-- **Remote Server Mode:** Host Antigravity on a server with always-on background service and ready-made Nginx setup. Protected with username & password, session expiry, **first-device lock**, domain lock, live active-session management, optional **Electron Browser Mode (Xvfb)**, and **remote Google sign-in** right from the browser. See the step-by-step [Server Setup Guide](docs/SERVER_SETUP.md).
+- **Remote Server Mode:** Host Antigravity on Linux (`systemd`) or macOS (`launchd`) with an always-on background service and ready-made Nginx setup. Protected with username & password, session expiry, **first-device lock**, domain lock, live active-session management, optional **Electron Browser Mode (Xvfb)**, and **remote Google sign-in** right from the browser. See the step-by-step [Server Setup Guide](docs/SERVER_SETUP.md).
 - **Installable Mobile App (PWA), Push Alerts & Voice Chat:** Add Antigravity to your phone's home screen with its official icon and unread badge. Get instant **Web Push notifications** when tasks finish (with per-device mute/sound controls), and talk directly using **browser Voice Chat**.
 - **Share Any Chat (Link or QR Code):** Share a single conversation in **Read-Only** or **Interactive** mode with optional password, expiry time, and usage limits.
 - **Instant Local Wi-Fi Access:** Open your desktop Antigravity on your phone or tablet on the same network in one scan via QR code.
@@ -124,7 +132,9 @@ Every feature is modular — turn each one on or off anytime. Removing a patch a
 
 <h3>بدون محدودیت سهمیه. اکانت‌های نامحدود. هر مدل هوش مصنوعی. روی دسکتاپ و موبایل.</h3>
 
-**Antigravity Turbo** دستیار همه‌کاره برای **Google Antigravity** و **Antigravity IDE** روی لینوکس و ویندوز است. فقط فایل مخصوص سیستم‌عامل خودتان را از بخش **Releases** بالا دانلود و اجرا کنید تا همه این قابلیت‌ها با یک کلیک برایتان فعال شوند.
+**Antigravity Turbo** دستیار همه‌کاره برای **Google Antigravity** و **Antigravity IDE** روی **لینوکس، macOS و ویندوز** است. فقط فایل مخصوص سیستم‌عامل خودتان را از بخش **Releases** بالا دانلود و اجرا کنید تا همه این قابلیت‌ها با یک کلیک برایتان فعال شوند.
+
+> **نکته macOS:** فایل `.dmg` را باز کنید و **Antigravity Turbo.app** را داخل **Applications** بکشید. در اولین اجرا اگر Gatekeeper هشدار داد، یک‌بار در Terminal دستور `xattr -dr com.apple.quarantine "/Applications/Antigravity Turbo.app"` را بزنید (یا با `curl -fsSL https://raw.githubusercontent.com/RezaRashidi/antigravity-turbo/main/install.sh | bash` نصب کنید).
 
 ---
 
@@ -152,7 +162,7 @@ Every feature is modular — turn each one on or off anytime. Removing a patch a
 ### ۴. 🌐 آنتی‌گرویتی ریموت روی سرور، اجرا در مرورگر و اشتراک‌گذاری چت
 آنتی‌گرویتی را روی سرور یا سیستم خودتان بالا بیاورید و از **مرورگر لپ‌تاپ یا موبایل** همه‌جا با آن کار کنید، یا هر چت را با خیال راحت با دیگران به اشتراک بگذارید.
 
-- **حالت سرور (Server Mode):** روی سرور لینوکس به‌صورت ۲۴ ساعته اجرا می‌شود و تنظیمات آماده Nginx هم تحویل می‌دهد. دارای ورود با نام کاربری و رمز، زمان انقضای سشن، **قفل روی اولین دستگاه**، محدودسازی دامنه، مشاهده و قطع دسترسی دستگاه‌های متصل، **مرورگر داخلی زنده (Xvfb)** و **لاگین ریموت اکانت گوگل** از داخل مرورگر است. [راهنمای گام‌به‌گام راه‌اندازی سرور](docs/SERVER_SETUP.md#-فارسی) را ببینید.
+- **حالت سرور (Server Mode):** روی سرور لینوکس (`systemd`) یا مک (`launchd`) به‌صورت ۲۴ ساعته اجرا می‌شود و تنظیمات آماده Nginx هم تحویل می‌دهد. دارای ورود با نام کاربری و رمز، زمان انقضای سشن، **قفل روی اولین دستگاه**، محدودسازی دامنه، مشاهده و قطع دسترسی دستگاه‌های متصل، **مرورگر داخلی زنده (Xvfb)** و **لاگین ریموت اکانت گوگل** از داخل مرورگر است. [راهنمای گام‌به‌گام راه‌اندازی سرور](docs/SERVER_SETUP.md#-فارسی) را ببینید.
 - **اپ موبایل (PWA)، نوتیفیکیشن پوش و چت صوتی:** می‌توانید آن را با آیکون رسمی آنتی‌گرویتی روی صفحه گوشی نصب کنید و شمارنده پیام‌های خوانده‌نشده را ببینید. هر وقت کار ایجنت تمام شد **نوتیفیکیشن واقعی (Web Push)** می‌گیرید (با تنظیم صدا و سایلنت جدا برای هر دستگاه) و می‌توانید مستقیم با **چت صوتی مرورگر** صحبت کنید.
 - **اشتراک‌گذاری تکی چت‌ها با لینک و QR Code:** هر چت را به‌صورت **فقط خواندنی** یا **تعاملی** با رمز عبور، تاریخ انقضا و سقف تعداد بازدید به اشتراک بگذارید.
 - **اتصال سریع روی وای‌فای خانه یا شرکت:** کل فضای کاری آنتی‌گرویتی سیستم‌تان را با یک اسکن QR روی گوشی یا تبلت باز کنید.
