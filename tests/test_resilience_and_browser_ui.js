@@ -8,12 +8,39 @@ const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '..');
 
-test('stall_guard pauses recovery when networkOffline and installs App WebSocket resilience shim', () => {
+test('stall_guard pauses recovery when networkOffline, protects WS priming fetch, and never swallows WS close', async () => {
     const src = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/stall_guard/stall_guard_ui.js'), 'utf8');
     assert.ok(!src.includes('.innerHTML'), 'stall_guard_ui.js must not use innerHTML');
     assert.match(src, /function installAppWebSocketResilience\(/);
     assert.match(src, /connect-websocket/);
-    assert.match(src, /voice\\\/ws/);
+    assert.ok(!src.includes('class ResilientAppWebSocket'), 'must not wrap/swallow WebSocket close events on stateful /connect-websocket streams');
+
+    // Execute installAppWebSocketResilience in vm to prove window.WebSocket stays native while priming fetch retries.
+    const resMatch = src.match(/function installAppWebSocketResilience\(\)\s*\{[\s\S]*?\n    \}/);
+    assert.ok(resMatch, 'missing installAppWebSocketResilience');
+    class FakeNativeWS {}
+    const fetchCalls = [];
+    const fakeWin = {
+        WebSocket: FakeNativeWS,
+        fetch: async (url, init) => {
+            fetchCalls.push({ url, init });
+            if (fetchCalls.length === 1) throw new Error('transient priming timeout');
+            return { ok: true, status: 204 };
+        },
+    };
+    const resCtx = vm.createContext({
+        window: fakeWin,
+        globalThis: { __SUITE_WS_GRACE_MS: 25000 },
+        AbortSignal: { timeout: (ms) => ({ timeoutMs: ms }) },
+    });
+    vm.runInContext(`(${resMatch[0]})()`, resCtx);
+    assert.equal(fakeWin.WebSocket, FakeNativeWS, 'window.WebSocket must remain unwrapped so occ receives close and re-subscribes StreamAgentStateUpdates');
+    const primingRes = await fakeWin.fetch('https://anti.odirect.app/connect-websocket', { mode: 'no-cors', credentials: 'include' });
+    assert.equal(primingRes.status, 204);
+    assert.equal(fetchCalls.length, 2, 'transient /connect-websocket priming failure must retry once');
+    assert.equal(fetchCalls[0].init.signal.timeoutMs, 25000);
+    await fakeWin.fetch('https://anti.odirect.app/api/multi-account/state', { credentials: 'same-origin' });
+    assert.equal(fetchCalls.length, 3, 'non-priming fetch must pass through directly');
 
     // Extract and run pure evaluateStallRecoveryState in vm to prove offline pause & online resume.
     const fnMatch = src.match(/function evaluateStallRecoveryState\(ctx\)\s*\{[\s\S]*?\n    \}/);

@@ -84,18 +84,17 @@
 
     function installAppWebSocketResilience() {
         if (typeof window === 'undefined' || window.__AGY_WS_RESILIENCE_INSTALLED__) return;
-        const NativeWS = window.WebSocket;
-        if (typeof NativeWS !== 'function') return;
         window.__AGY_WS_RESILIENCE_INSTALLED__ = true;
 
-        const isTargetWS = (urlStr) => /\/connect-websocket(?:[/?#]|$)|\/voice\/ws(?:[/?#]|$)/i.test(String(urlStr || ''));
-        const getGraceMs = () => {
+        const getPrimingTimeoutMs = () => {
             const custom = Number(globalThis.__SUITE_WS_GRACE_MS || 0);
-            if (custom >= 5000 && custom <= 120000) return custom;
-            return globalThis.__SUITE_RESILIENT_NETWORK ? 45000 : 18000;
+            if (custom >= 5000 && custom <= 120000) return Math.max(10000, Math.min(30000, custom));
+            return globalThis.__SUITE_RESILIENT_NETWORK ? 15000 : 10000;
         };
 
         // Protect occ's 4s no-cors priming fetch on /connect-websocket from aborting WS redials on high-jitter links.
+        // Never swallow WebSocket close events on /connect-websocket: language_server ties active streams
+        // (StreamAgentStateUpdates, etc.) to the socket lifetime, so occ must see onclose immediately to re-subscribe.
         if (typeof window.fetch === 'function' && !window.__AGY_WS_PRIMING_PATCHED__) {
             window.__AGY_WS_PRIMING_PATCHED__ = true;
             const origFetch = window.fetch.bind(window);
@@ -105,7 +104,7 @@
                     const retryInit = { ...init };
                     try {
                         if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
-                            retryInit.signal = AbortSignal.timeout(globalThis.__SUITE_RESILIENT_NETWORK ? 15000 : 10000);
+                            retryInit.signal = AbortSignal.timeout(getPrimingTimeoutMs());
                         } else {
                             delete retryInit.signal;
                         }
@@ -117,206 +116,6 @@
                 return origFetch(input, init);
             };
         }
-
-        let pillEl = null;
-        const setReconnectPill = (text) => {
-            try {
-                if (!document.body) return;
-                if (!text) {
-                    if (pillEl) { pillEl.remove(); pillEl = null; }
-                    return;
-                }
-                if (!pillEl) {
-                    pillEl = el('div', 'position:fixed;bottom:max(12px,env(safe-area-inset-bottom,12px));left:12px;z-index:2147483644;padding:6px 11px;border-radius:999px;background:rgba(15,23,42,0.92);color:#fbbf24;border:1px solid rgba(251,191,36,0.45);font:600 11.5px/1.3 system-ui,-apple-system,sans-serif;pointer-events:none;box-shadow:0 6px 20px rgba(0,0,0,0.35);direction:ltr;');
-                    document.body.appendChild(pillEl);
-                }
-                pillEl.textContent = text;
-            } catch (_) {}
-        };
-
-        class ResilientAppWebSocket {
-            constructor(url, protocols) {
-                if (!isTargetWS(url)) {
-                    return protocols !== undefined ? new NativeWS(url, protocols) : new NativeWS(url);
-                }
-                this._url = String(url);
-                this._protocols = protocols;
-                this._binaryType = 'blob';
-                this._readyState = NativeWS.CONNECTING;
-                this._listeners = { open: new Set(), message: new Set(), error: new Set(), close: new Set() };
-                this._sendQueue = [];
-                this._queueBytes = 0;
-                this._openedOnce = false;
-                this._userClosed = false;
-                this._reconnecting = false;
-                this._reconnectStart = 0;
-                this._reconnectAttempt = 0;
-                this._reconnectTimer = null;
-                this._inner = null;
-                this.onopen = null;
-                this.onmessage = null;
-                this.onerror = null;
-                this.onclose = null;
-                this._onOnline = () => {
-                    if (this._reconnecting && !this._userClosed) {
-                        clearTimeout(this._reconnectTimer);
-                        this._dial(true);
-                    }
-                };
-                if (typeof window.addEventListener === 'function') {
-                    window.addEventListener('online', this._onOnline);
-                }
-                this._dial(false);
-            }
-            get url() { return this._inner ? this._inner.url : this._url; }
-            get readyState() { return this._readyState; }
-            get bufferedAmount() { return (this._inner ? this._inner.bufferedAmount : 0) + this._queueBytes; }
-            get extensions() { return this._inner ? this._inner.extensions : ''; }
-            get protocol() { return this._inner ? this._inner.protocol : ''; }
-            get binaryType() { return this._binaryType; }
-            set binaryType(v) { this._binaryType = v; if (this._inner) this._inner.binaryType = v; }
-
-            addEventListener(type, fn) { if (this._listeners[type] && typeof fn === 'function') this._listeners[type].add(fn); }
-            removeEventListener(type, fn) { if (this._listeners[type]) this._listeners[type].delete(fn); }
-            dispatchEvent(ev) { this._emit(ev.type, ev); return true; }
-
-            _emit(type, ev) {
-                const prop = this['on' + type];
-                if (typeof prop === 'function') { try { prop.call(this, ev); } catch (_) {} }
-                for (const fn of [...(this._listeners[type] || [])]) {
-                    try { fn.call(this, ev); } catch (_) {}
-                }
-            }
-
-            _cleanupOnline() {
-                if (typeof window.removeEventListener === 'function') {
-                    window.removeEventListener('online', this._onOnline);
-                }
-            }
-
-            _dial(isReconnect) {
-                if (this._userClosed) return;
-                let ws;
-                try {
-                    ws = this._protocols !== undefined ? new NativeWS(this._url, this._protocols) : new NativeWS(this._url);
-                } catch (err) {
-                    if (isReconnect) { this._scheduleReconnect(1006, 'redial failed'); return; }
-                    throw err;
-                }
-                ws.binaryType = this._binaryType;
-                this._inner = ws;
-                ws.onopen = (ev) => {
-                    if (this._inner !== ws) { try { ws.close(); } catch (_) {} return; }
-                    this._reconnecting = false;
-                    this._reconnectAttempt = 0;
-                    setReconnectPill('');
-                    this._readyState = NativeWS.OPEN;
-                    const flush = this._sendQueue.splice(0, this._sendQueue.length);
-                    this._queueBytes = 0;
-                    for (const item of flush) {
-                        try { ws.send(item); } catch (_) {}
-                    }
-                    if (!this._openedOnce) {
-                        this._openedOnce = true;
-                        this._emit('open', ev);
-                    }
-                };
-                ws.onmessage = (ev) => {
-                    if (this._inner !== ws) return;
-                    this._emit('message', ev);
-                };
-                ws.onerror = (ev) => {
-                    if (this._inner !== ws) return;
-                    if (!this._openedOnce && !this._reconnecting) {
-                        this._emit('error', ev);
-                    }
-                };
-                ws.onclose = (ev) => {
-                    if (this._inner !== ws) return;
-                    const code = ev && typeof ev.code === 'number' ? ev.code : 1006;
-                    const intentional = this._userClosed || code === 1000 || code === 1001 || code === 1008 || code === 4401 || code === 4403;
-                    if (!intentional && this._openedOnce && /\/connect-websocket/i.test(this._url)) {
-                        this._scheduleReconnect(code, ev?.reason || '');
-                        return;
-                    }
-                    this._readyState = NativeWS.CLOSED;
-                    setReconnectPill('');
-                    this._cleanupOnline();
-                    this._emit('close', ev);
-                };
-            }
-
-            _scheduleReconnect(code, reason) {
-                const now = Date.now();
-                if (!this._reconnecting) {
-                    this._reconnecting = true;
-                    this._reconnectStart = now;
-                    this._reconnectAttempt = 0;
-                }
-                const elapsed = now - this._reconnectStart;
-                if (elapsed >= getGraceMs()) {
-                    this._reconnecting = false;
-                    this._readyState = NativeWS.CLOSED;
-                    setReconnectPill('');
-                    this._cleanupOnline();
-                    this._emit('close', typeof CloseEvent === 'function'
-                        ? new CloseEvent('close', { code, reason: reason || 'reconnect grace expired', wasClean: false })
-                        : { type: 'close', code, reason: reason || 'reconnect grace expired', wasClean: false });
-                    return;
-                }
-                const base = Math.min(5000, 600 * Math.pow(1.7, this._reconnectAttempt));
-                const delay = Math.round(base + Math.random() * 350);
-                this._reconnectAttempt += 1;
-                setReconnectPill(`Reconnecting socket (${Math.max(1, Math.round(elapsed / 1000))}s)...`);
-                clearTimeout(this._reconnectTimer);
-                this._reconnectTimer = setTimeout(() => this._dial(true), delay);
-            }
-
-            send(data) {
-                if (this._inner && this._inner.readyState === NativeWS.OPEN) {
-                    this._inner.send(data);
-                    return;
-                }
-                if (this._reconnecting && !this._userClosed) {
-                    // Answer occ's 5s liveness ping locally while actively reconnecting so activeStreams stay alive.
-                    if (typeof data === 'string' && data.includes('"ping"')) {
-                        try {
-                            const parsed = JSON.parse(data);
-                            if (parsed && parsed.type === 'ping' && parsed.streamId) {
-                                const pong = JSON.stringify({ streamId: parsed.streamId, type: 'pong' });
-                                setTimeout(() => this._emit('message', { type: 'message', data: pong }), 25);
-                                return;
-                            }
-                        } catch (_) {}
-                    }
-                    const sz = typeof data === 'string' ? data.length : (data?.byteLength || 0);
-                    if (this._sendQueue.length < 128 && this._queueBytes + sz <= 2 * 1024 * 1024) {
-                        this._sendQueue.push(data);
-                        this._queueBytes += sz;
-                    }
-                    return;
-                }
-                if (this._inner) this._inner.send(data);
-            }
-
-            close(code, reason) {
-                this._userClosed = true;
-                this._reconnecting = false;
-                clearTimeout(this._reconnectTimer);
-                setReconnectPill('');
-                this._cleanupOnline();
-                this._readyState = NativeWS.CLOSING;
-                if (this._inner) {
-                    try { this._inner.close(code, reason); } catch (_) {}
-                }
-                this._readyState = NativeWS.CLOSED;
-            }
-        }
-        ResilientAppWebSocket.CONNECTING = NativeWS.CONNECTING;
-        ResilientAppWebSocket.OPEN = NativeWS.OPEN;
-        ResilientAppWebSocket.CLOSING = NativeWS.CLOSING;
-        ResilientAppWebSocket.CLOSED = NativeWS.CLOSED;
-        window.WebSocket = ResilientAppWebSocket;
     }
 
     function mountStallAutoRecover(isEnabledFn, getTimeoutSecFn) {

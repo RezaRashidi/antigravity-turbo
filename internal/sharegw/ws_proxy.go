@@ -163,7 +163,7 @@ func (s *Server) bridgeWebSocketWithUpstream(clientConn, upConn *websocket.Conn,
 	clientConn.SetPongHandler(func(string) error {
 		return clientConn.SetReadDeadline(time.Now().Add(wsPongWait))
 	})
-	upConn.SetReadLimit(maxBufferedUpstreamSize)
+	upConn.SetReadLimit(maxUpstreamWSFrameBytes)
 
 	done := make(chan struct{})
 	var closeOnce sync.Once

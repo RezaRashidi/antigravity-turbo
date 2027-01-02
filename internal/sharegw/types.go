@@ -16,6 +16,7 @@ const (
 	maxSessionsPerShare      = 200
 	maxServerSessions        = 100
 	maxBufferedUpstreamSize  = 16 << 20
+	maxUpstreamWSFrameBytes  = 64 << 20
 	maxRPCBodyBytes          = 16 << 20
 )
 
