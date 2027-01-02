@@ -103,6 +103,14 @@ func ValidatePublicHTTPSURL(ctx context.Context, rawURL string) error {
 		}
 		return nil
 	}
+	if hres := ActiveHostsResolver(); hres != nil {
+		if ip, matched := hres.Match(host); matched {
+			if IsDisallowedRemoteIP(ip) {
+				return fmt.Errorf("hostname %q maps to disallowed IP %s", host, ip.String())
+			}
+			return nil
+		}
+	}
 
 	lookupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -166,6 +174,14 @@ func ValidateCustomEndpointURL(ctx context.Context, rawURL string) error {
 			}
 		}
 		return nil
+	}
+	if hres := ActiveHostsResolver(); hres != nil {
+		if ip, matched := hres.Match(host); matched {
+			if IsDisallowedRemoteIP(ip) {
+				return fmt.Errorf("hostname %q maps to disallowed IP %s", host, ip.String())
+			}
+			return nil
+		}
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -246,6 +262,23 @@ func NewCustomEndpointRedirectChecker() func(req *http.Request, via []*http.Requ
 						for _, ip := range ips {
 							if IsDisallowedRemoteIP(ip) {
 								return fmt.Errorf("refusing SSRF redirect to disallowed resolved IP %s", ip.String())
+							}
+						}
+					}
+				} else if hres := ActiveHostsResolver(); hres != nil {
+					if ip, matched := hres.Match(clean); matched {
+						cancel()
+						if IsDisallowedRemoteIP(ip) {
+							return fmt.Errorf("refusing SSRF redirect to disallowed mapped IP %s", ip.String())
+						}
+					} else {
+						addrs, err := net.DefaultResolver.LookupIPAddr(lookupCtx, clean)
+						cancel()
+						if err == nil {
+							for _, addr := range addrs {
+								if IsDisallowedRemoteIP(addr.IP) {
+									return fmt.Errorf("refusing SSRF redirect to disallowed resolved IP %s", addr.IP.String())
+								}
 							}
 						}
 					}

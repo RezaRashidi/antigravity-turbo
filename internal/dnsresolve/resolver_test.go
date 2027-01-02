@@ -299,3 +299,66 @@ func TestResolverUDP_TCP_DoH_DoT_Failover_PoisonAndCache(t *testing.T) {
 		t.Fatal("expected non-empty resolver summary")
 	}
 }
+
+func TestHostsResolverAndDNSRouteClassification(t *testing.T) {
+	// 1. Validate SSRF/private/sinkhole rejection in NormalizeHostIP & ParseHostRuleLines.
+	for _, bad := range []string{"127.0.0.1", "10.0.0.5", "10.10.34.35", "169.254.169.254", "not-an-ip"} {
+		if _, err := NormalizeHostIP(bad, false); err == nil {
+			t.Fatalf("expected NormalizeHostIP(%q) to fail", bad)
+		}
+	}
+	rules, err := ParseHostRuleLines([]string{
+		"198.51.100.20 oauth2.googleapis.com # comment",
+		"custom.example.org=203.0.113.55",
+	}, false)
+	if err != nil || len(rules) != 2 {
+		t.Fatalf("ParseHostRuleLines failed: rules=%+v err=%v", rules, err)
+	}
+
+	hres, err := NewHostsResolver(HostsConfig{
+		DefaultIP:    "203.0.113.10",
+		Rules:        rules,
+		ExcludeHosts: []string{"hub.example.org"},
+	})
+	if err != nil {
+		t.Fatalf("NewHostsResolver failed: %v", err)
+	}
+	// Specific rule overrides DefaultIP; default pattern matches *.googleapis.com; Enterprise Hub / unknown domain is NOT overridden.
+	if ip, ok := hres.Match("oauth2.googleapis.com"); !ok || ip.String() != "198.51.100.20" {
+		t.Fatalf("expected explicit rule override 198.51.100.20, got %v ok=%v", ip, ok)
+	}
+	if ip, ok := hres.Match("daily-cloudcode-pa.googleapis.com"); !ok || ip.String() != "203.0.113.10" {
+		t.Fatalf("expected default SNI IP 203.0.113.10 for googleapis, got %v ok=%v", ip, ok)
+	}
+	if ip, ok := hres.Match("hub.example.org"); ok || ip != nil {
+		t.Fatalf("excluded Enterprise Hub must NEVER match HostsResolver, got %v", ip)
+	}
+	if ip, ok := hres.Match("unrelated.example.org"); ok || ip != nil {
+		t.Fatalf("unrelated non-Google domain must NOT match default patterns, got %v", ip)
+	}
+
+	// Probe returns RouteKindCustomHost for all default probe domains.
+	probes := hres.Probe(context.Background(), DefaultProbeDomains())
+	if len(probes) != len(DefaultProbeDomains()) {
+		t.Fatalf("expected %d probe entries, got %d", len(DefaultProbeDomains()), len(probes))
+	}
+	for _, pr := range probes {
+		if pr.RouteKind != RouteKindCustomHost || len(pr.IPs) != 1 {
+			t.Fatalf("expected custom_host probe result, got %+v", pr)
+		}
+	}
+
+	// 2. Verify ClassifyResolvedIPs distinguishes SNI proxy, direct Google, and ISP sinkhole.
+	if k, _ := ClassifyResolvedIPs("daily-cloudcode-pa.googleapis.com", []net.IP{net.ParseIP("178.22.122.100")}, false); k != RouteKindSNIProxy {
+		t.Fatalf("expected Shecan IP classified as sni_proxy, got %q", k)
+	}
+	if k, _ := ClassifyResolvedIPs("daily-cloudcode-pa.googleapis.com", []net.IP{net.ParseIP("78.157.42.100")}, false); k != RouteKindSNIProxy {
+		t.Fatalf("expected Electro IP classified as sni_proxy, got %q", k)
+	}
+	if k, _ := ClassifyResolvedIPs("daily-cloudcode-pa.googleapis.com", []net.IP{net.ParseIP("142.250.180.14")}, false); k != RouteKindGoogleDirect {
+		t.Fatalf("expected Google IP classified as google_direct, got %q", k)
+	}
+	if k, _ := ClassifyResolvedIPs("daily-cloudcode-pa.googleapis.com", []net.IP{net.ParseIP("10.10.34.35")}, false); k != RouteKindSinkhole {
+		t.Fatalf("expected Iranian sinkhole classified as sinkhole, got %q", k)
+	}
+}

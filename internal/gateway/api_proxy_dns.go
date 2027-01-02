@@ -23,6 +23,7 @@ func readSanitizedProxyMap() map[string]any {
 		"mode": "auto", "enabled": false, "url": "", "protocol": "socks5",
 		"host": "127.0.0.1", "port": 1080, "hasPassword": false, "resilientNetwork": false,
 		"dns_servers": []string{}, "dns_bootstrap": "", "dns_prefer_ipv4": true,
+		"host_ip": "", "host_rules": []string{}, "hosts_summary": "",
 	}
 	if raw, err := paths.ReadProxyConfigBytes(); err == nil {
 		_ = json.Unmarshal(raw, &cfg)
@@ -57,7 +58,34 @@ func readSanitizedProxyMap() map[string]any {
 		cfg["dns_summary"] = ""
 	}
 	cfg["dns_presets"] = dnsresolve.Presets()
+	hostIP, _ := cfg["host_ip"].(string)
+	hostRulesRaw := readHostRulesField(cfg, "host_rules")
+	if parsed, err := dnsresolve.ParseHostRuleLines(hostRulesRaw, false); err == nil {
+		cfg["hosts_summary"] = dnsresolve.HostsSummary(hostIP, parsed)
+	} else if strings.TrimSpace(hostIP) != "" {
+		cfg["hosts_summary"] = dnsresolve.HostsSummary(hostIP, nil)
+	} else {
+		cfg["hosts_summary"] = ""
+	}
+	cfg["default_host_patterns"] = dnsresolve.DefaultAntigravityHostPatterns()
 	return cfg
+}
+
+func activeRouteSummaryFromMap(cfg map[string]any) string {
+	mode := strings.ToLower(strings.TrimSpace(strField(cfg, "mode")))
+	if mode == "dns" {
+		if sum, _ := cfg["dns_summary"].(string); sum != "" {
+			return sum
+		}
+		return "dns"
+	}
+	if mode == "hosts" || mode == "sni" || mode == "custom_hosts" {
+		if sum, _ := cfg["hosts_summary"].(string); sum != "" {
+			return sum
+		}
+		return "hosts"
+	}
+	return ""
 }
 
 func extractDNSFieldsFromMap(m map[string]any, fallback map[string]any) (servers []string, bootstrap string, preferIPv4 bool) {
@@ -154,7 +182,7 @@ func (d *DaemonServer) handleProxyTestDNS(w http.ResponseWriter, r *http.Request
 
 	probeCtx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	dnsProbes := res.Probe(probeCtx, []string{"oauth2.googleapis.com", "daily-cloudcode-pa.googleapis.com"})
+	dnsProbes := res.Probe(probeCtx, dnsresolve.DefaultProbeDomains())
 	dnsMs := time.Since(t0).Milliseconds()
 	dnsOK := len(dnsProbes) > 0
 	var firstDNSErr string
@@ -250,6 +278,9 @@ func (d *DaemonServer) handleProxyConfigDNS(w http.ResponseWriter, r *http.Reque
 		"dns_bootstrap":    normBoot,
 		"dns_prefer_ipv4":  prefV4,
 		"dns_summary":      summary,
+		"host_ip":          existing["host_ip"],
+		"host_rules":       existing["host_rules"],
+		"hosts_summary":    existing["hosts_summary"],
 		"resilientNetwork": resNet,
 		"tuning":           existing["tuning"],
 	}

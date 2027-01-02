@@ -13,13 +13,14 @@ import (
 
 // Section 6: Network, Proxy, Speed Benchmark, Usage & Services
 func (s *AppState) layoutNetworkAndUsage(gtx layout.Context, th *material.Theme, pal ApplePalette) layout.Dimensions {
-	modes := [5]string{"auto", "direct", "dns", "http", "socks5"}
+	modes := [6]string{"auto", "direct", "dns", "hosts", "http", "socks5"}
 	var children []layout.FlexChild
-	children = append(children, layout.Rigid(s.sectionHeading(th, pal, "Network, Proxy, Custom DNS, Benchmark & Token Usage")))
+	children = append(children, layout.Rigid(s.sectionHeading(th, pal, "Network, Proxy, Custom DNS, Host IP & Token Usage")))
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
 			var mWidgets []layout.Widget
-			isDNSView := s.dnsPanelOpen || s.proxyCfg.Mode == "dns"
+			isDNSView := s.dnsPanelOpen || (!s.hostsPanelOpen && s.proxyCfg.Mode == "dns")
+			isHostsView := s.hostsPanelOpen || (!s.dnsPanelOpen && s.proxyCfg.Mode == "hosts")
 			for i, m := range modes {
 				idx := i
 				mode := m
@@ -28,8 +29,10 @@ func (s *AppState) layoutNetworkAndUsage(gtx layout.Context, th *material.Theme,
 					lbl = "DIRECT (INC. TUN)"
 				} else if m == "dns" {
 					lbl = "CUSTOM DNS"
+				} else if m == "hosts" {
+					lbl = "HOST IP"
 				}
-				active := (m == "dns" && isDNSView) || (!isDNSView && (s.proxyCfg.Mode == m || (m == "direct" && s.proxyCfg.Mode == "tun")))
+				active := (m == "dns" && isDNSView) || (m == "hosts" && isHostsView) || (!isDNSView && !isHostsView && (s.proxyCfg.Mode == m || (m == "direct" && s.proxyCfg.Mode == "tun")))
 				mWidgets = append(mWidgets, s.actionButtonWidget(th, pal, &s.proxyModeBtns[idx], lbl, "proxy:mode:"+mode, active))
 			}
 			urlBtns := func(gtx layout.Context) layout.Dimensions {
@@ -43,10 +46,16 @@ func (s *AppState) layoutNetworkAndUsage(gtx layout.Context, th *material.Theme,
 				displayMode = "DIRECT (TUN)"
 			} else if s.proxyCfg.Mode == "dns" {
 				displayMode = "CUSTOM DNS (" + dnsresolve.Summary(s.proxyCfg.DNSServers) + ")"
+			} else if s.proxyCfg.Mode == "hosts" {
+				parsed, _ := dnsresolve.ParseHostRuleLines(s.proxyCfg.HostRules, false)
+				displayMode = "HOST IP (" + dnsresolve.HostsSummary(s.proxyCfg.HostIP, parsed) + ")"
 			}
 			bodyWidget := func(gtx layout.Context) layout.Dimensions {
 				if isDNSView {
 					return s.layoutDNSConfigPanel(gtx, th, pal)
+				}
+				if isHostsView {
+					return s.layoutHostsConfigPanel(gtx, th, pal)
 				}
 				if gtx.Constraints.Max.X < gtx.Dp(580) {
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,

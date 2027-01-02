@@ -174,6 +174,10 @@ func (d *DaemonServer) handleEnterpriseHubClientProxy(
 	var resp *http.Response
 	for tryIdx := 0; tryIdx <= maxTries; tryIdx++ {
 		if tryIdx > 0 {
+			// Re-acquire a fresh pooled client after ResetProxyTransportPools() so stale/dead HTTP/2 sockets are not reused.
+			if d.upstreamClient == nil {
+				client = accounts.BuildEnterpriseHTTPClient(tlsPin, isLAN, timeout)
+			}
 			upReq, err = buildUpReq()
 			if err != nil {
 				break

@@ -137,7 +137,9 @@ func (s *AppState) layoutDNSConfigPanel(gtx layout.Context, th *material.Theme, 
 		pWidgets = append(pWidgets, appleButton(th, pal, &item.btn, item.preset.Label, false).Layout)
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(m3Sub(th, pal, "Anti-Sanction & Encrypted DNS (UDP · TCP · DoH · DoH3 · DoT · DoQ · DNSCrypt) — pick a preset or enter custom endpoints:").Layout),
+		layout.Rigid(m3Sub(th, pal, "Anti-Sanction & Encrypted DNS (UDP · TCP · DoH · DoH3 · DoT · DoQ · DNSCrypt) — Enterprise Hub always connects directly:").Layout),
+		layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
+		layout.Rigid(m3Sub(th, pal, "Guide (click Test DNS): SNI Proxy IP ✓ (Shecan/Electro/custom) = active · Direct Google ⚠ (142.250.*/172.217.*) = not rewritten · ISP Sinkhole ✕ (10.10.34.*) = blocked.").Layout),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6), pWidgets...) }),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
@@ -234,16 +236,21 @@ func (s *AppState) handleDNSNetworkEvents(gtx layout.Context) {
 			defer res.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
-			probes := res.Probe(ctx, []string{"oauth2.googleapis.com", "daily-cloudcode-pa.googleapis.com"})
+			probes := res.Probe(ctx, dnsresolve.DefaultProbeDomains())
 			var lines []string
 			lines = append(lines, "=== Custom DNS Test: "+dnsresolve.Summary(normSrvs)+" ===")
+			lines = append(lines, "Guide: SNI Proxy ✓ = anti-sanction active | Direct Google ⚠ = not rewritten | ISP Sinkhole ✕ = blocked")
 			allOK := len(probes) > 0
 			for _, pr := range probes {
-				if pr.Error != "" || len(pr.IPs) == 0 {
+				if pr.Error != "" || len(pr.IPs) == 0 || pr.RouteKind == dnsresolve.RouteKindSinkhole {
 					allOK = false
-					lines = append(lines, fmt.Sprintf("FAIL %s (%dms): %s", pr.Host, pr.LatencyMs, pr.Error))
+					errMsg := pr.Error
+					if errMsg == "" {
+						errMsg = pr.RouteHint
+					}
+					lines = append(lines, fmt.Sprintf("FAIL %s -> %s [%s] (%dms): %s", pr.Host, strings.Join(pr.IPs, ", "), pr.RouteKind, pr.LatencyMs, errMsg))
 				} else {
-					lines = append(lines, fmt.Sprintf("OK   %s -> %s (%dms · %s)", pr.Host, strings.Join(pr.IPs, ", "), pr.LatencyMs, pr.Protocol))
+					lines = append(lines, fmt.Sprintf("OK   %s -> %s [%s · %s] (%dms · %s)", pr.Host, strings.Join(pr.IPs, ", "), pr.RouteKind, pr.RouteHint, pr.LatencyMs, pr.Protocol))
 				}
 			}
 			tr := &http.Transport{

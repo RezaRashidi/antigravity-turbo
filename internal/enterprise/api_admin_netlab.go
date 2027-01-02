@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/dnsresolve"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/egress"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netlab"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
@@ -97,6 +96,8 @@ func (h *Hub) handleAdminNetLabRun(w http.ResponseWriter, r *http.Request) {
 			DNSServers    []string `json:"dns_servers"`
 			DNSBootstrap  string   `json:"dns_bootstrap"`
 			DNSPreferIPv4 *bool    `json:"dns_prefer_ipv4"`
+			HostIP        string   `json:"host_ip"`
+			HostRules     []string `json:"host_rules"`
 		} `json:"proxy"`
 		Bench netlab.BenchRequest `json:"bench"`
 	}
@@ -119,6 +120,8 @@ func (h *Hub) handleAdminNetLabRun(w http.ResponseWriter, r *http.Request) {
 	dnsServers := append([]string(nil), cfg.DNSServers...)
 	dnsBootstrap := cfg.DNSBootstrap
 	dnsPreferIPv4 := cfg.EffectiveDNSPreferIPv4()
+	hostIP := cfg.HostIP
+	hostRules := append([]string(nil), cfg.HostRules...)
 	if routeSource == "draft" && in.Proxy != nil {
 		normMode, err := NormalizeProxyMode(in.Proxy.Mode)
 		if err != nil {
@@ -138,6 +141,9 @@ func (h *Hub) handleAdminNetLabRun(w http.ResponseWriter, r *http.Request) {
 			} else {
 				dnsPreferIPv4 = true
 			}
+		} else if normMode == "hosts" {
+			hostIP = strings.TrimSpace(in.Proxy.HostIP)
+			hostRules = append([]string(nil), in.Proxy.HostRules...)
 		} else if in.Proxy.ClearPassword {
 			pass = ""
 		} else if pass == "" && cfg.ProxyHasPassword {
@@ -154,7 +160,7 @@ func (h *Hub) handleAdminNetLabRun(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		routeSource = "active"
-		if mode != "" && mode != "direct" && mode != "dns" && cfg.ProxyHasPassword {
+		if mode != "" && mode != "direct" && mode != "dns" && mode != "hosts" && cfg.ProxyHasPassword {
 			if existing, gErr := h.store.GetSecret(r.Context(), secretKeyUpstreamProxyPass); gErr == nil {
 				pass = string(existing)
 				existing.Clear()
@@ -162,33 +168,12 @@ func (h *Hub) handleAdminNetLabRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var baseProxy, summary string
-	if mode == "dns" {
-		normServers, sErr := dnsresolve.NormalizeServers(dnsServers)
-		if sErr != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": sErr.Error()})
-			return
-		}
-		normBoot, bErr := dnsresolve.ValidateBootstrap(dnsBootstrap)
-		if bErr != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": bErr.Error()})
-			return
-		}
-		dnsServers = normServers
-		dnsBootstrap = normBoot
-		baseProxy = "direct"
-		summary = dnsresolve.Summary(normServers)
-	} else {
-		pURL, s, err := BuildProxyURL(mode, host, port, user, pass)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-		summary = s
-		baseProxy = "direct"
-		if pURL != nil {
-			baseProxy = pURL.String()
-		}
+	baseProxy, summary, dnsServers, dnsBootstrap, hostIP, hostRules, err := normalizeOutboundForRun(
+		mode, host, port, user, pass, dnsServers, dnsBootstrap, hostIP, hostRules,
+	)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
 	}
 
 	// Enterprise safety invariant: Chaos simulation NEVER mutates live team router traffic.
@@ -225,6 +210,8 @@ func (h *Hub) handleAdminNetLabRun(w http.ResponseWriter, r *http.Request) {
 		DNSServers:    dnsServers,
 		DNSBootstrap:  dnsBootstrap,
 		DNSPreferIPv4: dnsPreferIPv4,
+		HostIP:        hostIP,
+		HostRules:     hostRules,
 	}
 	go h.runAsyncEnterpriseNetLab(runCtx, cancel, routeSource, outbound, baseProxy, summary, benchReq)
 
@@ -261,6 +248,8 @@ func (h *Hub) runAsyncEnterpriseNetLab(
 			proxyCheck = ProxyTestResult{OK: true, ProxySummary: summary, OAuthReachable: true, OAuthStatus: 200, CloudCodeReachable: true, CloudCodeStatus: 200}
 		} else if outbound.Mode == "dns" {
 			proxyCheck = h.isoPool.TestDNS(ctx, outbound.DNSServers, outbound.DNSBootstrap, outbound.DNSPreferIPv4)
+		} else if outbound.Mode == "hosts" {
+			proxyCheck = h.isoPool.TestHosts(ctx, outbound.HostIP, outbound.HostRules)
 		} else {
 			proxyCheck = h.isoPool.TestProxy(ctx, outbound.Mode, outbound.Host, outbound.Port, outbound.Username, outbound.Password)
 		}

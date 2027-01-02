@@ -188,12 +188,15 @@ type AppState struct {
 	iconIdeTheme      string
 
 	// Network, Benchmarks & Services widgets
-	proxyModeBtns   [5]widget.Clickable // auto, direct (inc. tun), dns, http, socks5
+	proxyModeBtns   [6]widget.Clickable // auto, direct (inc. tun), dns, hosts, http, socks5
 	proxySaveBtn    widget.Clickable
 	dnsSaveBtn      widget.Clickable
 	dnsTestBtn      widget.Clickable
 	dnsPreferV4Bool widget.Bool
 	dnsPanelOpen    bool
+	hostsSaveBtn    widget.Clickable
+	hostsTestBtn    widget.Clickable
+	hostsPanelOpen  bool
 	dnsPresetBtns   []*dnsPresetBtn
 	netScanBtn      widget.Clickable
 	benchGoBtn      widget.Clickable
@@ -224,6 +227,8 @@ type AppState struct {
 	dnsPrimaryIn   widget.Editor
 	dnsSecondaryIn widget.Editor
 	dnsBootstrapIn widget.Editor
+	hostIPIn       widget.Editor
+	hostRulesIn    widget.Editor
 	errSearchIn    widget.Editor
 	appDirIn       widget.Editor
 	ideDirIn       widget.Editor
@@ -283,7 +288,7 @@ func newShellAppState(w *app.Window, appDirOv, ideDirOv string) *AppState {
 	st.list.Axis = 1
 	st.navList.Axis = 1
 	for _, ed := range []*widget.Editor{
-		&st.customURLIn, &st.proxyURLIn, &st.dnsPrimaryIn, &st.dnsSecondaryIn, &st.dnsBootstrapIn, &st.errSearchIn,
+		&st.customURLIn, &st.proxyURLIn, &st.dnsPrimaryIn, &st.dnsSecondaryIn, &st.dnsBootstrapIn, &st.hostIPIn, &st.errSearchIn,
 		&st.appDirIn, &st.ideDirIn, &st.importPathIn, &st.backupLabelIn,
 		&st.rtlFaIn, &st.rtlEnIn, &st.rtlCodeIn, &st.usageFromIn, &st.usageToIn,
 	} {

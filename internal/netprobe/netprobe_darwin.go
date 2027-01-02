@@ -4,7 +4,6 @@ package netprobe
 
 import (
 	"context"
-	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -18,21 +17,26 @@ func osSystemProxies() []Candidate {
 	seen := map[string]bool{}
 	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
 		val := strings.TrimSpace(os.Getenv(k))
-		if val == "" || seen[val] {
+		if val == "" {
 			continue
 		}
-		if u, err := url.Parse(val); err == nil && isSelfRouterProxyURL(u) {
+		verified, scheme, needsAuth, alive := verifySystemProxyCandidate(val, "http")
+		if !alive {
 			continue
 		}
-		seen[val] = true
-		scheme := "http"
-		if strings.HasPrefix(strings.ToLower(val), "socks") {
-			scheme = "socks5"
+		dk := canonicalCandidateDedupKey(verified)
+		if seen[dk] {
+			continue
+		}
+		seen[dk] = true
+		lbl := "Env Proxy (" + k + ")"
+		if needsAuth {
+			lbl += " [auth]"
 		}
 		out = append(out, Candidate{
-			Label:   "Env Proxy (" + k + ")",
-			URL:     redact.ProxyURL(val),
-			rawURL:  val,
+			Label:   lbl,
+			URL:     redact.ProxyURL(verified),
+			rawURL:  verified,
 			Scheme:  scheme,
 			Source:  "env",
 			Running: true,
@@ -45,8 +49,19 @@ func osSystemProxies() []Candidate {
 	defer cancel()
 	if raw, err := exec.CommandContext(ctx, "scutil", "--proxy").Output(); err == nil && len(raw) > 0 {
 		for _, c := range parseScutilProxyOutput(string(raw)) {
-			if !seen[c.rawURL] {
-				seen[c.rawURL] = true
+			verified, scheme, needsAuth, alive := verifySystemProxyCandidate(candidateDialURL(c), c.Scheme)
+			if !alive {
+				continue
+			}
+			dk := canonicalCandidateDedupKey(verified)
+			if !seen[dk] {
+				seen[dk] = true
+				c.rawURL = verified
+				c.URL = redact.ProxyURL(verified)
+				c.Scheme = scheme
+				if needsAuth && !strings.Contains(strings.ToLower(c.Label), "auth") {
+					c.Label += " [auth]"
+				}
 				out = append(out, c)
 			}
 		}

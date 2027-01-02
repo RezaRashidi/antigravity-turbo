@@ -421,8 +421,8 @@ func ConfigureTransportProxy(tr *http.Transport, pFn func(*http.Request) (*url.U
 
 func getPooledSafeTransport(pFn func(*http.Request) (*url.URL, error)) *http.Transport {
 	sig, _ := resolveProxySignatureAndAddrs(pFn)
-	if dnsSum := ActiveDNSSummary(); dnsSum != "" {
-		sig += "|dns=" + dnsSum
+	if routeSum := ActiveCustomRouteSummary(); routeSum != "" {
+		sig += "|route=" + routeSum
 	}
 
 	safeTransportMu.Lock()

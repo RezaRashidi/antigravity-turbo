@@ -21,12 +21,8 @@ func (d *DaemonServer) buildDiagInput(rep netprobe.Report, statusCode int, errMs
 		mode = "auto"
 	}
 	activeProxy := readActiveProxyURL()
-	if mode == "dns" {
-		if sum, _ := cfg["dns_summary"].(string); sum != "" {
-			activeProxy = sum
-		} else {
-			activeProxy = "dns"
-		}
+	if routeSum := activeRouteSummaryFromMap(cfg); routeSum != "" {
+		activeProxy = routeSum
 	} else if mode == "direct" || mode == "tun" {
 		activeProxy = "direct"
 	} else if activeProxy == "" {

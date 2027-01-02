@@ -54,7 +54,7 @@ func withUpdateProxyContext(ctx context.Context, proxyURL string) context.Contex
 
 func withUpdateTransportContext(ctx context.Context, opts Options) context.Context {
 	ctx = withUpdateProxyContext(ctx, opts.ProxyURL)
-	if len(opts.DNSServers) > 0 {
+	if len(opts.DNSServers) > 0 || strings.TrimSpace(opts.HostIP) != "" || len(opts.HostRules) > 0 {
 		ctx = context.WithValue(ctx, updateCustomDNSCtxKey{}, true)
 	}
 	return ctx
@@ -170,6 +170,23 @@ func newSafeUpdateHTTPClientWithOptions(timeout time.Duration, opts Options) (*h
 			cleanup = func() {
 				tr.CloseIdleConnections()
 				_ = res.Close()
+			}
+		} else {
+			_ = netprobe.ConfigureTransportProxy(tr, resolveUpdateProxyFunc(opts.ProxyURL), netprobe.SafeDialOptions{Timeout: 15 * time.Second})
+		}
+	} else if !hasExplicitProxyURL(opts.ProxyURL) && (strings.TrimSpace(opts.HostIP) != "" || len(opts.HostRules) > 0) {
+		parsedRules, pErr := dnsresolve.ParseHostRuleLines(opts.HostRules, false)
+		if pErr == nil {
+			if hres, hErr := dnsresolve.NewHostsResolver(dnsresolve.HostsConfig{
+				DefaultIP:   strings.TrimSpace(opts.HostIP),
+				Rules:       parsedRules,
+				DialTimeout: 15 * time.Second,
+			}); hErr == nil {
+				tr.Proxy = nil
+				tr.DialContext = hres.DialContext
+				cleanup = func() { tr.CloseIdleConnections() }
+			} else {
+				_ = netprobe.ConfigureTransportProxy(tr, resolveUpdateProxyFunc(opts.ProxyURL), netprobe.SafeDialOptions{Timeout: 15 * time.Second})
 			}
 		} else {
 			_ = netprobe.ConfigureTransportProxy(tr, resolveUpdateProxyFunc(opts.ProxyURL), netprobe.SafeDialOptions{Timeout: 15 * time.Second})

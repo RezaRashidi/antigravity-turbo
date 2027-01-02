@@ -46,13 +46,15 @@ type LookupMeta struct {
 	Latency  int64  `json:"latency_ms"`
 }
 
-// HostProbeResult reports live DNS resolution diagnostics for a single hostname.
+// HostProbeResult reports live DNS or Custom Host resolution diagnostics for a single hostname.
 type HostProbeResult struct {
 	Host      string   `json:"host"`
 	IPs       []string `json:"ips,omitempty"`
 	Server    string   `json:"server,omitempty"`
 	Protocol  string   `json:"protocol,omitempty"`
 	LatencyMs int64    `json:"latency_ms"`
+	RouteKind string   `json:"route_kind,omitempty"`
+	RouteHint string   `json:"route_hint,omitempty"`
 	Error     string   `json:"error,omitempty"`
 }
 
@@ -378,27 +380,41 @@ func (r *Resolver) DialContext(ctx context.Context, network, addr string) (net.C
 	return nil, lastErr
 }
 
-// Probe performs uncached DNS resolution checks for diagnostic UI display (Test Connection).
+// Probe performs uncached DNS resolution checks in parallel for diagnostic UI display (Test Connection).
 func (r *Resolver) Probe(ctx context.Context, hosts []string) []HostProbeResult {
-	out := make([]HostProbeResult, 0, len(hosts))
-	for _, h := range hosts {
-		t0 := time.Now()
-		ips, meta, err := r.lookupIP(ctx, h, true)
-		item := HostProbeResult{
-			Host:      h,
-			Server:    meta.Server,
-			Protocol:  meta.Protocol,
-			LatencyMs: time.Since(t0).Milliseconds(),
-		}
-		if err != nil {
-			item.Error = err.Error()
-		} else {
-			for _, ip := range ips {
-				item.IPs = append(item.IPs, ip.String())
+	out := make([]HostProbeResult, len(hosts))
+	var wg sync.WaitGroup
+	for i, h := range hosts {
+		wg.Add(1)
+		go func(idx int, dom string) {
+			defer wg.Done()
+			t0 := time.Now()
+			ips, meta, err := r.lookupIP(ctx, dom, true)
+			item := HostProbeResult{
+				Host:      dom,
+				Server:    meta.Server,
+				Protocol:  meta.Protocol,
+				LatencyMs: time.Since(t0).Milliseconds(),
 			}
-		}
-		out = append(out, item)
+			if err != nil {
+				item.Error = err.Error()
+				if strings.Contains(err.Error(), "10.10.34.") {
+					item.RouteKind = RouteKindSinkhole
+					item.RouteHint = "ISP filter sinkhole (10.10.34.x) — switch to DoH/DoT/DoQ + Bootstrap IP"
+				} else {
+					item.RouteKind = RouteKindError
+					item.RouteHint = err.Error()
+				}
+			} else {
+				for _, ip := range ips {
+					item.IPs = append(item.IPs, ip.String())
+				}
+				item.RouteKind, item.RouteHint = ClassifyResolvedIPs(dom, ips, false)
+			}
+			out[idx] = item
+		}(i, h)
 	}
+	wg.Wait()
 	return out
 }
 

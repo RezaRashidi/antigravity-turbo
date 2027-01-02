@@ -180,9 +180,56 @@ func TestCommonLocalPortsAndSOCKS5Sniff(t *testing.T) {
 			_, _ = conn.Write([]byte{0x05, 0x00})
 		}
 	}()
-	scheme, needsAuth := sniffLocalProxyProtocol(ln.Addr().String(), "http")
-	if scheme != "socks5" || needsAuth {
-		t.Fatalf("expected socks5/no-auth sniff, got scheme=%q auth=%v", scheme, needsAuth)
+	scheme, needsAuth, ok := VerifyLocalProxy(ln.Addr().String(), "http")
+	if !ok || scheme != "socks5" || needsAuth {
+		t.Fatalf("expected socks5/no-auth verify, got scheme=%q auth=%v ok=%v", scheme, needsAuth, ok)
+	}
+}
+
+func TestVerifyLocalProxy_RFC1928AuthAndStrictHTTP(t *testing.T) {
+	// 1. SOCKS5 requiring user/pass (0x02) must be detected as socks5 with needsAuth=true.
+	lnAuth, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lnAuth.Close() }()
+	go func() {
+		conn, aErr := lnAuth.Accept()
+		if aErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		var buf [4]byte
+		if n, rErr := conn.Read(buf[:]); rErr == nil && n >= 3 && buf[0] == 0x05 {
+			_, _ = conn.Write([]byte{0x05, 0x02})
+		}
+	}()
+	if sc, auth, ok := VerifyLocalProxy(lnAuth.Addr().String(), "socks5"); !ok || sc != "socks5" || !auth {
+		t.Fatalf("expected socks5 auth=true ok=true, got sc=%q auth=%v ok=%v", sc, auth, ok)
+	}
+
+	// 2. Non-proxy HTTP 400/500 server on a socks5-hint port must be REJECTED (not mislabeled as socks5 or http!).
+	lnBad, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lnBad.Close() }()
+	go func() {
+		for {
+			conn, aErr := lnBad.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				var buf [256]byte
+				_, _ = c.Read(buf[:])
+				_, _ = c.Write([]byte("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n"))
+			}(conn)
+		}
+	}()
+	if sc, auth, ok := VerifyLocalProxy(lnBad.Addr().String(), "socks5"); ok {
+		t.Fatalf("expected HTTP 400 app on socks5 port to be rejected, got sc=%q auth=%v ok=%v", sc, auth, ok)
 	}
 }
 

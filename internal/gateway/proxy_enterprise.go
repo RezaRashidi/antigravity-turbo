@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,6 +15,28 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/redact"
 )
+
+// summarizeEnterpriseError extracts the actual network/proxy root cause from verbose Go url.Error strings
+// (e.g. `Post "https://hub.example.org/enterprise/v1internal:...": i/o timeout` -> `i/o timeout`)
+// so UI banners show the real reason instead of truncating inside the URL path.
+func summarizeEnterpriseError(raw string) string {
+	s := strings.TrimSpace(redact.Text(raw))
+	if s == "" {
+		return ""
+	}
+	for _, verb := range []string{"Post \"", "Get \"", "Head \"", "Put \"", "Delete \"", "Patch \""} {
+		if strings.HasPrefix(s, verb) {
+			rest := s[len(verb):]
+			if idx := strings.Index(rest, "\": "); idx >= 0 {
+				if tail := strings.TrimSpace(rest[idx+3:]); tail != "" {
+					s = tail
+				}
+			}
+			break
+		}
+	}
+	return s
+}
 
 type enterpriseProxyTarget struct {
 	Scope     string // "google", "enterprise_lan", "enterprise_domain"
@@ -132,7 +155,7 @@ func (d *DaemonServer) recordEnterpriseHealthFailure(tgt enterpriseProxyTarget, 
 	if tgt.Scope != "enterprise_domain" {
 		return
 	}
-	msg := strings.TrimSpace(redact.Text(errMsg))
+	msg := summarizeEnterpriseError(errMsg)
 	if msg == "" {
 		if statusCode > 0 {
 			msg = "HTTP " + strconv.Itoa(statusCode)
@@ -182,7 +205,7 @@ func (d *DaemonServer) noteEnterpriseUpstreamResult(rec *accounts.RawAccountReco
 		return
 	}
 	if err != nil {
-		if err == context.Canceled {
+		if errors.Is(err, context.Canceled) {
 			return
 		}
 		d.recordEnterpriseHealthFailure(tgt, 0, err.Error())
@@ -271,7 +294,22 @@ func (d *DaemonServer) buildEnterpriseProxyStatusPayload(tgt enterpriseProxyTarg
 	if snap != nil && snap.ActiveProxy != tgt.Host {
 		snap = nil
 	}
+	triggerEntRecovery := false
+	if snap != nil && snap.VPNStatus == "vpn_disconnected" && !d.probeInFlight &&
+		(os.Getenv("ANTIGRAVITY_TEST") != "1" || d.upstreamClient != nil) &&
+		time.Since(d.lastRecoveryProbe) >= 10*time.Second {
+		d.lastRecoveryProbe = time.Now()
+		triggerEntRecovery = true
+	}
 	d.proxyMu.Unlock()
+	if triggerEntRecovery {
+		d.probeEnterpriseDomainAsync(tgt)
+		d.proxyMu.Lock()
+		if d.lastEntHealthState != nil && d.lastEntHealthState.ActiveProxy == tgt.Host {
+			snap = d.lastEntHealthState
+		}
+		d.proxyMu.Unlock()
+	}
 
 	vpnStatus := "ok"
 	lastCode := 0

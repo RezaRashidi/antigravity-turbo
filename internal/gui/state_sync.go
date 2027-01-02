@@ -71,8 +71,18 @@ func (s *AppState) applyRefreshSnapshot(snap *refreshSnapshot) {
 	if snap.pCfg.DNSPreferIPv4 != nil {
 		s.dnsPreferV4Bool.Value = *snap.pCfg.DNSPreferIPv4
 	}
+	if s.hostIPIn.Text() == "" && snap.pCfg.HostIP != "" {
+		s.hostIPIn.SetText(snap.pCfg.HostIP)
+	}
+	if s.hostRulesIn.Text() == "" && len(snap.pCfg.HostRules) > 0 {
+		s.hostRulesIn.SetText(strings.Join(snap.pCfg.HostRules, "\n"))
+	}
 	if snap.pCfg.Mode == "dns" {
 		s.dnsPanelOpen = true
+		s.hostsPanelOpen = false
+	} else if snap.pCfg.Mode == "hosts" {
+		s.hostsPanelOpen = true
+		s.dnsPanelOpen = false
 	}
 	if s.rtlFaIn.Text() == "" && snap.rtl.FaFont != "" {
 		s.rtlFaIn.SetText(snap.rtl.FaFont)

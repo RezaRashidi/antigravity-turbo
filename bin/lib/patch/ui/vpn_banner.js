@@ -147,9 +147,12 @@
             : (hasProxy
                 ? st.activeProxy
                 : (st?.viaTun || st?.tun?.active ? `TUN (${tunName})` : 'Direct (no proxy)'));
+        const rawErr = st?.lastError
+            ? String(st.lastError).replace(/^(?:Get|Post|Head|Put|Delete|Patch)\s+"[^"]+":\s*/i, '').trim()
+            : '';
         const reason = st?.lastStatusCode === 403
             ? 'HTTP 403'
-            : (st?.lastError ? String(st.lastError).slice(0, 48) : 'Unreachable');
+            : (rawErr ? rawErr.slice(0, 64) : 'Unreachable');
         return { via, reason };
     }
 
@@ -430,6 +433,7 @@
             domEl('option', { value: 'auto', text: 'Auto-Detect (Scan TUN, local ports & system env)' }),
             domEl('option', { value: 'direct', text: 'Direct / TUN Mode (Includes OS VPN TUN route, no proxy)' }),
             domEl('option', { value: 'dns', text: 'Anti-Sanction / Custom DNS (UDP · TCP · DoH · DoH3 · DoT · DoQ · DNSCrypt)' }),
+            domEl('option', { value: 'hosts', text: 'Custom Host / SNI IP Override (Google/AGY only — Enterprise Hub excluded)' }),
             domEl('option', { value: 'socks5', text: 'SOCKS5 Proxy (socks5:// with remote DNS)' }),
             domEl('option', { value: 'http', text: 'HTTP / HTTPS Proxy (http://)' }),
         ]);
@@ -485,11 +489,25 @@
         });
         const dnsPreferV4Chk = domEl('input', { type: 'checkbox' });
         dnsPreferV4Chk.checked = cfg.dns_prefer_ipv4 !== false;
+        const hostIPIn = domEl('input', {
+            type: 'text',
+            className: 'agy-proxy-input',
+            value: cfg.host_ip || '',
+            placeholder: 'Target SNI-Proxy IP (e.g. 203.0.113.10)',
+            attrs: { dir: 'ltr' },
+        });
+        const hostRulesIn = domEl('textarea', {
+            className: 'agy-proxy-input',
+            style: 'min-height:60px;font-family:monospace;font-size:11px;resize:vertical;',
+            value: Array.isArray(cfg.host_rules) ? cfg.host_rules.join('\n') : '',
+            placeholder: 'Optional per-domain rules (/etc/hosts "IP domain" or "domain=IP", one per line)',
+            attrs: { dir: 'ltr' },
+        });
 
         let userEditedModal = false;
         const markEdited = () => { userEditedModal = true; };
         modeSel.addEventListener('change', markEdited);
-        for (const inp of [hostIn, portIn, userIn, passIn, dnsPrimaryIn, dnsSecondaryIn, dnsBootstrapIn, dnsPreferV4Chk]) {
+        for (const inp of [hostIn, portIn, userIn, passIn, dnsPrimaryIn, dnsSecondaryIn, dnsBootstrapIn, dnsPreferV4Chk, hostIPIn, hostRulesIn]) {
             inp.addEventListener('input', markEdited);
         }
         const dnsPresetRow = domEl('div', { style: 'display:flex;gap:5px;flex-wrap:wrap;' }, dnsPresets.map((p) => {
@@ -516,6 +534,14 @@
                 dnsPreferV4Chk,
                 domEl('span', { text: 'Prefer IPv4 (A records) — recommended for anti-sanction SNI proxies' }),
             ]),
+            domEl('div', { style: 'font-size:10.5px;line-height:1.4;color:var(--agy-dropdown-subtext, #9ca3af);padding:6px 8px;border:1px solid rgba(148,163,184,0.22);border-radius:6px;' }, [
+                domEl('div', { text: 'DNS Guide (click Test): SNI Proxy IP ✓ (Shecan/Electro/custom) = active · Direct Google ⚠ (142.250.*/172.217.*) = not rewritten · ISP Sinkhole ✕ (10.10.34.*) = blocked. Enterprise Hub always connects directly.' }),
+            ]),
+        ]);
+        const hostsFields = domEl('div', { style: 'display:none;flex-direction:column;gap:8px;' }, [
+            domEl('div', { className: 'agy-proxy-subtitle', text: 'Map Google/Antigravity HTTPS requests to 1 SNI-Proxy IP (Enterprise Hub ALWAYS connects directly):' }),
+            domEl('label', { className: 'agy-proxy-label' }, [domEl('span', { text: 'Target SNI-Proxy IP' }), hostIPIn]),
+            domEl('label', { className: 'agy-proxy-label' }, [domEl('span', { text: 'Optional Per-Domain Rules ("IP domain" or "domain=IP")' }), hostRulesIn]),
         ]);
 
         let scanBtnRef = null;
@@ -523,8 +549,9 @@
             const m = modeSel.value;
             manualFields.style.display = (m === 'http' || m === 'socks5') ? 'grid' : 'none';
             dnsFields.style.display = (m === 'dns') ? 'flex' : 'none';
+            hostsFields.style.display = (m === 'hosts') ? 'flex' : 'none';
             if (scanBtnRef && scanBtnRef.style) {
-                scanBtnRef.style.display = (m === 'dns') ? 'none' : '';
+                scanBtnRef.style.display = (m === 'dns' || m === 'hosts') ? 'none' : '';
             }
         };
         modeSel.addEventListener('change', syncVisibility);
@@ -626,6 +653,13 @@
                     dns_prefer_ipv4: Boolean(dnsPreferV4Chk.checked),
                 };
             }
+            if (m === 'hosts') {
+                return {
+                    mode: 'hosts',
+                    host_ip: String(hostIPIn.value || '').trim(),
+                    host_rules: String(hostRulesIn.value || '').split('\n').map((s) => s.trim()).filter(Boolean),
+                };
+            }
             const proto = m === 'socks5' ? 'socks5' : (cfg.protocol === 'https' ? 'https' : 'http');
             const p = {
                 mode: m,
@@ -654,7 +688,9 @@
 
         testBtn.addEventListener('click', async () => {
             setBusy(true);
-            logBox.textContent = modeSel.value === 'dns' ? 'Testing custom DNS & upstream reachability...' : 'Testing connection to upstream...';
+            logBox.textContent = modeSel.value === 'dns'
+                ? 'Testing custom DNS & upstream reachability...'
+                : (modeSel.value === 'hosts' ? 'Testing custom Host SNI IP & upstream reachability...' : 'Testing connection to upstream...');
             try {
                 const res = await agyVpnFetch(apiH() + '/api/multi-account/proxy-test', {
                     method: 'POST',
@@ -673,13 +709,16 @@
                 }];
                 if (Array.isArray(out.dnsProbes)) {
                     for (const pr of out.dnsProbes) {
+                        const rk = pr.route_kind || '';
+                        const tag = rk === 'sni_proxy' ? 'SNI ✓' : (rk === 'custom_host' ? 'Host ✓' : (rk === 'google_direct' ? 'Direct ⚠' : (rk === 'sinkhole' ? 'Sinkhole ✕' : '')));
+                        const hint = pr.route_hint ? ` · ${pr.route_hint}` : '';
                         rows.push({
-                            url: `${pr.host} -> ${(pr.ips && pr.ips.length) ? pr.ips.join(', ') : 'unresolved'}`,
+                            url: `${pr.host} -> ${(pr.ips && pr.ips.length) ? pr.ips.join(', ') : 'unresolved'}${tag ? ' [' + tag + ']' : ''}${hint}`,
                             source: pr.protocol ? `dns:${pr.protocol}` : 'dns',
-                            ok: !pr.error && Array.isArray(pr.ips) && pr.ips.length > 0,
+                            ok: !pr.error && rk !== 'sinkhole' && Array.isArray(pr.ips) && pr.ips.length > 0,
                             statusCode: 200,
                             latencyMs: pr.latency_ms || 0,
-                            error: pr.error || '',
+                            error: pr.error || (rk === 'sinkhole' ? 'ISP sinkhole' : ''),
                         });
                     }
                 }
@@ -730,6 +769,7 @@
             domEl('label', { className: 'agy-proxy-label' }, [domEl('span', { text: 'Outbound Mode' }), modeSel]),
             manualFields,
             dnsFields,
+            hostsFields,
             logBox,
             domEl('div', { className: 'agy-proxy-actions' }, [
                 domEl('div', { className: 'agy-proxy-actions-group' }, [testBtn, scanBtn]),
@@ -760,6 +800,8 @@
                     dnsSecondaryIn.value = fs[1] || '';
                     dnsBootstrapIn.value = fc.dns_bootstrap || '';
                     dnsPreferV4Chk.checked = fc.dns_prefer_ipv4 !== false;
+                    hostIPIn.value = fc.host_ip || '';
+                    hostRulesIn.value = Array.isArray(fc.host_rules) ? fc.host_rules.join('\n') : '';
                     syncVisibility();
                 }
                 if ((fresh.vpnStatus === 'unknown' || fresh.scanning) && tries < 4) {

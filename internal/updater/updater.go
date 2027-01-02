@@ -39,6 +39,9 @@ type Options struct {
 	DNSServers    []string
 	DNSBootstrap  string
 	DNSPreferIPv4 bool
+	// HostIP / HostRules optionally map GitHub/Antigravity endpoints to a static SNI-proxy IP when ProxyURL is direct/empty.
+	HostIP    string
+	HostRules []string
 	// SkipPatchCheck skips remote patch_versions.json comparison (used by headless Enterprise Hub).
 	SkipPatchCheck bool
 	// SkipLocalRepo skips inspecting a host git checkout (used by isolated Enterprise Hub).

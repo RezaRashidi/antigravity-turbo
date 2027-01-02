@@ -63,6 +63,8 @@ type ProxyConfig struct {
 	DNSServers    []string `json:"dns_servers,omitempty"`
 	DNSBootstrap  string   `json:"dns_bootstrap,omitempty"`
 	DNSPreferIPv4 *bool    `json:"dns_prefer_ipv4,omitempty"`
+	HostIP        string   `json:"host_ip,omitempty"`
+	HostRules     []string `json:"host_rules,omitempty"`
 }
 
 type patchClickSet struct {

@@ -118,12 +118,15 @@ func (p *transportPool) getWithOpts(accountKey, proxyRaw string, autoProxy, allo
 	px := strings.TrimSpace(proxyRaw)
 	isExplicitDirect := strings.EqualFold(px, "direct") || strings.EqualFold(px, "tun")
 	isExplicitDNS := strings.EqualFold(px, "dns")
+	isExplicitHosts := strings.EqualFold(px, "hosts")
 	if isExplicitDirect {
 		px = "direct"
 	} else if isExplicitDNS {
 		px = "dns"
+	} else if isExplicitHosts {
+		px = "hosts"
 	}
-	useAuto := !isExplicitDirect && !isExplicitDNS && (autoProxy || strings.EqualFold(px, "auto") || px == "")
+	useAuto := !isExplicitDirect && !isExplicitDNS && !isExplicitHosts && (autoProxy || strings.EqualFold(px, "auto") || px == "")
 	autoSig := ""
 	var autoPFn func(*http.Request) (*url.URL, error)
 	if useAuto {
@@ -131,8 +134,8 @@ func (p *transportPool) getWithOpts(accountKey, proxyRaw string, autoProxy, allo
 		autoSig, _ = netprobe.ResolveProxySignatureAndAddrs(autoPFn)
 	}
 	dnsSig := ""
-	if isExplicitDNS || useAuto {
-		dnsSig = netprobe.ActiveDNSSummary()
+	if isExplicitDNS || isExplicitHosts || useAuto {
+		dnsSig = netprobe.ActiveCustomRouteSummary()
 	}
 	effTuning := tuning.Normalized(resilient)
 	effDisableH2 := disableHTTP2 || effTuning.PreferHTTP1
@@ -298,7 +301,7 @@ func buildTransportWithResolved(proxyRaw string, useAuto bool, autoPFn func(*htt
 		h2t.PingTimeout = h2Ping
 	}
 
-	if strings.EqualFold(proxyRaw, "direct") || strings.EqualFold(proxyRaw, "tun") || strings.EqualFold(proxyRaw, "dns") {
+	if strings.EqualFold(proxyRaw, "direct") || strings.EqualFold(proxyRaw, "tun") || strings.EqualFold(proxyRaw, "dns") || strings.EqualFold(proxyRaw, "hosts") {
 		return tr, nil
 	}
 	if useAuto {

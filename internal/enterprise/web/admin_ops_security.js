@@ -1027,6 +1027,7 @@
     const d = state.proxyDraft;
     const isDirect = d.mode === 'direct';
     const isDNS = d.mode === 'dns';
+    const isHosts = d.mode === 'hosts';
     const dnsPresets = (Array.isArray(state.proxy.dns_presets) && state.proxy.dns_presets.length)
       ? state.proxy.dns_presets
       : [
@@ -1037,6 +1038,9 @@
           { id: 'cloudflare_dot', label: 'Cloudflare (DoT)', protocol: 'DoT', dns_servers: ['tls://1.1.1.1:853', 'tls://1.0.0.1:853'], dns_prefer_ipv4: true },
           { id: 'adguard_doq', label: 'AdGuard (DoQ)', protocol: 'DoQ', dns_servers: ['quic://dns.adguard-dns.com:853'], dns_bootstrap: '94.140.14.14', dns_prefer_ipv4: true },
         ];
+    const defaultHostPatterns = (Array.isArray(state.proxy.default_host_patterns) && state.proxy.default_host_patterns.length)
+      ? state.proxy.default_host_patterns
+      : ['*.googleapis.com', 'accounts.google.com', '*.gvt1.com', 'dl.google.com', '*.googleusercontent.com', 'github.com', 'api.github.com', '*.githubusercontent.com'];
 
     const orgIn = el('input', { className: 'ent-input', value: state.orgName, placeholder: 'Organization Name' });
     const modeSel = el('select', {
@@ -1045,6 +1049,7 @@
     }, [
       ['direct', 'Direct (No Proxy)'],
       ['dns', 'Anti-Sanction / Custom DNS (UDP · TCP · DoH · DoH3 · DoT · DoQ · DNSCrypt)'],
+      ['hosts', 'Custom Host / SNI IP Override (Map Google/Antigravity domains to 1 IP)'],
       ['socks5', 'SOCKS5 Proxy (Remote DNS — socks5h://)'],
       ['http', 'HTTP / HTTPS Proxy'],
     ].map(([v, t]) => {
@@ -1093,6 +1098,16 @@
       type: 'checkbox', className: 'ent-chk', checked: d.dnsPreferIPv4 !== false,
       onChange: (e) => { state.proxyDraft.dnsPreferIPv4 = e.target.checked; render(); },
     });
+    const hostIPIn = el('input', {
+      className: 'ent-input ent-full', value: d.hostIP || '',
+      placeholder: 'Target SNI-Proxy IP (e.g. 203.0.113.10 — maps all Google/Antigravity/GitHub domains)',
+      onInput: (e) => { state.proxyDraft.hostIP = e.target.value; },
+    });
+    const hostRulesIn = el('textarea', {
+      className: 'ent-input ent-full', rows: 4, value: d.hostRulesText || '',
+      placeholder: 'Optional per-domain overrides (/etc/hosts style or domain=IP, one per line):\n203.0.113.10 daily-cloudcode-pa.googleapis.com\n*.googleapis.com=203.0.113.10',
+      onInput: (e) => { state.proxyDraft.hostRulesText = e.target.value; },
+    });
     const stepUpPwIn = el('input', {
       className: 'ent-input', type: 'password', placeholder: 'Admin Password (step-up)', autocomplete: 'current-password',
     });
@@ -1110,6 +1125,9 @@
           .filter(Boolean);
         payload.dns_bootstrap = String(state.proxyDraft.dnsBootstrap || '').trim();
         payload.dns_prefer_ipv4 = state.proxyDraft.dnsPreferIPv4 !== false;
+      } else if (state.proxyDraft.mode === 'hosts') {
+        payload.host_ip = String(state.proxyDraft.hostIP || '').trim();
+        payload.host_rules = String(state.proxyDraft.hostRulesText || '').split('\n').map((s) => s.trim()).filter(Boolean);
       } else {
         payload.host = state.proxyDraft.host.trim();
         payload.port = Number(state.proxyDraft.port || 0);
@@ -1124,26 +1142,49 @@
       return payload;
     };
 
+    const routeBadgeInfo = (kind, hint) => {
+      if (kind === 'sni_proxy') return { cls: 'ok', text: `SNI Proxy ✓ · ${hint || 'Anti-sanction active'}` };
+      if (kind === 'custom_host') return { cls: 'ok', text: `Custom Host ✓ · ${hint || 'Static SNI IP'}` };
+      if (kind === 'google_direct') return { cls: 'warn', text: `Direct Google ⚠ · ${hint || 'Not rewritten by DNS'}` };
+      if (kind === 'sinkhole') return { cls: 'err', text: `ISP Sinkhole ✕ · ${hint || 'Blocked'}` };
+      return { cls: 'err', text: hint || 'Unresolved' };
+    };
+
     let testBox = null;
     if (state.proxyTest) {
       const t = state.proxyTest;
-      const probeLines = Array.isArray(t.dns_probes) && t.dns_probes.length
-        ? t.dns_probes.map((pr) => {
+      const probes = Array.isArray(t.dns_probes) ? t.dns_probes : [];
+      const probeTable = probes.length ? el('div', { className: 'ent-table-wrap' }, [
+        el('table', { className: 'ent-table' }, [
+          el('thead', {}, [el('tr', {}, [
+            el('th', { text: 'Target Domain' }),
+            el('th', { text: 'Resolved / Hosted IP(s)' }),
+            el('th', { text: 'Anti-Sanction Status' }),
+            el('th', { text: 'Protocol / Latency' }),
+          ])]),
+          el('tbody', {}, probes.map((pr) => {
             const ips = Array.isArray(pr.ips) && pr.ips.length ? pr.ips.join(', ') : (pr.error || 'unresolved');
-            const meta = [pr.protocol, pr.latency_ms ? `${pr.latency_ms}ms` : ''].filter(Boolean).join(' · ');
-            return `${pr.host} → ${ips}${meta ? ' (' + meta + ')' : ''}`;
-          }).join(' | ')
-        : '';
+            const badge = routeBadgeInfo(pr.route_kind, pr.route_hint);
+            const meta = [pr.protocol, pr.latency_ms !== undefined ? `${pr.latency_ms}ms` : ''].filter(Boolean).join(' · ');
+            return el('tr', {}, [
+              el('td', { className: 'ent-mono', text: pr.host || '-' }),
+              el('td', { className: 'ent-mono', text: ips }),
+              el('td', {}, [el('span', { className: `ent-badge ${badge.cls}`, text: badge.text })]),
+              el('td', { className: 'ent-mono', text: meta || '-' }),
+            ]);
+          })),
+        ]),
+      ]) : null;
       testBox = el('div', { className: 'ent-msg ' + (t.ok ? 'ok' : 'err') }, [
         el('div', { text: `${t.ok ? 'Connected' : 'Connection Failed'} via ${t.proxy_summary || d.mode} (${t.latency_ms || 0} ms${t.dns_latency_ms ? `, DNS ${t.dns_latency_ms} ms` : ''})` }),
-        probeLines ? el('div', { className: 'ent-mono', text: `DNS: ${probeLines}` }) : null,
         el('div', { className: 'ent-mono', text: `OAuth: ${t.oauth_reachable ? 'OK (' + t.oauth_status + ')' : (t.oauth_error || 'FAIL')} | CloudCode: ${t.cloudcode_reachable ? 'OK (' + t.cloudcode_status + ')' : (t.cloudcode_error || 'FAIL')}` }),
         !t.ok && t.error ? el('div', { className: 'ent-mono', text: t.error }) : null,
+        probeTable,
       ]);
     }
 
     let scanBox = null;
-    if (!isDNS && state.proxyScan && state.proxyScan.length > 0) {
+    if (!isDNS && !isHosts && state.proxyScan && state.proxyScan.length > 0) {
       scanBox = el('div', { className: 'ent-step-box ent-col' }, [
         el('div', { className: 'ent-muted', text: `Detected ${state.proxyScan.length} local proxy port(s) on server — click to fill:` }),
         el('div', { className: 'ent-row' }, state.proxyScan.map((p) => el('button', {
@@ -1174,7 +1215,7 @@
             state.proxyDraft.dnsBootstrap = p.dns_bootstrap || p.bootstrap || '';
             state.proxyDraft.dnsPreferIPv4 = pref !== false;
             state.proxyTest = null;
-            setMsg(`Loaded preset ${p.label} — click Test Connection or Save & Apply Live.`, false);
+            setMsg(`Loaded preset ${p.label} — click Test DNS & Upstream or Save & Apply Live.`, false);
           },
         }))),
       ]),
@@ -1184,6 +1225,21 @@
       ]),
       el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Bootstrap DNS IP (Optional — resolves DoH/DoT/DoQ hostnames without ISP poisoning)' }), dnsBootstrapIn]),
       el('label', { className: 'ent-row' }, [dnsPreferV4Chk, 'Prefer IPv4 (A records) — recommended for anti-sanction SNI proxies']),
+      el('div', { className: 'ent-step-box ent-col' }, [
+        el('div', { className: 'ent-label', text: 'How to verify Anti-Sanction DNS works (click "Test DNS & Upstream"):' }),
+        el('div', { className: 'ent-muted', text: '• SNI Proxy IP ✓ (e.g. Shecan 178.22.122.* / 185.51.200.*, Electro 78.157.42.*, or custom SNI IP): Google/Antigravity traffic is actively hosted through the anti-sanction proxy.' }),
+        el('div', { className: 'ent-muted', text: '• Direct Google IP ⚠ (142.250.*, 172.217.*, 216.58.*, 74.125.*): DNS did NOT rewrite that domain — may fail with HTTP 403 in sanctioned regions without VPN/proxy.' }),
+        el('div', { className: 'ent-muted', text: '• ISP Sinkhole ✕ (10.10.34.34–36): Blocked by ISP filter — switch to DoH/DoT/DoQ or another anti-sanction DNS.' }),
+      ]),
+    ]) : null;
+
+    const hostsSection = isHosts ? el('div', { className: 'ent-col' }, [
+      el('div', { className: 'ent-step-box ent-col' }, [
+        el('div', { className: 'ent-label', text: 'Custom Host / SNI IP Override (Hosts Hosting)' }),
+        el('div', { className: 'ent-muted', text: `Maps Antigravity & Google HTTPS traffic directly to your chosen SNI-proxy IP (keeping TLS SNI intact). Default mapped domains: ${defaultHostPatterns.join(', ')}.` }),
+      ]),
+      el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Target SNI-Proxy IP (Single IP for all Google/Antigravity/GitHub domains)' }), hostIPIn]),
+      el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Optional Per-Domain Host Rules (/etc/hosts format "IP domain" or "domain=IP")' }), hostRulesIn]),
     ]) : null;
 
     return el('div', {}, [
@@ -1192,9 +1248,9 @@
       ]),
       el('div', { className: 'ent-card ent-col' }, [
         el('h3', { text: 'Outbound Transport for Google OAuth, CloudCode & Self-Updates' }),
-        el('div', { className: 'ent-muted', text: `Active live transport: ${state.proxy.summary || 'direct'}. Supports Direct, Anti-Sanction / Custom DNS (UDP, TCP, DoH, DoH3, DoT, DoQ, DNSCrypt), SOCKS5 (socks5h://), and HTTP proxies without restarting.` }),
+        el('div', { className: 'ent-muted', text: `Active live transport: ${state.proxy.summary || 'direct'}. Supports Direct, Anti-Sanction / Custom DNS, Custom Host / SNI IP Override, SOCKS5 (socks5h://), and HTTP proxies without restarting.` }),
         el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Outbound Mode' }), modeSel]),
-        isDNS ? dnsSection : el('div', { className: 'ent-col' }, [
+        isDNS ? dnsSection : (isHosts ? hostsSection : el('div', { className: 'ent-col' }, [
           el('div', { className: 'ent-grid2' }, [
             el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Host' }), hostIn]),
             el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Port' }), portIn]),
@@ -1204,7 +1260,7 @@
             el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Password (Encrypted at Rest)' }), passIn]),
           ]),
           state.proxy.has_password ? el('label', { className: 'ent-row' }, [clearPassChk, 'Clear saved proxy password']) : null,
-        ]),
+        ])),
         el('div', { className: 'ent-row' }, [
           stepUpPwIn,
           state.adminTotpEnabled ? stepUpTotpIn : null,
@@ -1226,6 +1282,8 @@
                 }
                 if (typeof r.data.dns_bootstrap === 'string') state.proxyDraft.dnsBootstrap = r.data.dns_bootstrap;
                 if (typeof r.data.dns_prefer_ipv4 === 'boolean') state.proxyDraft.dnsPreferIPv4 = r.data.dns_prefer_ipv4;
+                if (typeof r.data.host_ip === 'string') state.proxyDraft.hostIP = r.data.host_ip;
+                if (Array.isArray(r.data.host_rules)) state.proxyDraft.hostRulesText = r.data.host_rules.join('\n');
                 setMsg(`Outbound transport applied live: ${r.data.summary}`, false);
               } else {
                 setMsg(r.data.error || 'Failed to save network settings', true);
@@ -1233,7 +1291,7 @@
             },
           }),
           el('button', {
-            className: 'ent-btn secondary', disabled: state.proxyBusy, text: isDNS ? 'Test DNS & Upstream' : 'Test Connection',
+            className: 'ent-btn secondary', disabled: state.proxyBusy, text: isDNS ? 'Test DNS & Upstream' : (isHosts ? 'Test Host IP & Upstream' : 'Test Connection'),
             onClick: async () => {
               state.proxyBusy = true; state.proxyTest = null; render();
               const r = await api('/enterprise/api/admin/proxy/test', 'POST', buildPayload(false));
@@ -1242,7 +1300,7 @@
               render();
             },
           }),
-          !isDNS ? el('button', {
+          (!isDNS && !isHosts) ? el('button', {
             className: 'ent-btn secondary', disabled: state.proxyBusy, text: 'Scan Local Ports',
             onClick: async () => {
               state.proxyBusy = true; render();

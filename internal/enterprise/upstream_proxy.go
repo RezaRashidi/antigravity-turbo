@@ -50,19 +50,21 @@ type ScannedProxyPort struct {
 	Source string `json:"source"`
 }
 
-// NormalizeProxyMode validates and normalizes proxy mode to "direct", "dns", "socks5", or "http".
+// NormalizeProxyMode validates and normalizes proxy mode to "direct", "dns", "hosts", "socks5", or "http".
 func NormalizeProxyMode(mode string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "", "direct", "none", "off":
 		return "direct", nil
 	case "dns", "custom_dns", "custom-dns", "anti-sanction":
 		return "dns", nil
+	case "hosts", "host", "sni", "custom_hosts", "custom-hosts":
+		return "hosts", nil
 	case "socks5", "socks5h", "socks":
 		return "socks5", nil
 	case "http", "https":
 		return "http", nil
 	default:
-		return "", fmt.Errorf("%w: unsupported proxy mode %q (use direct, dns, socks5, or http)", ErrInvalidInput, mode)
+		return "", fmt.Errorf("%w: unsupported proxy mode %q (use direct, dns, hosts, socks5, or http)", ErrInvalidInput, mode)
 	}
 }
 
@@ -78,6 +80,9 @@ func BuildProxyURL(mode, host string, port int, username, password string) (*url
 	}
 	if norm == "dns" {
 		return nil, "dns", nil
+	}
+	if norm == "hosts" {
+		return nil, "hosts", nil
 	}
 	h := strings.TrimSpace(host)
 	if h == "" || strings.ContainsAny(h, " \t\r\n/@?#") {
@@ -329,7 +334,6 @@ func ScanLocalProxyPorts(ctx context.Context) []ScannedProxyPort {
 		add(m, u.Hostname(), pt, c.Label)
 	}
 
-	dialer := &net.Dialer{Timeout: 250 * time.Millisecond}
 	commonPorts := []int{1080, 1081, 1075, 2070, 2080, 2081, 7890, 7891, 8080, 8118, 9050, 10808, 10809}
 	for _, pt := range commonPorts {
 		if ctx.Err() != nil {
@@ -339,20 +343,15 @@ func ScanLocalProxyPorts(ctx context.Context) []ScannedProxyPort {
 		if seen["socks5:127.0.0.1:"+strconv.Itoa(pt)] || seen["http:127.0.0.1:"+strconv.Itoa(pt)] {
 			continue
 		}
-		conn, err := dialer.DialContext(ctx, "tcp", addr)
-		if err != nil {
+		scheme, needsAuth, ok := netprobe.VerifyLocalProxy(addr, "")
+		if !ok {
 			continue
 		}
-		_ = conn.SetDeadline(time.Now().Add(300 * time.Millisecond))
-		_, _ = conn.Write([]byte{0x05, 0x01, 0x00})
-		buf := make([]byte, 2)
-		n, _ := conn.Read(buf)
-		_ = conn.Close()
-		if n == 2 && buf[0] == 0x05 {
-			add("socks5", "127.0.0.1", pt, "local_socks5_sniff")
-		} else {
-			add("http", "127.0.0.1", pt, "local_tcp_port")
+		src := "verified_" + scheme
+		if needsAuth {
+			src += "_auth"
 		}
+		add(scheme, "127.0.0.1", pt, src)
 	}
 
 	scanPortsMu.Lock()

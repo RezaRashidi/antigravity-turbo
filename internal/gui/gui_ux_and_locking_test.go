@@ -3,6 +3,7 @@ package gui
 import (
 	"image"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -241,6 +242,16 @@ func TestIconThemesProxyClearAndExpDirtyPreserved(t *testing.T) {
 	}
 	if cfg := readProxyConfigFile(); cfg.Mode != "dns" || len(cfg.DNSServers) != 2 || cfg.DNSServers[0] != "178.22.122.100:53" {
 		t.Fatalf("expected persisted custom DNS config, got %+v", cfg)
+	}
+	// Custom Host / SNI IP mode persists & rejects loopback/private SSRF targets.
+	if _, err := writeHostsConfigFile("127.0.0.1", nil); err == nil {
+		t.Fatalf("expected loopback host IP to be rejected")
+	}
+	if sum, err := writeHostsConfigFile("203.0.113.10", []string{"198.51.100.20 oauth2.googleapis.com"}); err != nil || !strings.HasPrefix(sum, "hosts://203.0.113.10") {
+		t.Fatalf("writeHostsConfigFile failed: sum=%q err=%v", sum, err)
+	}
+	if cfg := readProxyConfigFile(); cfg.Mode != "hosts" || cfg.HostIP != "203.0.113.10" || len(cfg.HostRules) != 1 {
+		t.Fatalf("expected persisted custom Host IP config, got %+v", cfg)
 	}
 
 	// Unsaved experiment toggle edits must survive background refresh when expDirty is true.

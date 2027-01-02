@@ -135,6 +135,12 @@
             dns_bootstrap: String(state.proxyDraft.dnsBootstrap || '').trim(),
             dns_prefer_ipv4: state.proxyDraft.dnsPreferIPv4 !== false,
           };
+        } else if (state.proxyDraft.mode === 'hosts') {
+          payload.proxy = {
+            mode: 'hosts',
+            host_ip: String(state.proxyDraft.hostIP || '').trim(),
+            host_rules: String(state.proxyDraft.hostRulesText || '').split('\n').map((s) => s.trim()).filter(Boolean),
+          };
         } else {
           payload.proxy = {
             mode: state.proxyDraft.mode,

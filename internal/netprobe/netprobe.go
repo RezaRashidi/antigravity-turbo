@@ -96,91 +96,27 @@ func detectTunInterfaces() (bool, []string) {
 		}
 		if isTunInterfaceName(iface.Name) {
 			addrs, _ := iface.Addrs()
-			if len(addrs) > 0 {
+			hasRoutable := false
+			for _, a := range addrs {
+				var ip net.IP
+				switch v := a.(type) {
+				case *net.IPNet:
+					ip = v.IP
+				case *net.IPAddr:
+					ip = v.IP
+				}
+				if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+					continue
+				}
+				hasRoutable = true
+				break
+			}
+			if hasRoutable {
 				names = append(names, iface.Name)
 			}
 		}
 	}
 	return len(names) > 0, names
-}
-
-func sniffLocalProxyProtocol(addr, defaultScheme string) (scheme string, needsAuth bool) {
-	scheme = defaultScheme
-	conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
-	if err != nil {
-		return scheme, false
-	}
-	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(120 * time.Millisecond))
-	// Send minimal SOCKS5 greeting (version 5, 1 method, no-auth).
-	if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
-		return scheme, false
-	}
-	var rep [2]byte
-	n, _ := conn.Read(rep[:])
-	if n >= 2 && rep[0] == 0x05 {
-		if rep[1] == 0x02 {
-			return "socks5", true
-		}
-		if rep[1] == 0x00 {
-			return "socks5", false
-		}
-	}
-	return scheme, false
-}
-
-func isGenericAppPort(addr string) bool {
-	_, portStr, err := net.SplitHostPort(addr)
-	if err != nil {
-		return false
-	}
-	return portStr == "8080" || portStr == "9090" || portStr == "3128"
-}
-
-// verifyLocalHTTPProxy rejects non-proxy HTTP APIs/servers (e.g. Mihomo external-controller,
-// Prometheus, or local web apps on 8080) that immediately reply 405/404/501/3xx to HTTP CONNECT.
-func verifyLocalHTTPProxy(addr string) (ok bool, needsAuth bool) {
-	conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
-	if err != nil {
-		return false, false
-	}
-	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(200 * time.Millisecond))
-	if _, err := conn.Write([]byte("CONNECT invalid.invalid:443 HTTP/1.1\r\nHost: invalid.invalid:443\r\n\r\n")); err != nil {
-		return false, false
-	}
-	var buf [128]byte
-	n, rErr := conn.Read(buf[:])
-	if n == 0 {
-		if ne, isNet := rErr.(net.Error); isNet && ne.Timeout() {
-			// Generic app/web ports (8080/9090/3128) that stay silent on CONNECT are usually non-proxy servers;
-			// dedicated VPN proxy ports attempting upstream DNS for invalid.invalid may exceed 200ms.
-			return !isGenericAppPort(addr), false
-		}
-		return false, false
-	}
-	line := string(buf[:n])
-	if idx := strings.IndexByte(line, '\n'); idx >= 0 {
-		line = line[:idx]
-	}
-	parts := strings.Fields(strings.TrimSpace(line))
-	if len(parts) < 2 || !strings.HasPrefix(strings.ToUpper(parts[0]), "HTTP/") {
-		return false, false
-	}
-	code, err := strconv.Atoi(parts[1])
-	if err != nil {
-		return false, false
-	}
-	switch code {
-	case http.StatusProxyAuthRequired:
-		return true, true
-	case http.StatusBadRequest, http.StatusUnauthorized,
-		http.StatusMethodNotAllowed, http.StatusNotFound, http.StatusNotImplemented,
-		http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
-		return false, false
-	default:
-		return true, false
-	}
 }
 
 func probeLocalPorts() []Candidate {
@@ -195,29 +131,21 @@ func probeLocalPorts() []Candidate {
 		}) {
 			defer wg.Done()
 			addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(it.Port))
-			conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
-			if err == nil {
-				_ = conn.Close()
-				scheme, needsAuth := sniffLocalProxyProtocol(addr, it.Scheme)
-				if scheme == "http" {
-					isProxy, httpAuth := verifyLocalHTTPProxy(addr)
-					if !isProxy {
-						return
-					}
-					needsAuth = needsAuth || httpAuth
-				}
-				lbl := it.Label
-				if needsAuth && !strings.Contains(strings.ToLower(lbl), "auth") {
-					lbl += " [auth]"
-				}
-				results[idx] = &Candidate{
-					Label:   lbl,
-					URL:     fmt.Sprintf("%s://127.0.0.1:%d", scheme, it.Port),
-					Port:    it.Port,
-					Scheme:  scheme,
-					Source:  "port-probe",
-					Running: true,
-				}
+			scheme, needsAuth, ok := VerifyLocalProxy(addr, it.Scheme)
+			if !ok {
+				return
+			}
+			lbl := it.Label
+			if needsAuth && !strings.Contains(strings.ToLower(lbl), "auth") {
+				lbl += " [auth]"
+			}
+			results[idx] = &Candidate{
+				Label:   lbl,
+				URL:     fmt.Sprintf("%s://127.0.0.1:%d", scheme, it.Port),
+				Port:    it.Port,
+				Scheme:  scheme,
+				Source:  "port-probe",
+				Running: true,
 			}
 		}(i, item)
 	}
@@ -260,18 +188,21 @@ func Discover() Report {
 		if u, err := url.Parse(dialStr); err == nil && isSelfRouterProxyURL(u) {
 			continue
 		}
-		if seen[c.URL] {
+		dk := canonicalCandidateDedupKey(dialStr)
+		if seen[dk] {
 			continue
 		}
-		seen[c.URL] = true
+		seen[dk] = true
 		candidates = append(candidates, c)
 	}
 	for _, c := range probeLocalPorts() {
-		if u, err := url.Parse(candidateDialURL(c)); err == nil && isSelfRouterProxyURL(u) {
+		dialStr := candidateDialURL(c)
+		if u, err := url.Parse(dialStr); err == nil && isSelfRouterProxyURL(u) {
 			continue
 		}
-		if !seen[c.URL] {
-			seen[c.URL] = true
+		dk := canonicalCandidateDedupKey(dialStr)
+		if !seen[dk] {
+			seen[dk] = true
 			candidates = append(candidates, c)
 		}
 	}
@@ -372,6 +303,9 @@ func hasExplicitConfiguredProxy(reqURL *url.URL) bool {
 	if mode == "dns" {
 		return ActiveDNSResolver() != nil
 	}
+	if mode == "hosts" {
+		return ActiveHostsResolver() != nil
+	}
 	if rawURL != "" && isManualOrAutoProxyMode(mode) {
 		if u, err := url.Parse(rawURL); err == nil && u.Scheme != "" && u.Host != "" {
 			return true
@@ -422,19 +356,16 @@ func isLoopbackEnvProxyAlive(pFn func(*http.Request) (*url.URL, error)) bool {
 			port = "80"
 		}
 	}
-	conn, dErr := net.DialTimeout("tcp", net.JoinHostPort(host, port), 120*time.Millisecond)
-	if dErr != nil {
-		return false
-	}
-	_ = conn.Close()
-	return true
+	addr := net.JoinHostPort(host, port)
+	_, _, ok := VerifyLocalProxy(addr, u.Scheme)
+	return ok
 }
 
 // ResolveProxyFunc resolves an active proxy function from proxy.json, env vars, or live port discovery,
 // preserving socks5h:// schemes for callers that configure a SOCKS5 DialContext directly.
 func ResolveProxyFunc() func(*http.Request) (*url.URL, error) {
 	mode, rawURL := readProxyConfig()
-	if mode == "direct" || mode == "tun" || mode == "dns" {
+	if mode == "direct" || mode == "tun" || mode == "dns" || mode == "hosts" {
 		return nil
 	}
 	if rawURL != "" && isManualOrAutoProxyMode(mode) {
@@ -462,8 +393,9 @@ func ResolveProxyFunc() func(*http.Request) (*url.URL, error) {
 						}
 					}
 				}
-				return nil
 			}
+			// Never fall back to a dead or quarantined env proxy when auto-discovery found nothing alive.
+			return nil
 		}
 	}
 	return envProxyFunc

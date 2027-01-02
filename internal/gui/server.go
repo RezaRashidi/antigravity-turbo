@@ -348,7 +348,7 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 				if m, ok := v.(string); ok {
 					lm := strings.ToLower(strings.TrimSpace(m))
 					switch lm {
-					case "auto", "direct", "tun", "dns", "manual", "http", "socks5":
+					case "auto", "direct", "tun", "dns", "hosts", "manual", "http", "socks5":
 						cfg["mode"] = lm
 						modeChanged = true
 					default:
@@ -362,6 +362,11 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 		}
 		if lm, _ := cfg["mode"].(string); lm == "dns" {
 			if err := applyProxyDNSPatchMap(cfg, req); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+		} else if lm == "hosts" {
+			if err := applyProxyHostsPatchMap(cfg, req); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 				return
 			}
@@ -385,6 +390,8 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 			"dns_servers":     cfg["dns_servers"],
 			"dns_bootstrap":   cfg["dns_bootstrap"],
 			"dns_prefer_ipv4": cfg["dns_prefer_ipv4"],
+			"host_ip":         cfg["host_ip"],
+			"host_rules":      cfg["host_rules"],
 		})
 		writeJSON(w, 200, sanitizeProxyCfgForClient(cfg))
 	})

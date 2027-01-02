@@ -149,6 +149,10 @@ func (d *DaemonServer) handleProxyTest(w http.ResponseWriter, r *http.Request) {
 		d.handleProxyTestDNS(w, r, m)
 		return
 	}
+	if mode == "hosts" || mode == "sni" || mode == "custom_hosts" {
+		d.handleProxyTestHosts(w, r, m)
+		return
+	}
 	if rawURL != "" {
 		parsedURL, vErr := validateProxyTestURL(rawURL)
 		if vErr != nil {
@@ -175,6 +179,11 @@ func (d *DaemonServer) handleProxyTest(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if tgt.Scope == "enterprise_domain" && rawURL == "" {
 		res := d.probeEnterpriseHealth(r.Context(), tgt)
+		if res.OK {
+			d.recordEnterpriseHealthSuccess(tgt, res.StatusCode)
+		} else {
+			d.recordEnterpriseHealthFailure(tgt, res.StatusCode, res.Error)
+		}
 		writeJSONDaemon(w, http.StatusOK, map[string]any{
 			"ok": res.OK, "statusCode": res.StatusCode, "blocked403": res.Blocked403, "redactedProxy": res.RedactedProxy, "proxyUrl": res.RedactedProxy, "latencyMs": res.LatencyMs, "ms": res.LatencyMs, "error": res.Error,
 		})
@@ -315,6 +324,10 @@ func (d *DaemonServer) handleProxyConfig(w http.ResponseWriter, r *http.Request)
 		d.handleProxyConfigDNS(w, r, m, existing)
 		return
 	}
+	if mode == "hosts" || mode == "sni" || mode == "custom_hosts" {
+		d.handleProxyConfigHosts(w, r, m, existing)
+		return
+	}
 	rawInURL := strField(m, "url")
 	inHost := strField(m, "host")
 	inProto := strings.ToLower(strField(m, "protocol"))
@@ -421,6 +434,9 @@ func (d *DaemonServer) handleProxyConfig(w http.ResponseWriter, r *http.Request)
 		"dns_bootstrap":    existing["dns_bootstrap"],
 		"dns_prefer_ipv4":  existing["dns_prefer_ipv4"],
 		"dns_summary":      existing["dns_summary"],
+		"host_ip":          existing["host_ip"],
+		"host_rules":       existing["host_rules"],
+		"hosts_summary":    existing["hosts_summary"],
 		"resilientNetwork": resNet,
 		"tuning":           existing["tuning"],
 	}

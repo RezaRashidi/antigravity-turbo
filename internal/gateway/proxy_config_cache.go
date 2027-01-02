@@ -151,9 +151,13 @@ func readActiveProxyClientOptions(allowUnauth bool) egress.ClientOptions {
 			Tuning:           effTuning,
 		}
 	}
-	if mode == "dns" {
+	if mode == "dns" || mode == "hosts" || mode == "sni" || mode == "custom_hosts" {
+		pxMode := "dns"
+		if mode != "dns" {
+			pxMode = "hosts"
+		}
 		return egress.ClientOptions{
-			ProxyURL:         "dns",
+			ProxyURL:         pxMode,
 			AutoProxy:        false,
 			AllowLoopback:    true,
 			InsecureTLS:      allowUnauth,

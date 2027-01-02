@@ -155,7 +155,7 @@ func (d *DaemonServer) resolveBridgeUpstreamProxyURL() string {
 				return ""
 			}
 			m := strings.ToLower(strings.TrimSpace(cfg.Mode))
-			if m == "dns" || m == "direct" || m == "tun" {
+			if m == "dns" || m == "hosts" || m == "sni" || m == "custom_hosts" || m == "direct" || m == "tun" {
 				return ""
 			}
 			if strings.TrimSpace(cfg.URL) != "" && !isSelf(cfg.URL) {
@@ -251,6 +251,9 @@ func (d *DaemonServer) dialConnectUpstream(ctx context.Context, targetAddr strin
 	if dnsRes := netprobe.ActiveDNSResolver(); dnsRes != nil {
 		return dnsRes.DialContext(ctx, "tcp", targetAddr)
 	}
+	if hostsRes := netprobe.ActiveHostsResolver(); hostsRes != nil {
+		return hostsRes.DialContext(ctx, "tcp", targetAddr)
+	}
 	return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", targetAddr)
 }
 
@@ -302,6 +305,9 @@ func (d *DaemonServer) handleScopedGoogleAPIsBridgeConn(cliConn net.Conn, target
 			if d.resolveBridgeUpstreamProxyURL() == "" {
 				if dnsRes := netprobe.ActiveDNSResolver(); dnsRes != nil {
 					return dnsRes.DialContext(ctx, network, addr)
+				}
+				if hostsRes := netprobe.ActiveHostsResolver(); hostsRes != nil {
+					return hostsRes.DialContext(ctx, network, addr)
 				}
 			}
 			return (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, network, addr)

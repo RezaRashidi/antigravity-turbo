@@ -130,4 +130,30 @@ func TestUsageFilterDefaultsToTodayAndEnterpriseCustomDNS(t *testing.T) {
 	if recTestBad.Code != http.StatusOK || !strings.Contains(recTestBad.Body.String(), `"ok":false`) {
 		t.Fatalf("expected clean ok:false on invalid DNS test, got %d %s", recTestBad.Code, recTestBad.Body.String())
 	}
+
+	// Verify Custom Host / SNI IP mode saves live, populates updater options, survives tuning updates, and rejects invalid IPs.
+	recSaveHosts := doAdmin(http.MethodPost, "/enterprise/api/admin/proxy", `{
+		"mode":"hosts",
+		"host_ip":"203.0.113.10",
+		"host_rules":["198.51.100.20 oauth2.googleapis.com"],
+		"step_up_password":"SuperSecureAdminPass#99"
+	}`)
+	if recSaveHosts.Code != http.StatusOK {
+		t.Fatalf("save hosts proxy failed: %d %s", recSaveHosts.Code, recSaveHosts.Body.String())
+	}
+	recGetHosts := doAdmin(http.MethodGet, "/enterprise/api/admin/proxy", "")
+	if recGetHosts.Code != http.StatusOK || !strings.Contains(recGetHosts.Body.String(), `"mode":"hosts"`) || !strings.Contains(recGetHosts.Body.String(), `"host_ip":"203.0.113.10"`) {
+		t.Fatalf("unexpected GET hosts proxy state: %d %s", recGetHosts.Code, recGetHosts.Body.String())
+	}
+	upHostsOpts := h.BuildUpdaterOptions(context.Background())
+	if upHostsOpts.HostIP != "203.0.113.10" || len(upHostsOpts.HostRules) != 1 {
+		t.Fatalf("unexpected updater hosts options: %+v", upHostsOpts)
+	}
+	if sum := h.BuildUpdaterProxySummary(); !strings.HasPrefix(sum, "hosts://203.0.113.10") {
+		t.Fatalf("unexpected updater hosts summary: %q", sum)
+	}
+	recBadHost := doAdmin(http.MethodPost, "/enterprise/api/admin/proxy/test", `{"mode":"hosts","host_ip":"127.0.0.1"}`)
+	if recBadHost.Code != http.StatusOK || !strings.Contains(recBadHost.Body.String(), `"ok":false`) {
+		t.Fatalf("expected clean ok:false on loopback host_ip test, got %d %s", recBadHost.Code, recBadHost.Body.String())
+	}
 }

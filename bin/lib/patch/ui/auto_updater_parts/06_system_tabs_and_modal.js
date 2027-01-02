@@ -576,7 +576,14 @@ function renderNetworkTab(turboState, nodes) {
     const savedMode = cfg.mode === 'tun' ? 'direct' : String(cfg.mode || 'auto').toLowerCase();
     const uiMode = proxyModeDraft || savedMode;
     const isDNSView = uiMode === 'dns';
-    const displayMode = cfg.mode === 'tun' ? 'DIRECT (TUN)' : (savedMode === 'dns' ? `CUSTOM DNS (${cfg.dns_summary || 'configured'})` : String(cfg.mode || 'auto').toUpperCase());
+    const isHostsView = uiMode === 'hosts';
+    const displayMode = cfg.mode === 'tun'
+        ? 'DIRECT (TUN)'
+        : (savedMode === 'dns'
+            ? `CUSTOM DNS (${cfg.dns_summary || 'configured'})`
+            : (savedMode === 'hosts'
+                ? `HOST IP (${cfg.hosts_summary || cfg.host_ip || 'configured'})`
+                : String(cfg.mode || 'auto').toUpperCase()));
     const diagState = String(pst?.diagState || '');
     const isDown = pst?.vpnStatus === 'vpn_disconnected';
     const healthText = isDown
@@ -599,7 +606,7 @@ function renderNetworkTab(turboState, nodes) {
     urlIn.addEventListener('input', () => { proxyUrlDraft = urlIn.value; });
     const rewriteSchemeForMode = (raw, mode) => {
         const s = String(raw || '').trim();
-        if (!s || mode === 'auto' || mode === 'direct' || mode === 'dns') return '';
+        if (!s || mode === 'auto' || mode === 'direct' || mode === 'dns' || mode === 'hosts') return '';
         const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(s);
         if (!hasScheme) return `${mode === 'socks5' ? 'socks5' : 'http'}://${s}`;
         if (mode === 'socks5') return s.replace(/^[a-z][a-z0-9+.-]*:\/\//i, 'socks5://');
@@ -625,14 +632,14 @@ function renderNetworkTab(turboState, nodes) {
         }
         await fetchCheck(false);
     };
-    for (const m of ['auto', 'direct', 'dns', 'http', 'socks5']) {
+    for (const m of ['auto', 'direct', 'dns', 'hosts', 'http', 'socks5']) {
         const isActive = m === 'direct' ? (uiMode === 'direct') : (uiMode === m);
-        const label = m === 'direct' ? 'DIRECT (INC. TUN)' : (m === 'dns' ? 'CUSTOM DNS' : m.toUpperCase());
+        const label = m === 'direct' ? 'DIRECT (INC. TUN)' : (m === 'dns' ? 'CUSTOM DNS' : (m === 'hosts' ? 'HOST IP' : m.toUpperCase()));
         const b = domEl('button', { className: isActive ? 'tb-btn' : 'tb-btn sec', type: 'button', text: label });
         modeBtns.push(b);
         b.addEventListener('click', async () => {
-            if (m === 'dns') {
-                proxyModeDraft = 'dns';
+            if (m === 'dns' || m === 'hosts') {
+                proxyModeDraft = m;
                 renderModalBody();
                 return;
             }
@@ -669,7 +676,7 @@ function renderNetworkTab(turboState, nodes) {
         }
         const nextMode = /^socks/i.test(raw)
             ? 'socks5'
-            : ((savedMode === 'direct' || savedMode === 'auto' || savedMode === 'dns') ? 'http' : savedMode);
+            : ((savedMode === 'direct' || savedMode === 'auto' || savedMode === 'dns' || savedMode === 'hosts') ? 'http' : savedMode);
         proxyModeDraft = null;
         proxyUrlDraft = null;
         setNetBusy(true);
@@ -811,17 +818,27 @@ function renderNetworkTab(turboState, nodes) {
         });
 
         const dnsBox = domEl('div', { style: 'display:flex;flex-direction:column;gap:8px;padding-top:4px;' }, [
-            domEl('div', { text: 'Anti-Sanction & Encrypted DNS (UDP · TCP · DoH · DoH3 · DoT · DoQ · DNSCrypt)', style: 'font-size:12px;color:var(--tb-muted);' }),
+            domEl('div', { text: 'Anti-Sanction & Encrypted DNS (UDP · TCP · DoH · DoH3 · DoT · DoQ · DNSCrypt) — Enterprise Hub always connects directly.', style: 'font-size:12px;color:var(--tb-muted);' }),
             presetWrap,
             dnsPrimaryIn,
             dnsSecondaryIn,
             dnsBootstrapIn,
             domEl('label', { style: 'display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;' }, [preferV4Chk, domEl('span', { text: 'Prefer IPv4 (A records) — recommended for anti-sanction SNI proxies' })]),
+            domEl('div', { style: 'font-size:11.5px;line-height:1.45;color:var(--tb-muted);padding:8px 10px;border:1px solid var(--tb-border);border-radius:8px;' }, [
+                domEl('div', { text: 'DNS Verification Guide (click Test DNS):', style: 'font-weight:700;margin-bottom:3px;color:var(--tb-fg);' }),
+                domEl('div', { text: '• SNI Proxy ✓ (Shecan 178.22.122.*/185.51.200.*, Electro 78.157.42.*, or custom SNI IP) = Anti-sanction DNS active.' }),
+                domEl('div', { text: '• Direct Google ⚠ (142.250.*/172.217.*/216.58.*) = Not rewritten by DNS (may return HTTP 403 without VPN).' }),
+                domEl('div', { text: '• ISP Sinkhole ✕ (10.10.34.34–36) = Blocked by ISP — use DoH/DoT/DoQ or another anti-sanction DNS.' }),
+            ]),
             domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [saveDnsBtn, testDnsBtn]),
         ]);
         if (dnsTestResult) {
             const probes = Array.isArray(dnsTestResult.dnsProbes) ? dnsTestResult.dnsProbes : [];
-            const probeTxt = probes.map((pr) => `${pr.host} → ${(pr.ips && pr.ips.length) ? pr.ips.join(', ') : (pr.error || 'fail')} (${pr.latency_ms || 0}ms${pr.protocol ? ' · ' + pr.protocol : ''})`).join('\n');
+            const probeTxt = probes.map((pr) => {
+                const ips = (pr.ips && pr.ips.length) ? pr.ips.join(', ') : (pr.error || 'fail');
+                const tag = pr.route_kind === 'sni_proxy' ? '[SNI Proxy ✓]' : (pr.route_kind === 'google_direct' ? '[Direct Google ⚠]' : (pr.route_kind === 'sinkhole' ? '[ISP Sinkhole ✕]' : (pr.route_kind === 'custom_host' ? '[Custom Host ✓]' : '[Error ✕]')));
+                return `${pr.host} → ${ips} ${tag}${pr.route_hint ? ' · ' + pr.route_hint : ''} (${pr.latency_ms || 0}ms${pr.protocol ? ' · ' + pr.protocol : ''})`;
+            }).join('\n');
             dnsBox.appendChild(domEl('pre', {
                 className: 'tb-pre',
                 style: `color:${dnsTestResult.ok ? 'var(--tb-green)' : 'var(--tb-red, #ef4444)'};`,
@@ -829,6 +846,99 @@ function renderNetworkTab(turboState, nodes) {
             }));
         }
         card.appendChild(dnsBox);
+    } else if (isHostsView) {
+        const curHostIP = hostIPDraft !== null ? hostIPDraft : (cfg.host_ip || '');
+        const savedRules = Array.isArray(cfg.host_rules) ? cfg.host_rules.join('\n') : '';
+        const curHostRules = hostRulesDraft !== null ? hostRulesDraft : savedRules;
+        const defPatterns = Array.isArray(cfg.default_host_patterns) && cfg.default_host_patterns.length
+            ? cfg.default_host_patterns.join(', ')
+            : '*.googleapis.com, accounts.google.com, *.gvt1.com, dl.google.com, *.googleusercontent.com, github.com, api.github.com, *.githubusercontent.com';
+        const hostIPIn = domEl('input', {
+            className: 'tb-input', style: 'width:100%;',
+            value: curHostIP,
+            placeholder: 'Target SNI-Proxy IP (e.g. 203.0.113.10 — maps all Google/Antigravity domains except Enterprise Hub)',
+            attrs: { 'data-tb-focus': 'host-ip-in' },
+        });
+        hostIPIn.addEventListener('input', () => { hostIPDraft = hostIPIn.value; });
+        const hostRulesIn = domEl('textarea', {
+            className: 'tb-input', style: 'width:100%;min-height:68px;font-family:monospace;font-size:12px;',
+            value: curHostRules,
+            placeholder: 'Optional per-domain overrides (/etc/hosts "IP domain" or "domain=IP", one per line)',
+            attrs: { 'data-tb-focus': 'host-rules-in' },
+        });
+        hostRulesIn.addEventListener('input', () => { hostRulesDraft = hostRulesIn.value; });
+        const buildHostsPayload = () => ({
+            mode: 'hosts',
+            host_ip: String(hostIPIn.value || '').trim(),
+            host_rules: String(hostRulesIn.value || '').split('\n').map((s) => s.trim()).filter(Boolean),
+        });
+        const saveHostsBtn = domEl('button', { className: 'tb-btn', type: 'button', text: 'Save & Apply Host IP', disabled: hostTestBusy });
+        saveHostsBtn.addEventListener('click', async () => {
+            const payload = buildHostsPayload();
+            if (!payload.host_ip && !payload.host_rules.length) {
+                showToast('Enter a target SNI-Proxy IP or at least one host rule', 'warn');
+                hostIPIn.focus();
+                return;
+            }
+            setNetBusy(true);
+            saveHostsBtn.disabled = true;
+            try {
+                const r = await postTurbo('proxy', payload);
+                if (r?.ok) {
+                    proxyModeDraft = null;
+                    hostIPDraft = null;
+                    hostRulesDraft = null;
+                }
+                await handleProxyResult(r, `Custom Host IP active (${payload.host_ip || 'rules'})`);
+            } finally {
+                setNetBusy(false);
+                saveHostsBtn.disabled = false;
+            }
+        });
+        const testHostsBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: hostTestBusy ? 'Testing Host IP...' : 'Test Host IP', disabled: hostTestBusy });
+        testHostsBtn.addEventListener('click', async () => {
+            const payload = buildHostsPayload();
+            if (!payload.host_ip && !payload.host_rules.length) {
+                showToast('Enter a target SNI-Proxy IP or rule first', 'warn');
+                hostIPIn.focus();
+                return;
+            }
+            hostTestBusy = true;
+            hostTestResult = null;
+            renderModalBody();
+            try {
+                const res = await agyFetch(getRouterBase() + '/api/multi-account/proxy-test', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                });
+                hostTestResult = await res.json().catch(() => ({ ok: false, error: 'Invalid response' }));
+                showToast(hostTestResult?.ok ? `Host IP reachable (${hostTestResult.latencyMs || 0}ms)` : (hostTestResult?.error || 'Host IP test failed'), hostTestResult?.ok ? 'ok' : 'err');
+            } catch (err) {
+                hostTestResult = { ok: false, error: String(err?.message || err || 'Host IP test failed') };
+                showToast(hostTestResult.error, 'err');
+            } finally {
+                hostTestBusy = false;
+                renderModalBody();
+            }
+        });
+        const hostsBox = domEl('div', { style: 'display:flex;flex-direction:column;gap:8px;padding-top:4px;' }, [
+            domEl('div', { text: 'Custom Host / SNI IP Override — Applies to Google/Antigravity/GitHub only; Enterprise Hub ALWAYS connects directly.', style: 'font-size:12px;color:var(--tb-muted);' }),
+            domEl('div', { text: `Default mapped domains: ${defPatterns}`, style: 'font-size:11.5px;color:var(--tb-muted);font-family:monospace;' }),
+            hostIPIn,
+            hostRulesIn,
+            domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [saveHostsBtn, testHostsBtn]),
+        ]);
+        if (hostTestResult) {
+            const probes = Array.isArray(hostTestResult.dnsProbes) ? hostTestResult.dnsProbes : [];
+            const probeTxt = probes.map((pr) => `${pr.host} → ${(pr.ips && pr.ips.length) ? pr.ips.join(', ') : (pr.error || 'fail')} [${pr.route_hint || pr.route_kind || 'Hosts/SNI'}]`).join('\n');
+            hostsBox.appendChild(domEl('pre', {
+                className: 'tb-pre',
+                style: `color:${hostTestResult.ok ? 'var(--tb-green)' : 'var(--tb-red, #ef4444)'};`,
+                text: `${hostTestResult.ok ? '✓ Connected' : '✕ Failed'} via ${hostTestResult.redactedProxy || 'hosts'} (${hostTestResult.latencyMs || 0}ms)${hostTestResult.statusCode ? ` · HTTP ${hostTestResult.statusCode}` : ''}${hostTestResult.error ? `\nError: ${hostTestResult.error}` : ''}${probeTxt ? '\n' + probeTxt : ''}`,
+            }));
+        }
+        card.appendChild(hostsBox);
     } else {
         card.appendChild(domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [urlIn, saveBtn, scanBtn]));
         if (Array.isArray(net.candidates) && net.candidates.length > 0) {

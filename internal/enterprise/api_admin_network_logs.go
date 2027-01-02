@@ -67,19 +67,22 @@ func (h *Hub) handleAdminProxy(w http.ResponseWriter, r *http.Request) {
 			summary = h.isoPool.ProxySummary()
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":              true,
-			"mode":            cfg.ProxyMode,
-			"host":            cfg.ProxyHost,
-			"port":            cfg.ProxyPort,
-			"username":        cfg.ProxyUsername,
-			"has_password":    cfg.ProxyHasPassword,
-			"dns_servers":     cfg.DNSServers,
-			"dns_bootstrap":   cfg.DNSBootstrap,
-			"dns_prefer_ipv4": cfg.EffectiveDNSPreferIPv4(),
-			"dns_presets":     dnsresolve.Presets(),
-			"summary":         summary,
-			"org_name":        cfg.OrgName,
-			"log_level":       h.hubLog.GetLevel(),
+			"ok":                    true,
+			"mode":                  cfg.ProxyMode,
+			"host":                  cfg.ProxyHost,
+			"port":                  cfg.ProxyPort,
+			"username":              cfg.ProxyUsername,
+			"has_password":          cfg.ProxyHasPassword,
+			"dns_servers":           cfg.DNSServers,
+			"dns_bootstrap":         cfg.DNSBootstrap,
+			"dns_prefer_ipv4":       cfg.EffectiveDNSPreferIPv4(),
+			"dns_presets":           dnsresolve.Presets(),
+			"host_ip":               cfg.HostIP,
+			"host_rules":            cfg.HostRules,
+			"default_host_patterns": dnsresolve.DefaultAntigravityHostPatterns(),
+			"summary":               summary,
+			"org_name":              cfg.OrgName,
+			"log_level":             h.hubLog.GetLevel(),
 		})
 	case http.MethodPost:
 		var in struct {
@@ -92,6 +95,8 @@ func (h *Hub) handleAdminProxy(w http.ResponseWriter, r *http.Request) {
 			DNSServers     []string `json:"dns_servers"`
 			DNSBootstrap   string   `json:"dns_bootstrap"`
 			DNSPreferIPv4  *bool    `json:"dns_prefer_ipv4"`
+			HostIP         string   `json:"host_ip"`
+			HostRules      []string `json:"host_rules"`
 			StepUpPassword string   `json:"step_up_password"`
 			StepUpTOTP     string   `json:"step_up_totp"`
 		}
@@ -118,7 +123,7 @@ func (h *Hub) handleAdminProxy(w http.ResponseWriter, r *http.Request) {
 				existing.Clear()
 			}
 		}
-		if normMode == "direct" || normMode == "dns" {
+		if normMode == "direct" || normMode == "dns" || normMode == "hosts" {
 			in.Host = ""
 			in.Port = 0
 			in.Username = ""
@@ -142,6 +147,23 @@ func (h *Hub) handleAdminProxy(w http.ResponseWriter, r *http.Request) {
 			cfg.DNSServers = normServers
 			cfg.DNSBootstrap = normBoot
 			cfg.DNSPreferIPv4 = &prefV4
+		} else if normMode == "hosts" {
+			normIP, iErr := dnsresolve.NormalizeHostIP(in.HostIP, false)
+			if iErr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": iErr.Error()})
+				return
+			}
+			parsedRules, rErr := dnsresolve.ParseHostRuleLines(in.HostRules, false)
+			if rErr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": rErr.Error()})
+				return
+			}
+			if normIP == "" && len(parsedRules) == 0 {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "target host IP or at least one host rule is required"})
+				return
+			}
+			cfg.HostIP = normIP
+			cfg.HostRules = dnsresolve.FormatHostRuleLines(parsedRules)
 		} else {
 			if _, _, err := BuildProxyURL(normMode, in.Host, in.Port, in.Username, pass); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -172,17 +194,20 @@ func (h *Hub) handleAdminProxy(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = h.audit.Append(r.Context(), sess.Username, "upstream_proxy_updated", summary, clientIP, map[string]any{"mode": cfg.ProxyMode})
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":              true,
-			"mode":            cfg.ProxyMode,
-			"host":            cfg.ProxyHost,
-			"port":            cfg.ProxyPort,
-			"username":        cfg.ProxyUsername,
-			"has_password":    cfg.ProxyHasPassword,
-			"dns_servers":     cfg.DNSServers,
-			"dns_bootstrap":   cfg.DNSBootstrap,
-			"dns_prefer_ipv4": cfg.EffectiveDNSPreferIPv4(),
-			"dns_presets":     dnsresolve.Presets(),
-			"summary":         summary,
+			"ok":                    true,
+			"mode":                  cfg.ProxyMode,
+			"host":                  cfg.ProxyHost,
+			"port":                  cfg.ProxyPort,
+			"username":              cfg.ProxyUsername,
+			"has_password":          cfg.ProxyHasPassword,
+			"dns_servers":           cfg.DNSServers,
+			"dns_bootstrap":         cfg.DNSBootstrap,
+			"dns_prefer_ipv4":       cfg.EffectiveDNSPreferIPv4(),
+			"dns_presets":           dnsresolve.Presets(),
+			"host_ip":               cfg.HostIP,
+			"host_rules":            cfg.HostRules,
+			"default_host_patterns": dnsresolve.DefaultAntigravityHostPatterns(),
+			"summary":               summary,
 		})
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "GET or POST required"})
@@ -211,6 +236,8 @@ func (h *Hub) handleAdminProxyTest(w http.ResponseWriter, r *http.Request) {
 		DNSServers    []string `json:"dns_servers"`
 		DNSBootstrap  string   `json:"dns_bootstrap"`
 		DNSPreferIPv4 *bool    `json:"dns_prefer_ipv4"`
+		HostIP        string   `json:"host_ip"`
+		HostRules     []string `json:"host_rules"`
 	}
 	if err := DecodeStrictJSON(w, r, 16<<10, &in); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -224,6 +251,11 @@ func (h *Hub) handleAdminProxyTest(w http.ResponseWriter, r *http.Request) {
 			prefV4 = *in.DNSPreferIPv4
 		}
 		res := h.isoPool.TestDNS(r.Context(), in.DNSServers, in.DNSBootstrap, prefV4)
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+	if normMode == "hosts" {
+		res := h.isoPool.TestHosts(r.Context(), in.HostIP, in.HostRules)
 		writeJSON(w, http.StatusOK, res)
 		return
 	}

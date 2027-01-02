@@ -406,12 +406,8 @@ func (d *DaemonServer) buildProxyStatusPayload(rep netprobe.Report) map[string]a
 	}
 	activeProxy, _ := cfg["url"].(string)
 	if activeProxy == "" {
-		if mode == "dns" {
-			if sum, _ := cfg["dns_summary"].(string); sum != "" {
-				activeProxy = sum
-			} else {
-				activeProxy = "dns"
-			}
+		if routeSum := activeRouteSummaryFromMap(cfg); routeSum != "" {
+			activeProxy = routeSum
 		} else if mode == "direct" || mode == "tun" {
 			activeProxy = "direct"
 		} else if len(rep.Candidates) > 0 && rep.Candidates[0].Running {

@@ -118,7 +118,7 @@ func ResetProxyTransportPools() {
 }
 
 func directAccountHTTPClient(acctScope string, timeout time.Duration) *http.Client {
-	dnsSig := netprobe.ActiveDNSSummary()
+	dnsSig := netprobe.ActiveCustomRouteSummary()
 	if acctScope == "" && dnsSig == "" {
 		return &http.Client{Timeout: timeout, Transport: codexDirectTransport}
 	}
@@ -171,7 +171,7 @@ func googleAccountHTTPClientFromConfig(accountKey string, timeout time.Duration)
 	}
 	acctScope := strings.ToLower(strings.TrimSpace(accountKey))
 	mode, proxyStr := readProxyModeAndURL()
-	if mode == "direct" || mode == "tun" || mode == "dns" {
+	if mode == "direct" || mode == "tun" || mode == "dns" || mode == "hosts" {
 		return directAccountHTTPClient(acctScope, timeout)
 	}
 	var pFn func(*http.Request) (*url.URL, error)

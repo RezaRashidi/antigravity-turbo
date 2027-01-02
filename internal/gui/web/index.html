@@ -198,6 +198,7 @@
         <select id="proxy-mode" style="flex:1" onchange="toggleProxyModeUI()">
           <option value="auto">Auto Detect (TUN / System / VPN)</option>
           <option value="dns">Anti-Sanction / Custom DNS (UDP · DoH · DoT · DoQ · DNSCrypt)</option>
+          <option value="hosts">Custom Host / SNI IP Override (Google/AGY only — Enterprise Hub excluded)</option>
           <option value="manual">Manual Proxy URL</option>
           <option value="http">HTTP Proxy</option>
           <option value="socks5">SOCKS5 Proxy</option>
@@ -209,6 +210,11 @@
       <div id="proxy-dns-box" class="patch-list hidden">
         <input id="proxy-dns-servers" type="text" placeholder="DNS servers comma-separated (e.g. 178.22.122.100, 185.51.200.2 or https://free.shecan.ir/dns-query)" />
         <input id="proxy-dns-bootstrap" type="text" placeholder="Optional bootstrap DNS IP (e.g. 178.22.122.100 or 1.1.1.1)" />
+        <div style="font-size:11px;opacity:.8;">Guide: SNI Proxy IP ✓ (Shecan/Electro/custom) = active · Direct Google ⚠ (142.250.*/172.217.*) = not rewritten · ISP Sinkhole ✕ (10.10.34.*) = blocked. Enterprise Hub always connects directly.</div>
+      </div>
+      <div id="proxy-hosts-box" class="patch-list hidden">
+        <input id="proxy-host-ip" type="text" placeholder="Target SNI-Proxy IP (e.g. 203.0.113.10 — excludes Enterprise Hub)" />
+        <textarea id="proxy-host-rules" rows="3" placeholder="Optional per-domain rules (/etc/hosts 'IP domain' or 'domain=IP', one per line)"></textarea>
       </div>
       <div id="net-candidates" class="patch-list"></div>
     </div>
@@ -329,6 +335,8 @@ async function refreshAll() {
     const srvs = Array.isArray(st.proxyConfig.dns_servers) ? st.proxyConfig.dns_servers : [];
     document.getElementById("proxy-dns-servers").value = srvs.join(", ");
     document.getElementById("proxy-dns-bootstrap").value = st.proxyConfig.dns_bootstrap || "";
+    document.getElementById("proxy-host-ip").value = st.proxyConfig.host_ip || "";
+    document.getElementById("proxy-host-rules").value = Array.isArray(st.proxyConfig.host_rules) ? st.proxyConfig.host_rules.join("\n") : "";
     toggleProxyModeUI();
   }
 
@@ -422,9 +430,12 @@ async function browseDir(inputId) {
   if (res && res.path) document.getElementById(inputId).value = res.path;
 }
 function toggleProxyModeUI() {
-  const isDNS = document.getElementById("proxy-mode").value === "dns";
-  document.getElementById("proxy-url").classList.toggle("hidden", isDNS);
+  const mode = document.getElementById("proxy-mode").value;
+  const isDNS = mode === "dns";
+  const isHosts = mode === "hosts";
+  document.getElementById("proxy-url").classList.toggle("hidden", isDNS || isHosts);
   document.getElementById("proxy-dns-box").classList.toggle("hidden", !isDNS);
+  document.getElementById("proxy-hosts-box").classList.toggle("hidden", !isHosts);
 }
 async function saveProxy() {
   const mode = document.getElementById("proxy-mode").value;
@@ -435,6 +446,13 @@ async function saveProxy() {
       dns_servers: srvs,
       dns_bootstrap: document.getElementById("proxy-dns-bootstrap").value.trim(),
       dns_prefer_ipv4: true,
+    });
+  } else if (mode === "hosts") {
+    const rules = document.getElementById("proxy-host-rules").value.split("\n").map(s => s.trim()).filter(Boolean);
+    await api("/api/proxy", {
+      mode: "hosts",
+      host_ip: document.getElementById("proxy-host-ip").value.trim(),
+      host_rules: rules,
     });
   } else {
     await api("/api/proxy", {

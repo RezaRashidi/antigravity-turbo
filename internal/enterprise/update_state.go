@@ -116,6 +116,10 @@ func (h *Hub) BuildUpdaterProxySummary() string {
 	if cfg.ProxyMode == "dns" && len(cfg.DNSServers) > 0 {
 		return dnsresolve.Summary(cfg.DNSServers)
 	}
+	if cfg.ProxyMode == "hosts" && (strings.TrimSpace(cfg.HostIP) != "" || len(cfg.HostRules) > 0) {
+		parsed, _ := dnsresolve.ParseHostRuleLines(cfg.HostRules, false)
+		return dnsresolve.HostsSummary(cfg.HostIP, parsed)
+	}
 	if _, summary, err := BuildProxyURL(cfg.ProxyMode, cfg.ProxyHost, cfg.ProxyPort, cfg.ProxyUsername, ""); err == nil && summary != "" {
 		return summary
 	}
@@ -142,6 +146,11 @@ func (h *Hub) BuildUpdaterOptions(ctx context.Context) updater.Options {
 		opts.DNSServers = append([]string(nil), cfg.DNSServers...)
 		opts.DNSBootstrap = cfg.DNSBootstrap
 		opts.DNSPreferIPv4 = cfg.EffectiveDNSPreferIPv4()
+		return opts
+	}
+	if cfg.ProxyMode == "hosts" && (strings.TrimSpace(cfg.HostIP) != "" || len(cfg.HostRules) > 0) {
+		opts.HostIP = cfg.HostIP
+		opts.HostRules = append([]string(nil), cfg.HostRules...)
 		return opts
 	}
 	if cfg.ProxyMode != "" && cfg.ProxyMode != "direct" {

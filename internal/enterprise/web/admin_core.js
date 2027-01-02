@@ -124,8 +124,8 @@
     lastCreatedExpires: '',
     inviteLinks: {},
     setup2FA: null,
-    proxy: { mode: 'direct', host: '', port: 1080, username: '', has_password: false, dns_servers: [], dns_bootstrap: '', dns_prefer_ipv4: true, dns_presets: [], summary: 'direct' },
-    proxyDraft: { mode: 'direct', host: '', port: '1080', username: '', password: '', clearPassword: false, dnsPrimary: '', dnsSecondary: '', dnsBootstrap: '', dnsPreferIPv4: true },
+    proxy: { mode: 'direct', host: '', port: 1080, username: '', has_password: false, dns_servers: [], dns_bootstrap: '', dns_prefer_ipv4: true, dns_presets: [], host_ip: '', host_rules: [], default_host_patterns: [], summary: 'direct' },
+    proxyDraft: { mode: 'direct', host: '', port: '1080', username: '', password: '', clearPassword: false, dnsPrimary: '', dnsSecondary: '', dnsBootstrap: '', dnsPreferIPv4: true, hostIP: '', hostRulesText: '' },
     proxyTest: null,
     proxyScan: [],
     proxyBusy: false,
@@ -783,6 +783,8 @@
           dnsSecondary: srvs[1] || '',
           dnsBootstrap: px.data.dns_bootstrap || '',
           dnsPreferIPv4: px.data.dns_prefer_ipv4 !== false,
+          hostIP: px.data.host_ip || '',
+          hostRulesText: Array.isArray(px.data.host_rules) ? px.data.host_rules.join('\n') : '',
         };
       }
       if (nl.data.ok) {

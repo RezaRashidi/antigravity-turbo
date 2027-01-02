@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/dnsresolve"
@@ -13,7 +15,7 @@ import (
 )
 
 // OutboundConfig defines the upstream outbound transport route for Enterprise Hub:
-// either direct, an explicit SOCKS5/HTTP proxy, or anti-sanction / custom DNS servers.
+// either direct, an explicit SOCKS5/HTTP proxy, anti-sanction / custom DNS servers, or custom Host SNI IP overrides.
 type OutboundConfig struct {
 	Mode          string
 	Host          string
@@ -23,6 +25,8 @@ type OutboundConfig struct {
 	DNSServers    []string
 	DNSBootstrap  string
 	DNSPreferIPv4 bool
+	HostIP        string
+	HostRules     []string
 }
 
 // EffectiveDNSPreferIPv4 returns true unless DNSPreferIPv4 is explicitly set to false.
@@ -44,42 +48,22 @@ func OutboundConfigFromHubConfig(cfg Config, proxyPassword string) OutboundConfi
 		DNSServers:    append([]string(nil), cfg.DNSServers...),
 		DNSBootstrap:  cfg.DNSBootstrap,
 		DNSPreferIPv4: cfg.EffectiveDNSPreferIPv4(),
+		HostIP:        cfg.HostIP,
+		HostRules:     append([]string(nil), cfg.HostRules...),
 	}
 }
 
-func buildUpstreamHTTPClientWithOutbound(
-	cfg OutboundConfig,
+func buildCustomDialHTTPClient(
+	dialFn func(context.Context, string, string) (net.Conn, error),
 	responseHeaderTimeout time.Duration,
 	resilient bool,
 	tuning *egress.NetworkTuning,
-) (*http.Client, *dnsresolve.Resolver, string, error) {
-	norm, err := NormalizeProxyMode(cfg.Mode)
-	if err != nil {
-		return nil, nil, "", err
-	}
-	if norm != "dns" {
-		cli, summary, err := buildUpstreamHTTPClientWithTuning(norm, cfg.Host, cfg.Port, cfg.Username, cfg.Password, responseHeaderTimeout, resilient, tuning)
-		return cli, nil, summary, err
-	}
-
-	servers, err := dnsresolve.NormalizeServers(cfg.DNSServers)
-	if err != nil {
-		return nil, nil, "", fmt.Errorf("%w: %v", ErrInvalidInput, err)
-	}
-	bootstrap, err := dnsresolve.ValidateBootstrap(cfg.DNSBootstrap)
-	if err != nil {
-		return nil, nil, "", fmt.Errorf("%w: %v", ErrInvalidInput, err)
-	}
-
+) *http.Client {
 	var rawTun egress.NetworkTuning
 	if tuning != nil {
 		rawTun = *tuning
 	}
 	eff := rawTun.Normalized(resilient)
-	dialTimeout := time.Duration(eff.DialTimeoutSec) * time.Second
-	if dialTimeout <= 0 {
-		dialTimeout = 10 * time.Second
-	}
 	tlsTimeout := time.Duration(eff.TLSTimeoutSec) * time.Second
 	if tlsTimeout <= 0 {
 		tlsTimeout = 10 * time.Second
@@ -90,21 +74,9 @@ func buildUpstreamHTTPClientWithOutbound(
 	if hdr := time.Duration(eff.HeaderTimeoutSec) * time.Second; hdr > responseHeaderTimeout {
 		responseHeaderTimeout = hdr
 	}
-
-	resolver, err := dnsresolve.NewResolver(dnsresolve.Config{
-		Servers:     servers,
-		Bootstrap:   bootstrap,
-		PreferIPv4:  cfg.DNSPreferIPv4,
-		Timeout:     4 * time.Second,
-		DialTimeout: dialTimeout,
-	})
-	if err != nil {
-		return nil, nil, "", fmt.Errorf("%w: %v", ErrInvalidInput, err)
-	}
-
 	tr := &http.Transport{
 		Proxy:                 nil,
-		DialContext:           resolver.DialContext,
+		DialContext:           dialFn,
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
 		MaxIdleConns:          128,
 		MaxIdleConnsPerHost:   64,
@@ -129,14 +101,83 @@ func buildUpstreamHTTPClientWithOutbound(
 		h2Tr.ReadIdleTimeout = h2Idle
 		h2Tr.PingTimeout = h2Ping
 	}
-
-	cli := &http.Client{
+	return &http.Client{
 		Transport: tr,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			// Never leak Google OAuth Authorization headers across external redirects.
 			return http.ErrUseLastResponse
 		},
 	}
+}
+
+func buildUpstreamHTTPClientWithOutbound(
+	cfg OutboundConfig,
+	responseHeaderTimeout time.Duration,
+	resilient bool,
+	tuning *egress.NetworkTuning,
+) (*http.Client, *dnsresolve.Resolver, string, error) {
+	norm, err := NormalizeProxyMode(cfg.Mode)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if norm != "dns" && norm != "hosts" {
+		cli, summary, err := buildUpstreamHTTPClientWithTuning(norm, cfg.Host, cfg.Port, cfg.Username, cfg.Password, responseHeaderTimeout, resilient, tuning)
+		return cli, nil, summary, err
+	}
+
+	var rawTun egress.NetworkTuning
+	if tuning != nil {
+		rawTun = *tuning
+	}
+	eff := rawTun.Normalized(resilient)
+	dialTimeout := time.Duration(eff.DialTimeoutSec) * time.Second
+	if dialTimeout <= 0 {
+		dialTimeout = 10 * time.Second
+	}
+
+	if norm == "hosts" {
+		normIP, err := dnsresolve.NormalizeHostIP(cfg.HostIP, false)
+		if err != nil {
+			return nil, nil, "", fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+		parsedRules, err := dnsresolve.ParseHostRuleLines(cfg.HostRules, false)
+		if err != nil {
+			return nil, nil, "", fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+		if normIP == "" && len(parsedRules) == 0 {
+			return nil, nil, "", fmt.Errorf("%w: target host IP or at least one host rule is required", ErrInvalidInput)
+		}
+		hres, err := dnsresolve.NewHostsResolver(dnsresolve.HostsConfig{
+			DefaultIP:   normIP,
+			Rules:       parsedRules,
+			DialTimeout: dialTimeout,
+		})
+		if err != nil {
+			return nil, nil, "", fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+		cli := buildCustomDialHTTPClient(hres.DialContext, responseHeaderTimeout, resilient, tuning)
+		return cli, nil, dnsresolve.HostsSummary(normIP, parsedRules), nil
+	}
+
+	servers, err := dnsresolve.NormalizeServers(cfg.DNSServers)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	bootstrap, err := dnsresolve.ValidateBootstrap(cfg.DNSBootstrap)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	resolver, err := dnsresolve.NewResolver(dnsresolve.Config{
+		Servers:     servers,
+		Bootstrap:   bootstrap,
+		PreferIPv4:  cfg.DNSPreferIPv4,
+		Timeout:     4 * time.Second,
+		DialTimeout: dialTimeout,
+	})
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	cli := buildCustomDialHTTPClient(resolver.DialContext, responseHeaderTimeout, resilient, tuning)
 	return cli, resolver, dnsresolve.Summary(servers), nil
 }
 
@@ -209,7 +250,7 @@ func (p *IsolatedUpstreamPool) TestDNS(ctx context.Context, servers []string, bo
 	start := time.Now()
 	dnsStart := time.Now()
 	dnsCtx, dnsCancel := context.WithTimeout(ctx, 8*time.Second)
-	probes := res.Probe(dnsCtx, []string{"oauth2.googleapis.com", "daily-cloudcode-pa.googleapis.com"})
+	probes := res.Probe(dnsCtx, dnsresolve.DefaultProbeDomains())
 	dnsCancel()
 	dnsLatencyMs := time.Since(dnsStart).Milliseconds()
 
@@ -271,6 +312,120 @@ func (p *IsolatedUpstreamPool) TestDNS(ctx context.Context, servers []string, bo
 		"oauth_ok":       out.OAuthReachable,
 		"cloud_ok":       out.CloudCodeReachable,
 		"error":          out.Error,
+	})
+	return out
+}
+
+func normalizeOutboundForRun(mode, host string, port int, user, pass string, dnsServers []string, dnsBootstrap string, hostIP string, hostRules []string) (baseProxy, summary string, normDNS []string, normBoot, normHostIP string, normHostRules []string, err error) {
+	switch mode {
+	case "dns":
+		normDNS, err = dnsresolve.NormalizeServers(dnsServers)
+		if err != nil {
+			return "", "", nil, "", "", nil, err
+		}
+		normBoot, err = dnsresolve.ValidateBootstrap(dnsBootstrap)
+		if err != nil {
+			return "", "", nil, "", "", nil, err
+		}
+		return "direct", dnsresolve.Summary(normDNS), normDNS, normBoot, hostIP, hostRules, nil
+	case "hosts":
+		normHostIP, err = dnsresolve.NormalizeHostIP(hostIP, false)
+		if err != nil {
+			return "", "", nil, "", "", nil, err
+		}
+		parsedRules, rErr := dnsresolve.ParseHostRuleLines(hostRules, false)
+		if rErr != nil {
+			return "", "", nil, "", "", nil, rErr
+		}
+		if normHostIP == "" && len(parsedRules) == 0 {
+			return "", "", nil, "", "", nil, fmt.Errorf("target host IP or at least one host rule is required")
+		}
+		return "direct", dnsresolve.HostsSummary(normHostIP, parsedRules), dnsServers, dnsBootstrap, normHostIP, dnsresolve.FormatHostRuleLines(parsedRules), nil
+	default:
+		pURL, s, pErr := BuildProxyURL(mode, host, port, user, pass)
+		if pErr != nil {
+			return "", "", nil, "", "", nil, pErr
+		}
+		bp := "direct"
+		if pURL != nil {
+			bp = pURL.String()
+		}
+		return bp, s, dnsServers, dnsBootstrap, hostIP, hostRules, nil
+	}
+}
+
+// TestHosts probes custom Host / SNI IP domain mappings + live Google OAuth & CloudCode HTTPS reachability.
+func (p *IsolatedUpstreamPool) TestHosts(ctx context.Context, hostIP string, hostRules []string) ProxyTestResult {
+	normIP, err := dnsresolve.NormalizeHostIP(strings.TrimSpace(hostIP), false)
+	if err != nil {
+		return ProxyTestResult{OK: false, ProxySummary: "hosts://invalid", Error: err.Error()}
+	}
+	parsedRules, err := dnsresolve.ParseHostRuleLines(hostRules, false)
+	if err != nil {
+		return ProxyTestResult{OK: false, ProxySummary: "hosts://invalid", Error: err.Error()}
+	}
+	if normIP == "" && len(parsedRules) == 0 {
+		return ProxyTestResult{OK: false, ProxySummary: "hosts://invalid", Error: "target host IP or at least one host rule is required"}
+	}
+	summary := dnsresolve.HostsSummary(normIP, parsedRules)
+	hres, err := dnsresolve.NewHostsResolver(dnsresolve.HostsConfig{
+		DefaultIP:   normIP,
+		Rules:       parsedRules,
+		DialTimeout: 10 * time.Second,
+	})
+	if err != nil {
+		return ProxyTestResult{OK: false, ProxySummary: summary, Error: err.Error()}
+	}
+	cli := buildCustomDialHTTPClient(hres.DialContext, 10*time.Second, false, nil)
+	defer func() {
+		if tr, ok := cli.Transport.(*http.Transport); ok {
+			tr.CloseIdleConnections()
+		}
+	}()
+
+	start := time.Now()
+	probeCtx, probeCancel := context.WithTimeout(ctx, 8*time.Second)
+	probes := hres.Probe(probeCtx, dnsresolve.DefaultProbeDomains())
+	probeCancel()
+	dnsLatencyMs := time.Since(start).Milliseconds()
+
+	out := ProxyTestResult{
+		ProxySummary: summary,
+		DNSLatencyMs: dnsLatencyMs,
+		DNSProbes:    probes,
+	}
+	probeHTTP := func(target string) (bool, int, string) {
+		pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(pCtx, http.MethodHead, target, nil)
+		req.Header.Set("User-Agent", p.EffectiveUserAgent())
+		resp, dErr := cli.Do(req)
+		if dErr != nil {
+			return false, 0, classifyProxyProbeError(dErr)
+		}
+		_ = resp.Body.Close()
+		return true, resp.StatusCode, ""
+	}
+	out.OAuthReachable, out.OAuthStatus, out.OAuthError = probeHTTP("https://oauth2.googleapis.com/token")
+	out.CloudCodeReachable, out.CloudCodeStatus, out.CloudCodeError = probeHTTP(cloudCodeDailyOrigin + "/v1internal")
+	out.LatencyMs = time.Since(start).Milliseconds()
+	out.OK = out.OAuthReachable && out.CloudCodeReachable
+	if !out.OK {
+		if out.OAuthError != "" {
+			out.Error = "OAuth: " + out.OAuthError
+		} else if out.CloudCodeError != "" {
+			out.Error = "CloudCode: " + out.CloudCodeError
+		} else {
+			out.Error = "Host SNI upstream probe failed"
+		}
+	}
+	p.hubLog.Info("proxy", "custom host SNI IP connectivity test completed", map[string]any{
+		"route":      summary,
+		"ok":         out.OK,
+		"latency_ms": out.LatencyMs,
+		"oauth_ok":   out.OAuthReachable,
+		"cloud_ok":   out.CloudCodeReachable,
+		"error":      out.Error,
 	})
 	return out
 }

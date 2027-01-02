@@ -3,7 +3,7 @@
 package netprobe
 
 import (
-	"net/url"
+	"os"
 	"strings"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/redact"
@@ -11,22 +11,53 @@ import (
 )
 
 func osSystemProxies() []Candidate {
+	var out []Candidate
+	seen := map[string]bool{}
+	add := func(label, rawURL, defScheme, source string) {
+		verified, scheme, needsAuth, alive := verifySystemProxyCandidate(rawURL, defScheme)
+		if !alive {
+			return
+		}
+		dk := canonicalCandidateDedupKey(verified)
+		if seen[dk] {
+			return
+		}
+		seen[dk] = true
+		if needsAuth && !strings.Contains(strings.ToLower(label), "auth") {
+			label += " [auth]"
+		}
+		out = append(out, Candidate{
+			Label:   label,
+			URL:     redact.ProxyURL(verified),
+			rawURL:  verified,
+			Scheme:  scheme,
+			Source:  source,
+			Running: true,
+		})
+	}
+
+	// Check environment variables first (consistent with Linux & macOS).
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
+		if val := strings.TrimSpace(os.Getenv(k)); val != "" {
+			add("Env Proxy ("+k+")", val, "http", "env")
+		}
+	}
+
 	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Internet Settings`, registry.QUERY_VALUE)
 	if err != nil {
-		return nil
+		return out
 	}
 	defer k.Close()
 
 	enabled, _, err := k.GetIntegerValue("ProxyEnable")
 	if err != nil || enabled == 0 {
-		return nil
+		return out
 	}
 	srv, _, err := k.GetStringValue("ProxyServer")
 	if err != nil || strings.TrimSpace(srv) == "" {
-		return nil
+		return out
 	}
 
-	var out []Candidate
 	for _, part := range strings.Split(srv, ";") {
 		part = strings.TrimSpace(part)
 		if part == "" {
@@ -37,25 +68,19 @@ func osSystemProxies() []Candidate {
 		if idx := strings.Index(part, "="); idx != -1 {
 			proto := strings.ToLower(strings.TrimSpace(part[:idx]))
 			hostPort = strings.TrimSpace(part[idx+1:])
-			if strings.HasPrefix(proto, "socks") {
+			switch {
+			case proto == "ftp":
+				continue
+			case strings.HasPrefix(proto, "socks"):
 				scheme = "socks5"
+			case proto == "http" || proto == "https":
+				scheme = "http"
+			default:
+				continue
 			}
 		}
-		if !strings.Contains(hostPort, "://") {
-			hostPort = scheme + "://" + hostPort
-		}
-		if u, err := url.Parse(hostPort); err == nil && isSelfRouterProxyURL(u) {
-			continue
-		}
-		safeURL := redact.ProxyURL(hostPort)
-		out = append(out, Candidate{
-			Label:   "Windows System Proxy (" + safeURL + ")",
-			URL:     safeURL,
-			rawURL:  hostPort,
-			Scheme:  scheme,
-			Source:  "wininet-registry",
-			Running: true,
-		})
+		safeLabel := redact.ProxyURL(hostPort)
+		add("Windows System Proxy ("+safeLabel+")", hostPort, scheme, "wininet-registry")
 	}
 	return out
 }

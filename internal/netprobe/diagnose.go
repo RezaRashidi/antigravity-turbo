@@ -181,7 +181,9 @@ func inspectPhysicalLAN() physicalNICInfo {
 
 func extractLoopbackProxyHostPort(rawProxy string) (string, bool) {
 	s := strings.TrimSpace(rawProxy)
-	if s == "" || s == "direct" || s == "auto" || s == "tun" {
+	low := strings.ToLower(s)
+	if s == "" || low == "direct" || low == "auto" || low == "tun" || low == "dns" || low == "hosts" ||
+		strings.HasPrefix(low, "dns://") || strings.HasPrefix(low, "hosts://") {
 		return "", false
 	}
 	if !strings.Contains(s, "://") {
@@ -349,6 +351,28 @@ func classifyConnectivity(in DiagInput, lanUp, wanUp bool, wanSrc string, expect
 
 	mode := strings.ToLower(strings.TrimSpace(in.Mode))
 	act := strings.ToLower(strings.TrimSpace(in.ActiveProxy))
+	if mode == "dns" || strings.HasPrefix(act, "dns://") {
+		res.State = DiagVPNTunnelDown
+		if in.Blocked403 {
+			res.SubReason = "dns_not_bypassed_403"
+			res.Summary = "Custom DNS did not bypass Google geo-block (HTTP 403) — check DNS IP table or switch preset"
+		} else {
+			res.SubReason = "dns_route_unreachable"
+			res.Summary = "Custom DNS route unreachable — verify DNS server/protocol or add Bootstrap IP"
+		}
+		return res
+	}
+	if mode == "hosts" || strings.HasPrefix(act, "hosts://") {
+		res.State = DiagVPNTunnelDown
+		if in.Blocked403 {
+			res.SubReason = "host_ip_blocked_403"
+			res.Summary = "Custom Host SNI IP returned HTTP 403 — switch SNI proxy IP"
+		} else {
+			res.SubReason = "host_ip_unreachable"
+			res.Summary = "Custom Host SNI IP unreachable — verify target IP accepts TLS on port 443"
+		}
+		return res
+	}
 	hasRemoteExplicit := act != "" && act != "direct" && act != "auto" && act != "tun" && !expectsLocalProxy
 	viaVPN := in.Report.TunActive || proxyOpen || hasRemoteExplicit || mode == "tun"
 	if viaVPN {

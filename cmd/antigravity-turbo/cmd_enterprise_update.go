@@ -63,7 +63,7 @@ func newEnterpriseUpdateCmd(dataDir *string) *cobra.Command {
 				hubOpts := hub.BuildUpdaterOptions(ctx)
 				_ = hub.Shutdown(context.Background())
 				// Use Hub's configured outbound proxy or custom DNS; if Hub is set to direct, still allow env HTTPS_PROXY/ALL_PROXY unless explicitly forced.
-				if (hubOpts.ProxyURL != "" && !strings.EqualFold(hubOpts.ProxyURL, "direct")) || len(hubOpts.DNSServers) > 0 {
+				if (hubOpts.ProxyURL != "" && !strings.EqualFold(hubOpts.ProxyURL, "direct")) || len(hubOpts.DNSServers) > 0 || strings.TrimSpace(hubOpts.HostIP) != "" || len(hubOpts.HostRules) > 0 {
 					opts = hubOpts
 				}
 			}
@@ -71,10 +71,15 @@ func newEnterpriseUpdateCmd(dataDir *string) *cobra.Command {
 				opts.ProxyURL = p
 				opts.DNSServers = nil
 				opts.DNSBootstrap = ""
+				opts.HostIP = ""
+				opts.HostRules = nil
 			}
 			routeDesc := redactProxyForLog(opts.ProxyURL)
 			if len(opts.DNSServers) > 0 && (opts.ProxyURL == "" || strings.EqualFold(opts.ProxyURL, "direct")) {
 				routeDesc = dnsresolve.Summary(opts.DNSServers)
+			} else if (strings.TrimSpace(opts.HostIP) != "" || len(opts.HostRules) > 0) && (opts.ProxyURL == "" || strings.EqualFold(opts.ProxyURL, "direct")) {
+				parsed, _ := dnsresolve.ParseHostRuleLines(opts.HostRules, false)
+				routeDesc = dnsresolve.HostsSummary(opts.HostIP, parsed)
 			}
 
 			if checkOnly {
