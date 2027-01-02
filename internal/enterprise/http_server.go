@@ -50,6 +50,7 @@ type Hub struct {
 	quota      *QuotaEngine
 	boost      *BoostEngine
 	audit      *AuditLogger
+	activity   *UserActivityTracker
 	upstream   UpstreamProvider
 	rateLimit  *MultiRateLimiter // admin auth & step-up
 	userRL     *MultiRateLimiter // user login & portal password/2FA
@@ -144,6 +145,7 @@ func NewHub(ctx context.Context, opts HubOptions) (*Hub, error) {
 		store:          store,
 		tokens:         NewTokenStore(store),
 		audit:          audit,
+		activity:       NewUserActivityTracker(store),
 		rateLimit:      NewMultiRateLimiter(),
 		userRL:         NewMultiRateLimiter(),
 		bearerRL:       NewMultiRateLimiter(),

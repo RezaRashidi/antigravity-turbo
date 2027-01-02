@@ -260,6 +260,12 @@ func (h *Hub) handleLogout(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			_ = h.store.DeleteSession(r.Context(), idHash)
+			if role == "user" {
+				clientIP := ExtractClientIP(r, cfg.TrustedProxyCIDRs)
+				h.activity.Record(r.Context(), UserActivityInput{
+					UserID: sess.PrincipalID, Username: sess.Username, EventType: "user_logout", Status: "ok", IP: clientIP, UserAgent: r.UserAgent(),
+				})
+			}
 		}
 		http.SetCookie(w, &http.Cookie{
 			Name:     name,

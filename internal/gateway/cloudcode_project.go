@@ -297,7 +297,7 @@ func (d *DaemonServer) handleGeminiNative(w http.ResponseWriter, r *http.Request
 	var acctRef AccountRef
 	var backups []AccountRef
 	if store != nil {
-		rec, _ := store.ResolveAccountForCascade(reqMeta.CascadeID, inferGRPCClientTarget(r))
+		rec, _ := d.resolveAccountForCascadeOrParent(store, reqMeta.CascadeID, env.parentCascadeID, inferGRPCClientTarget(r), env.cascadeFromBodyScan)
 		if rec != nil && rec.Provider == "enterprise_hub" {
 			writeJSONDaemon(w, http.StatusForbidden, map[string]any{
 				"error": map[string]any{"code": 403, "message": "direct gemini-native endpoint disabled while enterprise_hub is active"},

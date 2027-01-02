@@ -65,6 +65,11 @@ func (h *Hub) handleCloudCodeProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if isAllowedAuxiliaryCloudCodeRPC(p) {
+		h.serveAuxiliaryCloudCodeRPC(w, r, cfg, user, strings.TrimPrefix(p, "/enterprise"))
+		return
+	}
+
 	if h.tryServeSyntheticOrTelemetryRPC(w, r, cfg, user) {
 		return
 	}
@@ -116,6 +121,9 @@ func (h *Hub) serveCountTokensProxy(w http.ResponseWriter, r *http.Request, cfg 
 	}
 	effCfg := h.EffectiveConfigForUser(r.Context(), cfg, user)
 	if !IsModelAllowed(effCfg.Baseline, user, modelID) {
+		h.activity.RecordDebounced(r.Context(), "mod_deny:"+user.ID+":"+modelID, activityQuotaDenyDebounce, UserActivityInput{
+			UserID: user.ID, Username: user.Username, EventType: "user_model_denied", Status: "warn", Reason: "MODEL_NOT_ALLOWED", IP: ExtractClientIP(r, cfg.TrustedProxyCIDRs), Detail: map[string]any{"model": modelID},
+		})
 		writeGoogleError(w, http.StatusForbidden, "PERMISSION_DENIED", "MODEL_NOT_ALLOWED", fmt.Sprintf("Model %q is not enabled for your enterprise account.", modelID), modelID, time.Time{})
 		return
 	}
@@ -210,6 +218,9 @@ func (h *Hub) serveGenerateProxy(w http.ResponseWriter, r *http.Request, cfg Con
 
 	effCfg := h.EffectiveConfigForUser(r.Context(), cfg, user)
 	if !IsModelAllowed(effCfg.Baseline, user, modelID) {
+		h.activity.RecordDebounced(r.Context(), "mod_deny:"+user.ID+":"+modelID, activityQuotaDenyDebounce, UserActivityInput{
+			UserID: user.ID, Username: user.Username, EventType: "user_model_denied", Status: "warn", Reason: "MODEL_NOT_ALLOWED", IP: clientIP, DeviceInfo: tok.DeviceInfo, TokenPrefix: tok.TokenPrefix, Detail: map[string]any{"model": modelID},
+		})
 		writeGoogleError(w, http.StatusForbidden, "PERMISSION_DENIED", "MODEL_NOT_ALLOWED", fmt.Sprintf("Model %q is not enabled for your enterprise account.", modelID), modelID, time.Time{})
 		return
 	}
@@ -235,6 +246,9 @@ func (h *Hub) serveGenerateProxy(w http.ResponseWriter, r *http.Request, cfg Con
 		var denied *QuotaDeniedError
 		if errors.As(qErr, &denied) {
 			h.hubLog.Warn("quota", "user request denied by quota gate", map[string]any{"user": user.Username, "model": modelID, "reason": denied.Reason, "ip": clientIP})
+			h.activity.RecordDebounced(r.Context(), "q_deny:"+user.ID+":"+modelID+":"+denied.Reason, activityQuotaDenyDebounce, UserActivityInput{
+				UserID: user.ID, Username: user.Username, EventType: "user_quota_denied", Status: "warn", Reason: denied.Reason, IP: clientIP, DeviceInfo: tok.DeviceInfo, TokenPrefix: tok.TokenPrefix, Detail: map[string]any{"model": modelID, "window": denied.Window},
+			})
 			writeGoogleError(w, http.StatusTooManyRequests, "RESOURCE_EXHAUSTED", denied.Reason, denied.Message, modelID, denied.ResetAt)
 			return
 		}

@@ -98,6 +98,7 @@ test('admin_core parseRouteFromHash enforces strict allowlist and safe fallback'
         ['#usage', { tab: 'usage', usageSubTab: 'analytics' }],
         ['#usage/analytics', { tab: 'usage', usageSubTab: 'analytics' }],
         ['#usage/turns', { tab: 'usage', usageSubTab: 'turns' }],
+        ['#usage/activity', { tab: 'usage', usageSubTab: 'activity' }],
         ['#usage/audit', { tab: 'usage', usageSubTab: 'audit' }],
         ['#security', { tab: 'security', usageSubTab: 'analytics' }],
         ['#network', { tab: 'network', usageSubTab: 'analytics' }],
@@ -131,12 +132,14 @@ test('admin_core stopAllPollTimers clears logTimer, overviewPollTimer, and usage
     NS.state.logAutoRefresh = true;
     NS.state.overviewPollTimer = 151;
     NS.state.usagePollTimer = 202;
+    NS.state.activityPollTimer = 303;
     NS.stopAllPollTimers();
     assert.equal(NS.state.logTimer, null);
     assert.equal(NS.state.logAutoRefresh, false);
     assert.equal(NS.state.overviewPollTimer, null);
     assert.equal(NS.state.usagePollTimer, null);
-    assert.deepEqual(clearedTimers, [101, 151, 202]);
+    assert.equal(NS.state.activityPollTimer, null);
+    assert.deepEqual(clearedTimers, [101, 151, 202, 303]);
 });
 
 test('admin_core fetchUsageTurns guards overlapping calls and keeps silent errors out of global msg', async () => {
@@ -342,4 +345,121 @@ test('overview live streams in-place patch, bulk reset all quotas bar, and upstr
     assert.match(upText, /Google OAuth Client:/);
     assert.match(upText, /Not Configured/);
     assert.match(upText, /Save Encrypted to DB/);
+});
+
+test('user activity global subtab, per-user manage activity tab, and in-page updates notice', () => {
+    const { NS, sandbox } = loadAdminCore();
+    const webDir = path.join(__dirname, '..', 'internal', 'enterprise', 'web');
+    for (const f of ['admin_users_profiles.js', 'admin_ops_security.js', 'admin_user_activity.js', 'admin_updates.js']) {
+        vm.runInNewContext(fs.readFileSync(path.join(webDir, f), 'utf8'), sandbox, { filename: f });
+    }
+    const collectText = (n) => {
+        if (!n) return '';
+        let out = n.textContent || '';
+        for (const c of (n.children || [])) out += ' ' + collectText(c);
+        return out;
+    };
+
+    NS.state.authed = true;
+    NS.state.username = 'admin';
+    NS.state.users = [
+        { user: { id: 'u1', username: 'alice', status: 'active' }, quota: { quotas: [] }, active_streams: 0 },
+    ];
+    NS.state.activitySummary = { logins_24h: 7, failures_24h: 2, connects_24h: 3, unique_users_24h: 4, unique_ips_24h: 5 };
+    NS.state.activity = [
+        {
+            id: 1,
+            created_at: '2027-01-02T10:00:00Z',
+            user_id: 'u1',
+            username: 'alice',
+            event_type: 'user_login_failed',
+            status: 'error',
+            reason: 'invalid_password',
+            ip: '198.51.100.22',
+            device_info: 'Workstation',
+            token_prefix: '',
+            detail: '',
+        },
+        {
+            id: 2,
+            created_at: '2027-01-02T10:05:00Z',
+            user_id: 'u1',
+            username: 'alice',
+            event_type: 'client_connected',
+            status: 'warn',
+            reason: 'ip_changed',
+            ip: '203.0.113.10',
+            device_info: 'Laptop',
+            token_prefix: 'agy_tok1',
+            detail_json: '{"old_ip":"198.51.100.22","new_ip":"203.0.113.10"}',
+        },
+    ];
+    NS.state.activityTotal = 2;
+
+    // 1. Global Usage -> User Activity subtab
+    NS.state.tab = 'usage';
+    NS.state.usageSubTab = 'activity';
+    NS.render();
+    const actText = collectText(NS.app);
+    assert.match(actText, /User Activity/);
+    assert.match(actText, /Failures Only/);
+    assert.match(actText, /Login Failed/);
+    assert.match(actText, /Wrong password/);
+    assert.match(actText, /Client Connected/);
+    assert.match(actText, /Client IP changed/);
+    assert.match(actText, /198\.51\.100\.22 -> 203\.0\.113\.10/);
+    assert.match(actText, /Export CSV/);
+    assert.match(actText, /4 users/);
+
+    // 2. Per-user Users -> Manage -> Activity tab
+    NS.state.tab = 'users';
+    NS.state.expandedUser = { u1: 'manage' };
+    NS.state.manageUserTab = { u1: 'activity' };
+    NS.state.userActivity = { u1: NS.state.activity };
+    NS.render();
+    const userActText = collectText(NS.app);
+    assert.match(userActText, /Recent Activity for alice/);
+    assert.match(userActText, /Login Failed/);
+    assert.match(userActText, /203\.0\.113\.10/);
+
+    // 3. System & Updates in-page update available banner (and zero sidebar .ent-nav-dot)
+    NS.state.tab = 'updates';
+    NS.state.updateInfo = {
+        current_version: '4.1.64',
+        latest_version: '4.1.65',
+        update_available: true,
+        writable: false,
+        zero_downtime_capable: true,
+    };
+    NS.render();
+    const updText = collectText(NS.app);
+    assert.match(updText, /NEW RELEASE AVAILABLE/);
+    assert.match(updText, /v4\.1\.65/);
+    assert.match(updText, /ProtectSystem=strict/);
+    const hasNavDot = (n) => {
+        if (!n) return false;
+        if (String(n.className || '').includes('ent-nav-dot')) return true;
+        return (n.children || []).some(hasNavDot);
+    };
+    assert.equal(hasNavDot(NS.app), false, 'sidebar must not render unexplained ent-nav-dot');
+
+    // 4. Invite panel shows Close button both in row toggle and inside expanded invite panel, and closes cleanly
+    NS.state.tab = 'users';
+    NS.state.expandedUser = { u1: 'invite' };
+    NS.state.inviteLinks = { u1: { link: 'antigravity://enterprise/connect?server=https%3A%2F%2Fhub.example.org&code=inv123' } };
+    NS.render();
+    const invText = collectText(NS.app);
+    assert.match(invText, /24h Single-Use Invite Link for alice/);
+    const findButtonsByText = (n, txt, acc = []) => {
+        if (!n) return acc;
+        if (n.tagName === 'BUTTON' && n.textContent === txt) acc.push(n);
+        for (const c of (n.children || [])) findButtonsByText(c, txt, acc);
+        return acc;
+    };
+    const closeBtns = findButtonsByText(NS.app, 'Close');
+    assert.ok(closeBtns.length >= 2, `expected Close button on row toggle and inside invite panel, got ${closeBtns.length}`);
+    NS.app.children.length = 0;
+    closeBtns[closeBtns.length - 1].listeners.click();
+    assert.equal(NS.state.expandedUser.u1, '');
+    assert.doesNotMatch(collectText(NS.app), /24h Single-Use Invite Link for alice/);
 });

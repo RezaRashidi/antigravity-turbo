@@ -97,6 +97,23 @@
     },
     audit: [],
     auditTotal: 0,
+    activityFilters: {
+      user_id: '',
+      group: 'all',
+      ip: '',
+      from: '',
+      to: '',
+      q: '',
+      page: 1,
+      limit: 50,
+    },
+    activity: [],
+    activityTotal: 0,
+    activitySummary: {},
+    activityAutoRefresh: false,
+    activityPollTimer: null,
+    userActivity: {},
+    userActivityOnlyFail: {},
     templates: null,
     search: '',
     userSort: 'used_5h_desc',
@@ -157,7 +174,7 @@
   ];
 
   const VALID_TABS = new Set(NAV_ITEMS.map((item) => item[0]));
-  const VALID_USAGE_SUBTABS = new Set(['analytics', 'turns', 'audit']);
+  const VALID_USAGE_SUBTABS = new Set(['analytics', 'turns', 'activity', 'audit']);
 
   function parseRouteFromHash(rawHash) {
     const clean = String(rawHash || '').replace(/^#/, '').trim().toLowerCase();
@@ -253,12 +270,20 @@
     }
   }
 
+  function stopUserActivityTimer() {
+    if (state.activityPollTimer) {
+      clearInterval(state.activityPollTimer);
+      state.activityPollTimer = null;
+    }
+  }
+
   function stopAllPollTimers() {
     stopLogTimer();
     stopOverviewTimer();
     stopUsageTurnsTimer();
     stopUpdateTimer();
     stopNetLabTimer();
+    stopUserActivityTimer();
   }
 
   function turnRowKey(r) {
@@ -634,6 +659,40 @@
     }
   }
 
+  function buildUserActivityQueryParams(includePaging) {
+    const f = state.activityFilters;
+    const qs = new URLSearchParams();
+    if (f.user_id) qs.set('user_id', f.user_id);
+    if (f.group && f.group !== 'all') qs.set('group', f.group);
+    if (f.ip && f.ip.trim()) qs.set('ip', f.ip.trim());
+    if (f.from) qs.set('from', f.from);
+    if (f.to) qs.set('to', f.to);
+    if (f.q && f.q.trim()) qs.set('q', f.q.trim());
+    if (includePaging) {
+      qs.set('page', String(f.page || 1));
+      qs.set('limit', String(f.limit || 50));
+    }
+    return qs;
+  }
+
+  async function fetchUserActivity() {
+    const qs = buildUserActivityQueryParams(true);
+    const r = await api('/enterprise/api/admin/user-activity?' + qs.toString(), 'GET');
+    if (r.data && r.data.ok) {
+      state.activity = r.data.entries || [];
+      state.activityTotal = Number(r.data.total !== undefined ? r.data.total : state.activity.length);
+      state.activitySummary = r.data.summary || {};
+    }
+  }
+
+  async function fetchSingleUserActivity(userID) {
+    const qs = new URLSearchParams({ user_id: userID, page: '1', limit: '50' });
+    const r = await api('/enterprise/api/admin/user-activity?' + qs.toString(), 'GET');
+    if (r.data && r.data.ok) {
+      state.userActivity[userID] = r.data.entries || [];
+    }
+  }
+
   async function loadUserManageData(userID) {
     const [inv, tok] = await Promise.all([
       api('/enterprise/api/admin/users/' + userID + '/invites', 'GET'),
@@ -776,6 +835,7 @@
         jobs.push(api('/enterprise/api/admin/upstream', 'GET').then((r) => { if (r.data.ok) state.upstreamAccounts = r.data.accounts || []; }));
       }
       if (state.usageSubTab === 'turns') jobs.push(fetchUsageTurns());
+      else if (state.usageSubTab === 'activity') jobs.push(fetchUserActivity());
       else if (state.usageSubTab === 'audit') jobs.push(fetchAuditLog());
       else jobs.push(fetchUsageSummary());
       await Promise.all(jobs);
@@ -804,6 +864,8 @@
       NS.syncOverviewTimer();
     } else if (state.authed && state.tab === 'usage' && state.usageSubTab === 'turns' && NS.syncUsageTurnsTimer) {
       NS.syncUsageTurnsTimer();
+    } else if (state.authed && state.tab === 'usage' && state.usageSubTab === 'activity' && NS.syncUserActivityTimer) {
+      NS.syncUserActivityTimer();
     } else if (state.authed && state.tab === 'network' && NS.syncNetLabTimer) {
       NS.syncNetLabTimer();
     } else if (state.authed && state.tab === 'updates' && NS.syncUpdateTimer) {
@@ -811,6 +873,7 @@
     } else {
       stopOverviewTimer();
       stopUsageTurnsTimer();
+      stopUserActivityTimer();
       stopNetLabTimer();
       stopUpdateTimer();
     }
@@ -872,10 +935,6 @@
       return;
     }
 
-    const hasUpdateAvail = Boolean(
-      (state.updateInfo && state.updateInfo.update_available) ||
-      (state.overview && state.overview.server_update && state.overview.server_update.update_available)
-    );
     const curVerLabel = (state.updateInfo && state.updateInfo.current_version)
       || (state.overview && state.overview.server_update && state.overview.server_update.current_version)
       || '';
@@ -894,7 +953,6 @@
       },
     }, [
       el('span', { text: label }),
-      id === 'updates' && hasUpdateAvail ? el('span', { className: 'ent-nav-dot', title: 'Update available' }) : null,
     ])));
 
     const sidebar = el('aside', { className: 'ent-sidebar' }, [
@@ -1029,6 +1087,7 @@
     stopUsageTurnsTimer,
     stopUpdateTimer,
     stopNetLabTimer,
+    stopUserActivityTimer,
     stopAllPollTimers,
     turnRowKey,
     fetchUsageTurns,
@@ -1037,9 +1096,12 @@
     buildUserSetupMessage,
     buildUsageQueryParams,
     buildAuditQueryParams,
+    buildUserActivityQueryParams,
     fetchUsageSummary,
     fetchUsageTurns,
     fetchAuditLog,
+    fetchUserActivity,
+    fetchSingleUserActivity,
     loadUserManageData,
     fetchLogsOnly,
     loadTabData,

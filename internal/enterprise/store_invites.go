@@ -204,13 +204,13 @@ func (s *Store) RedeemInviteAtomic(ctx context.Context, rawCode, clientIP, devic
 	inv.ExpiresAt, _ = time.Parse(time.RFC3339, expS)
 	inv.CreatedAt, _ = time.Parse(time.RFC3339, creS)
 	if consNS.Valid && consNS.String != "" {
-		return nil, ErrInviteUsed
+		return &inv, ErrInviteUsed
 	}
 	if revNS.Valid && revNS.String != "" {
-		return nil, ErrInviteRevoked
+		return &inv, ErrInviteRevoked
 	}
 	if now.After(inv.ExpiresAt) {
-		return nil, ErrInviteExpired
+		return &inv, ErrInviteExpired
 	}
 
 	res, err := tx.ExecContext(ctx, `

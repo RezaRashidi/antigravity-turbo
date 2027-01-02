@@ -140,7 +140,7 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 	if strings.Contains(ua, "ide") || strings.Contains(ua, "agy/") || strings.Contains(ua, "jetbrains") {
 		clientTarget = "ide"
 	}
-	primaryRec, primaryEmail := store.ResolveAccountForCascade(reqMeta.CascadeID, clientTarget)
+	primaryRec, primaryEmail := d.resolveAccountForCascadeOrParent(store, reqMeta.CascadeID, env.parentCascadeID, clientTarget, env.cascadeFromBodyScan)
 	isBgUtility := isUtilityBackgroundRequest(r, reqMeta)
 	// Strict Cross-Provider Isolation: route enterprise_hub BEFORE subagent/background/distributed overrides
 	// so enterprise utility prompts (titles, summaries, commits) and subagents NEVER leak to personal accounts.

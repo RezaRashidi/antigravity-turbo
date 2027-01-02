@@ -163,6 +163,30 @@
         ])
       : null;
 
+    const updateExplainCard = updAvail
+      ? el('div', { className: 'ent-step-box ent-col', 'data-update-avail-banner': '1' }, [
+          el('div', { className: 'ent-row ent-between' }, [
+            el('div', { className: 'ent-row' }, [
+              el('span', { className: 'ent-badge warn', text: 'NEW RELEASE AVAILABLE' }),
+              el('strong', { text: `v${latVer} is available on GitHub Releases (currently running v${curVer})` }),
+            ]),
+            info.release_url ? el('a', { className: 'ent-btn sm secondary', href: info.release_url, target: '_blank', rel: 'noopener noreferrer', text: 'View Changelog' }) : null,
+          ]),
+          el('div', {
+            className: 'ent-muted ent-wrap-anywhere',
+            text: writable
+              ? 'A newer Antigravity Turbo binary has been published. Enter your admin password below and click "Upgrade to Latest Release" to download with SHA-256 verification and perform a zero-downtime handoff without disconnecting active chats.'
+              : 'A newer Antigravity Turbo binary has been published, but this systemd unit runs in a read-only sandbox (ProtectSystem=strict). Run the zero-downtime SSH update command shown below on the server to upgrade safely.',
+          }),
+        ])
+      : el('div', { className: 'ent-manage-sec ent-row ent-between', 'data-update-uptodate-banner': '1' }, [
+          el('div', { className: 'ent-row' }, [
+            el('span', { className: 'ent-badge ok', text: 'UP TO DATE' }),
+            el('span', { className: 'ent-muted', text: `Server binary v${curVer} matches the latest checked GitHub release (v${latVer}).` }),
+          ]),
+          info.check_error ? el('span', { className: 'ent-badge warn', text: 'Last check warning: ' + info.check_error }) : null,
+        ]);
+
     return el('div', {}, [
       el('div', { className: 'ent-page-hdr' }, [
         el('div', { className: 'ent-row' }, [
@@ -197,6 +221,7 @@
         ]),
       ]),
       el('div', { className: 'ent-card ent-col' }, [
+        updateExplainCard,
         stats,
         el('div', { className: 'ent-muted ent-wrap-anywhere', text: `Executable: ${info.binary_path || '-'} · Downloads route through Enterprise outbound proxy with mandatory SHA-256 + binary magic verification, pre-swap smoke test, and automatic rollback if the new worker fails readiness.` }),
         sandboxNotice,

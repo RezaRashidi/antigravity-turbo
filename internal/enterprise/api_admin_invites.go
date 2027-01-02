@@ -114,6 +114,9 @@ func (h *Hub) handleInviteRedeem(w http.ResponseWriter, r *http.Request) {
 	clientIP := ExtractClientIP(r, cfg.TrustedProxyCIDRs)
 	rlKey := "inv_ip:" + RateLimitIPKey(clientIP)
 	if ok, retry := h.inviteRL.CheckAllowed(rlKey); !ok {
+		h.activity.RecordDebounced(r.Context(), "inv_rl:"+clientIP, activityFailureDebounce, UserActivityInput{
+			EventType: "invite_redeem_failed", Status: "error", Reason: "too_many_attempts", IP: clientIP, UserAgent: r.UserAgent(),
+		})
 		w.Header().Set("Retry-After", fmt.Sprintf("%d", int(retry.Seconds())+1))
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too_many_attempts"})
 		return
@@ -129,20 +132,39 @@ func (h *Hub) handleInviteRedeem(w http.ResponseWriter, r *http.Request) {
 	}
 	inv, err := h.store.RedeemInviteAtomic(r.Context(), in.InviteCode, clientIP, in.DeviceInfo)
 	if err != nil {
+		var failUID, failUname, failPfx string
+		if inv != nil {
+			failUID = inv.UserID
+			failPfx = inv.CodePrefix
+			if uInfo, uErr := h.store.GetUserByID(r.Context(), inv.UserID); uErr == nil && uInfo != nil {
+				failUname = uInfo.Username
+			}
+		} else {
+			failPfx = safeTokenPrefix(in.InviteCode)
+		}
 		switch {
 		case errors.Is(err, ErrInviteExpired):
+			h.activity.Record(r.Context(), UserActivityInput{
+				UserID: failUID, Username: failUname, EventType: "invite_redeem_failed", Status: "error", Reason: "invite_expired", IP: clientIP, DeviceInfo: in.DeviceInfo, TokenPrefix: failPfx, UserAgent: r.UserAgent(),
+			})
 			writeJSON(w, http.StatusGone, map[string]any{
 				"error":   ErrInviteExpired.Error(),
 				"message": "Invite link expired (24-hour validity). Ask your administrator for a new invite link.",
 			})
 			return
 		case errors.Is(err, ErrInviteUsed):
+			h.activity.Record(r.Context(), UserActivityInput{
+				UserID: failUID, Username: failUname, EventType: "invite_redeem_failed", Status: "error", Reason: "invite_used", IP: clientIP, DeviceInfo: in.DeviceInfo, TokenPrefix: failPfx, UserAgent: r.UserAgent(),
+			})
 			writeJSON(w, http.StatusGone, map[string]any{
 				"error":   ErrInviteUsed.Error(),
 				"message": "Invite link was already used. Ask your administrator for a new invite link.",
 			})
 			return
 		case errors.Is(err, ErrInviteRevoked):
+			h.activity.Record(r.Context(), UserActivityInput{
+				UserID: failUID, Username: failUname, EventType: "invite_redeem_failed", Status: "error", Reason: "invite_revoked", IP: clientIP, DeviceInfo: in.DeviceInfo, TokenPrefix: failPfx, UserAgent: r.UserAgent(),
+			})
 			writeJSON(w, http.StatusGone, map[string]any{
 				"error":   ErrInviteRevoked.Error(),
 				"message": "Invite link was revoked by your administrator.",
@@ -150,6 +172,9 @@ func (h *Hub) handleInviteRedeem(w http.ResponseWriter, r *http.Request) {
 			return
 		default:
 			h.inviteRL.RecordFailure(rlKey)
+			h.activity.RecordDebounced(r.Context(), "inv_bad:"+clientIP+":"+failPfx, activityFailureDebounce, UserActivityInput{
+				UserID: failUID, Username: failUname, EventType: "invite_redeem_failed", Status: "error", Reason: "invalid_invite_code", IP: clientIP, DeviceInfo: in.DeviceInfo, TokenPrefix: failPfx, UserAgent: r.UserAgent(),
+			})
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid_invite_code"})
 			return
 		}
@@ -157,10 +182,20 @@ func (h *Hub) handleInviteRedeem(w http.ResponseWriter, r *http.Request) {
 
 	u, err := h.store.GetUserByID(r.Context(), inv.UserID)
 	if err != nil || u.Status != "active" {
+		uname := ""
+		if u != nil {
+			uname = u.Username
+		}
+		h.activity.Record(r.Context(), UserActivityInput{
+			UserID: inv.UserID, Username: uname, EventType: "invite_redeem_failed", Status: "error", Reason: "account_suspended", IP: clientIP, DeviceInfo: in.DeviceInfo, TokenPrefix: inv.CodePrefix, UserAgent: r.UserAgent(),
+		})
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "account_suspended"})
 		return
 	}
 	if len(u.AllowedCIDRs) > 0 && !IPInCIDRs(clientIP, u.AllowedCIDRs) {
+		h.activity.Record(r.Context(), UserActivityInput{
+			UserID: u.ID, Username: u.Username, EventType: "invite_redeem_failed", Status: "error", Reason: "ip_not_allowed", IP: clientIP, DeviceInfo: in.DeviceInfo, TokenPrefix: inv.CodePrefix, UserAgent: r.UserAgent(),
+		})
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "ip_not_allowed"})
 		return
 	}
@@ -174,12 +209,18 @@ func (h *Hub) handleInviteRedeem(w http.ResponseWriter, r *http.Request) {
 	}
 	rawTok, tok, err := h.tokens.IssueToken(r.Context(), u.ID, lbl, in.DeviceInfo, ttl)
 	if err != nil {
+		h.activity.Record(r.Context(), UserActivityInput{
+			UserID: u.ID, Username: u.Username, EventType: "invite_redeem_failed", Status: "error", Reason: "max_tokens_reached", IP: clientIP, DeviceInfo: in.DeviceInfo, TokenPrefix: inv.CodePrefix, UserAgent: r.UserAgent(), Detail: map[string]any{"error": err.Error()},
+		})
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
 		return
 	}
 	h.store.SetInviteIssuedToken(r.Context(), inv.ID, tok.ID)
 	_ = h.audit.Append(r.Context(), u.Username, "invite_redeem", u.Username, clientIP, map[string]any{
 		"invite_id": inv.ID, "token_prefix": tok.TokenPrefix, "device": in.DeviceInfo,
+	})
+	h.activity.Record(r.Context(), UserActivityInput{
+		UserID: u.ID, Username: u.Username, EventType: "invite_redeem", Status: "ok", IP: clientIP, DeviceInfo: in.DeviceInfo, TokenPrefix: tok.TokenPrefix, UserAgent: r.UserAgent(), Detail: map[string]any{"label": lbl, "invite_id": inv.ID},
 	})
 
 	upModels, _ := h.modelCache.Get(r.Context(), h.upstream, cfg.UpstreamAccounts)

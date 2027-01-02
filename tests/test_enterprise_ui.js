@@ -164,7 +164,7 @@ function loadAdminBundle(fetchImpl) {
         Promise,
     };
 
-    for (const mod of ['admin_core.js', 'admin_overview_upstream.js', 'admin_users_profiles.js', 'admin_ops_security.js']) {
+    for (const mod of ['admin_core.js', 'admin_overview_upstream.js', 'admin_users_profiles.js', 'admin_user_activity.js', 'admin_ops_security.js', 'admin_updates.js']) {
         const code = fs.readFileSync(path.join(ENT_WEB_DIR, mod), 'utf8');
         vm.runInNewContext(code, ctx);
     }
@@ -249,6 +249,7 @@ describe('Enterprise Web UI & Antigravity Patch UI Hardening', () => {
             'admin_overview_upstream.js',
             'admin_users_profiles.js',
             'admin_ops_security.js',
+            'admin_user_activity.js',
             'admin_netlab.js',
             'admin_updates.js',
             'portal.js',
@@ -385,9 +386,26 @@ describe('Enterprise Web UI & Antigravity Patch UI Hardening', () => {
         };
         ns.render();
         const segBtns = appEl.querySelectorAll('.ent-seg-btn').map((b) => b.textContent);
-        assert.deepEqual(segBtns, ['Usage Analytics', 'Request Ledger (Turns)', 'Audit Log']);
+        assert.deepEqual(segBtns, ['Usage Analytics', 'Request Ledger (Turns)', 'User Activity', 'Audit Log']);
         assert.ok(appEl.querySelector('.ent-chart-svg'), 'Usage Analytics must render CSP-safe SVG timeline chart');
         assert.ok(appEl.textContent.includes('Ultra Quota Burn Correlation'), 'Usage Analytics must render Ultra Quota Burn Correlation card');
+
+        // 4b. User Activity sub-tab and in-page System & Updates notice (no sidebar dot)
+        ns.state.usageSubTab = 'activity';
+        ns.state.activitySummary = { logins_24h: 3, connects_24h: 2, failures_24h: 1, unique_users_24h: 2, unique_ips_24h: 2 };
+        ns.state.activity = [
+            { id: 1, user_id: 'u1', username: 'alice', event_type: 'user_login_failed', status: 'error', reason: 'invalid_password', ip: '198.51.100.10', created_at: '2026-01-02T10:00:00Z' },
+        ];
+        ns.render();
+        assert.ok(appEl.textContent.includes('User Login, Connection & Failure Log'), 'User Activity sub-tab must render');
+        assert.ok(appEl.textContent.includes('Wrong password'), 'User Activity must translate failure reasons');
+
+        ns.state.tab = 'updates';
+        ns.state.updateInfo = { current_version: '4.1.63', latest_version: '4.1.65', update_available: true, writable: false };
+        ns.render();
+        assert.equal(appEl.querySelectorAll('.ent-nav-dot').length, 0, 'Sidebar must not render unexplained update dot');
+        assert.ok(appEl.textContent.includes('NEW RELEASE AVAILABLE'), 'System & Updates page must explain available release clearly inside page');
+        assert.ok(appEl.textContent.includes('v4.1.65 is available on GitHub Releases'), 'System & Updates banner must compare latest vs running version');
 
         // 5. Security tab renders Session & Reset Policy controls
         ns.state.tab = 'security';

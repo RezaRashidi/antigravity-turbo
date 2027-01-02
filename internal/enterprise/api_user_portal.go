@@ -36,6 +36,9 @@ func (h *Hub) handleUserLogin(w http.ResponseWriter, r *http.Request) {
 	ipKey := "usr_ip:" + ipBucket
 	ipUserKey := "usr_ipuser:" + ipBucket + ":" + uname
 	if ok, retry := h.userRL.CheckAllowed(ipKey, ipUserKey); !ok {
+		h.activity.RecordDebounced(r.Context(), "login_rl:"+clientIP+":"+uname, activityFailureDebounce, UserActivityInput{
+			Username: uname, EventType: "user_login_failed", Status: "error", Reason: "too_many_attempts", IP: clientIP, DeviceInfo: in.DeviceInfo, UserAgent: r.UserAgent(),
+		})
 		w.Header().Set("Retry-After", fmt.Sprintf("%d", int(retry.Seconds())+1))
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too_many_attempts"})
 		return
@@ -52,12 +55,18 @@ func (h *Hub) handleUserLogin(w http.ResponseWriter, r *http.Request) {
 		if h.userRL.RecordFailure(ipKey) {
 			_ = h.audit.Append(r.Context(), uname, "user_login_lockout", uname, clientIP, nil)
 		}
+		h.activity.RecordDebounced(r.Context(), "login_unk:"+clientIP+":"+uname, activityFailureDebounce, UserActivityInput{
+			Username: uname, EventType: "user_login_failed", Status: "error", Reason: "unknown_user", IP: clientIP, DeviceInfo: in.DeviceInfo, UserAgent: r.UserAgent(),
+		})
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid_credentials"})
 		return
 	}
 	// Enforce IP allowlist BEFORE password check to avoid password-validity oracle from disallowed IPs.
 	if len(u.AllowedCIDRs) > 0 && !IPInCIDRs(clientIP, u.AllowedCIDRs) {
 		h.userRL.RecordFailure(ipKey)
+		h.activity.RecordDebounced(r.Context(), "login_cidr:"+u.ID+":"+clientIP, activityFailureDebounce, UserActivityInput{
+			UserID: u.ID, Username: u.Username, EventType: "user_login_failed", Status: "error", Reason: "ip_not_allowed", IP: clientIP, DeviceInfo: in.DeviceInfo, UserAgent: r.UserAgent(),
+		})
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid_credentials"})
 		return
 	}
@@ -71,6 +80,13 @@ func (h *Hub) handleUserLogin(w http.ResponseWriter, r *http.Request) {
 		if h.userRL.RecordFailure(ipKey, ipUserKey) {
 			_ = h.audit.Append(r.Context(), uname, "user_login_lockout", uname, clientIP, nil)
 		}
+		rsn := "invalid_password"
+		if u.Status != "active" {
+			rsn = "account_suspended"
+		}
+		h.activity.RecordDebounced(r.Context(), "login_pw:"+u.ID+":"+clientIP+":"+rsn, activityFailureDebounce, UserActivityInput{
+			UserID: u.ID, Username: u.Username, EventType: "user_login_failed", Status: "error", Reason: rsn, IP: clientIP, DeviceInfo: in.DeviceInfo, UserAgent: r.UserAgent(),
+		})
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid_credentials"})
 		return
 	}
@@ -88,6 +104,9 @@ func (h *Hub) handleUserLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		if !valid {
 			h.userRL.RecordFailure(ipKey, ipUserKey)
+			h.activity.RecordDebounced(r.Context(), "login_totp:"+u.ID+":"+clientIP, activityFailureDebounce, UserActivityInput{
+				UserID: u.ID, Username: u.Username, EventType: "user_login_failed", Status: "error", Reason: "invalid_totp", IP: clientIP, DeviceInfo: in.DeviceInfo, UserAgent: r.UserAgent(),
+			})
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid_credentials"})
 			return
 		}
@@ -97,10 +116,16 @@ func (h *Hub) handleUserLogin(w http.ResponseWriter, r *http.Request) {
 
 	if in.IssueToken {
 		if u.MustChangePassword {
+			h.activity.Record(r.Context(), UserActivityInput{
+				UserID: u.ID, Username: u.Username, EventType: "user_login_failed", Status: "warn", Reason: "password_change_required", IP: clientIP, DeviceInfo: in.DeviceInfo, UserAgent: r.UserAgent(),
+			})
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "password_change_required"})
 			return
 		}
 		if cfg.Baseline.RequireUser2FA && !u.TOTPEnabled {
+			h.activity.Record(r.Context(), UserActivityInput{
+				UserID: u.ID, Username: u.Username, EventType: "user_login_failed", Status: "warn", Reason: "totp_setup_required", IP: clientIP, DeviceInfo: in.DeviceInfo, UserAgent: r.UserAgent(),
+			})
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "totp_setup_required"})
 			return
 		}
@@ -124,12 +149,18 @@ func (h *Hub) handleUserLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		rawTok, tok, tErr := h.tokens.IssueToken(r.Context(), u.ID, lbl, in.DeviceInfo, cfg.Baseline.DefaultTokenTTLDays)
 		if tErr != nil {
+			h.activity.Record(r.Context(), UserActivityInput{
+				UserID: u.ID, Username: u.Username, EventType: "user_login_failed", Status: "error", Reason: "max_tokens_reached", IP: clientIP, DeviceInfo: in.DeviceInfo, UserAgent: r.UserAgent(), Detail: map[string]any{"error": tErr.Error()},
+			})
 			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": tErr.Error()})
 			return
 		}
 		resp["token"] = rawTok
 		resp["token_meta"] = tok
 		_ = h.audit.Append(r.Context(), u.Username, "client_token_login", u.Username, clientIP, map[string]any{"token_prefix": tok.TokenPrefix})
+		h.activity.Record(r.Context(), UserActivityInput{
+			UserID: u.ID, Username: u.Username, EventType: "client_token_login", Status: "ok", IP: clientIP, DeviceInfo: in.DeviceInfo, TokenPrefix: tok.TokenPrefix, UserAgent: r.UserAgent(), Detail: map[string]any{"label": lbl},
+		})
 	} else {
 		csrf, sErr := h.issueBrowserSession(w, r, "user", u.ID, u.Username, clientIP, userSessionMaxTTL)
 		if sErr != nil {
@@ -137,6 +168,9 @@ func (h *Hub) handleUserLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		resp["csrf_token"] = csrf
+		h.activity.Record(r.Context(), UserActivityInput{
+			UserID: u.ID, Username: u.Username, EventType: "user_login", Status: "ok", IP: clientIP, UserAgent: r.UserAgent(),
+		})
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -232,6 +266,7 @@ func (h *Hub) handleMeTokenItem(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = h.tokens.RevokeToken(r.Context(), tokenID)
 	_ = h.audit.Append(r.Context(), u.Username, "self_token_revoke", u.Username, clientIP, map[string]any{"token_id": tokenID})
+	h.activity.Record(r.Context(), UserActivityInput{UserID: u.ID, Username: u.Username, EventType: "token_revoked", Status: "warn", Reason: "self_revoke", IP: clientIP, UserAgent: r.UserAgent()})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -293,6 +328,7 @@ func (h *Hub) handleMePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = h.tokens.RevokeAllUserTokens(r.Context(), u.ID)
 	_ = h.audit.Append(r.Context(), u.Username, "self_password_change", u.Username, clientIP, nil)
+	h.activity.Record(r.Context(), UserActivityInput{UserID: u.ID, Username: u.Username, EventType: "password_changed", Status: "ok", IP: clientIP, UserAgent: r.UserAgent()})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -417,5 +453,6 @@ func (h *Hub) handleMeTOTPEnable(w http.ResponseWriter, r *http.Request) {
 	h.pendingUser2FAMu.Unlock()
 
 	_ = h.audit.Append(r.Context(), u.Username, "self_totp_enabled", u.Username, clientIP, nil)
+	h.activity.Record(r.Context(), UserActivityInput{UserID: u.ID, Username: u.Username, EventType: "totp_enabled", Status: "ok", IP: clientIP, UserAgent: r.UserAgent()})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

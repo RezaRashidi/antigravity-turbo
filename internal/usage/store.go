@@ -77,6 +77,17 @@ func isValidCascadeID(cid string) bool {
 	return cid != "" && cid != "." && cid != ".." && !strings.ContainsAny(cid, "/\\")
 }
 
+// ParentCascadeID returns the known parent conversation ID for a child subagent cascadeId, if any.
+func (s *Store) ParentCascadeID(subID string) string {
+	subID = strings.TrimSpace(subID)
+	if s == nil || subID == "" {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.TrimSpace(s.parentOf[subID])
+}
+
 // RecordTurn records a completed request turn in memory (bounded to 200) and appends one JSONL line.
 func (s *Store) RecordTurn(rec TurnRecord) {
 	if rec.TS == 0 {

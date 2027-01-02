@@ -397,7 +397,7 @@
     const actions = el('div', { className: 'ent-row' }, [
       el('button', {
         className: 'ent-btn sm' + (mode === 'invite' ? '' : ' secondary'),
-        text: 'Invite (24h)',
+        text: mode === 'invite' ? 'Close' : 'Invite (24h)',
         onClick: async () => {
           if (mode === 'invite') {
             state.expandedUser[u.id] = '';
@@ -489,7 +489,17 @@
           el('div', { className: 'ent-inline-panel ent-col' }, [
             el('div', { className: 'ent-row ent-between' }, [
               el('strong', { text: `24h Single-Use Invite Link for ${u.username}` }),
-              el('span', { className: 'ent-badge warn', text: 'Valid 24h · Single-use only' }),
+              el('div', { className: 'ent-row' }, [
+                el('span', { className: 'ent-badge warn', text: 'Valid 24h · Single-use only' }),
+                el('button', {
+                  className: 'ent-btn sm secondary',
+                  text: 'Close',
+                  onClick: () => {
+                    state.expandedUser[u.id] = '';
+                    render();
+                  },
+                }),
+              ]),
             ]),
             inv && cLink ? el('div', { className: 'ent-row' }, [
               el('input', {
@@ -586,11 +596,19 @@
       ['profile', 'Profile & Limits'],
       ['quota', 'Quota & Reset'],
       ['invites', 'Invites & Devices'],
+      ['activity', 'Activity'],
       ['security', 'Security'],
     ].map(([tid, tlbl]) => el('button', {
       className: 'ent-seg-btn' + (activeTab === tid ? ' active' : ''),
       text: tlbl,
-      onClick: () => { state.manageUserTab[u.id] = tid; render(); },
+      onClick: async () => {
+        state.manageUserTab[u.id] = tid;
+        render();
+        if (tid === 'activity' && NS.fetchSingleUserActivity) {
+          await NS.fetchSingleUserActivity(u.id);
+          render();
+        }
+      },
     })));
 
     let tabBody = null;
@@ -865,6 +883,10 @@
           ]),
         ]),
       ]);
+    } else if (activeTab === 'activity') {
+      tabBody = NS.renderSingleUserActivityTab
+        ? NS.renderSingleUserActivityTab(u)
+        : el('div', { className: 'ent-muted', text: 'Activity view unavailable.' });
     } else {
       // Tab 4: Security (Clean isolated cards, NO admin password prompt on Delete User)
       const resetPwIn = el('input', { className: 'ent-input ent-full', type: 'password', placeholder: `New password for ${u.username} (12+ chars)`, autocomplete: 'new-password' });

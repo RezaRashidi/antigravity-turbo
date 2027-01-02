@@ -231,6 +231,9 @@ func (h *Hub) handleAdminUserCRUD(w http.ResponseWriter, r *http.Request, sess *
 			if in.RevokeOnSuspend == nil || *in.RevokeOnSuspend {
 				_ = h.tokens.RevokeAllUserTokens(r.Context(), cur.ID)
 			}
+			h.activity.Record(r.Context(), UserActivityInput{
+				UserID: cur.ID, Username: cur.Username, EventType: "user_suspended", Status: "warn", Reason: "admin_suspended", IP: clientIP, Detail: map[string]any{"by": sess.Username, "killed_streams": killed},
+			})
 		}
 		_ = h.audit.Append(r.Context(), sess.Username, "user_update", cur.Username, clientIP, map[string]any{"status": cur.Status, "killed_streams": killed})
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user": cur, "killed_streams": killed})

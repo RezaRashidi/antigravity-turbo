@@ -184,6 +184,20 @@ func runMigrations(ctx context.Context, db *sql.DB) error {
 			model_mix_json TEXT NOT NULL DEFAULT '{}',
 			recorded_at TEXT NOT NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS enterprise_user_activity_log (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			user_id TEXT NOT NULL DEFAULT '',
+			username TEXT NOT NULL DEFAULT '',
+			event_type TEXT NOT NULL,
+			status TEXT NOT NULL DEFAULT 'ok',
+			reason TEXT NOT NULL DEFAULT '',
+			ip TEXT NOT NULL DEFAULT '',
+			device_info TEXT NOT NULL DEFAULT '',
+			token_prefix TEXT NOT NULL DEFAULT '',
+			user_agent TEXT NOT NULL DEFAULT '',
+			detail_json TEXT NOT NULL DEFAULT '{}',
+			created_at TEXT NOT NULL
+		);`,
 		`CREATE INDEX IF NOT EXISTS idx_tokens_hash ON enterprise_tokens(token_hash);`,
 		`CREATE INDEX IF NOT EXISTS idx_tokens_user ON enterprise_tokens(user_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_invites_hash ON enterprise_invites(code_hash);`,
@@ -197,6 +211,10 @@ func runMigrations(ctx context.Context, db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_adj_user_win ON enterprise_quota_adjustments(user_id, window, expires_at, revoked_at);`,
 		`CREATE INDEX IF NOT EXISTS idx_sessions_exp ON enterprise_sessions(expires_at);`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_time ON enterprise_audit_log(created_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_uact_time ON enterprise_user_activity_log(created_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_uact_user_time ON enterprise_user_activity_log(user_id, created_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_uact_status_time ON enterprise_user_activity_log(status, created_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_uact_event_time ON enterprise_user_activity_log(event_type, created_at DESC);`,
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {

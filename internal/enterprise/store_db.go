@@ -221,6 +221,9 @@ func (s *Store) PruneRetention(ctx context.Context, retentionDays int) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM enterprise_usage_ledger WHERE created_at < ?`, cutoff); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM enterprise_user_activity_log WHERE created_at < ?`, cutoff); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM enterprise_sessions WHERE expires_at < ?`, now.Format(time.RFC3339)); err != nil {
 		return err
 	}

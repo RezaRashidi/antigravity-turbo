@@ -24,6 +24,9 @@ func (h *Hub) authenticateBearer(w http.ResponseWriter, r *http.Request) (*User,
 	clientIP := ExtractClientIP(r, cfg.TrustedProxyCIDRs)
 	tokIPKey := "tok_ip:" + RateLimitIPKey(clientIP)
 	if ok, rem := h.bearerRL.CheckAllowed(tokIPKey); !ok {
+		h.activity.RecordDebounced(r.Context(), "bearer_rl:"+clientIP, activityAuthFailDebounce, UserActivityInput{
+			EventType: "client_auth_failed", Status: "error", Reason: "rate_limited", IP: clientIP, UserAgent: r.UserAgent(),
+		})
 		writeGoogleError(w, http.StatusTooManyRequests, "RESOURCE_EXHAUSTED", "RATE_LIMITED", "Too many invalid token attempts.", "", time.Now().UTC().Add(rem))
 		return nil, nil, clientIP, false
 	}
@@ -36,21 +39,34 @@ func (h *Hub) authenticateBearer(w http.ResponseWriter, r *http.Request) (*User,
 	rawTok := strings.TrimSpace(strings.TrimPrefix(authHdr, "Bearer "))
 	user, tok, anomaly, err := h.tokens.Authenticate(r.Context(), rawTok, clientIP)
 	if err != nil {
+		pfx := safeTokenPrefix(rawTok)
 		if errors.Is(err, ErrUserSuspended) {
+			h.activity.RecordDebounced(r.Context(), "bearer_susp:"+clientIP+":"+pfx, activityAuthFailDebounce, UserActivityInput{
+				EventType: "client_auth_failed", Status: "error", Reason: "account_suspended", IP: clientIP, TokenPrefix: pfx, UserAgent: r.UserAgent(),
+			})
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "account_suspended"})
 			return nil, nil, clientIP, false
 		}
 		h.bearerRL.RecordFailure(tokIPKey)
+		h.activity.RecordDebounced(r.Context(), "bearer_inv:"+clientIP+":"+pfx, activityAuthFailDebounce, UserActivityInput{
+			EventType: "client_auth_failed", Status: "error", Reason: "invalid_or_revoked_token", IP: clientIP, TokenPrefix: pfx, UserAgent: r.UserAgent(),
+		})
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid_or_revoked_token"})
 		return nil, nil, clientIP, false
 	}
 	if len(user.AllowedCIDRs) > 0 && !IPInCIDRs(clientIP, user.AllowedCIDRs) {
 		_ = h.audit.Append(r.Context(), user.Username, "ip_cidr_denied", user.Username, clientIP, map[string]any{"token_prefix": tok.TokenPrefix})
+		h.activity.RecordDebounced(r.Context(), "bearer_cidr:"+user.ID+":"+clientIP, activityAuthFailDebounce, UserActivityInput{
+			UserID: user.ID, Username: user.Username, EventType: "client_auth_failed", Status: "error", Reason: "ip_not_allowed", IP: clientIP, DeviceInfo: tok.DeviceInfo, TokenPrefix: tok.TokenPrefix, UserAgent: r.UserAgent(),
+		})
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "ip_not_allowed"})
 		return nil, nil, clientIP, false
 	}
 	if cfg.MaxTokenSubnets > 0 && h.tokens.ActiveSubnetCount(tok.TokenHash) > cfg.MaxTokenSubnets {
 		_ = h.audit.Append(r.Context(), user.Username, "token_subnet_blocked", user.Username, clientIP, map[string]any{"token_prefix": tok.TokenPrefix, "limit": cfg.MaxTokenSubnets})
+		h.activity.RecordDebounced(r.Context(), "bearer_sub:"+user.ID+":"+tok.ID, activityAuthFailDebounce, UserActivityInput{
+			UserID: user.ID, Username: user.Username, EventType: "client_auth_failed", Status: "error", Reason: "subnet_limit_hit", IP: clientIP, DeviceInfo: tok.DeviceInfo, TokenPrefix: tok.TokenPrefix, UserAgent: r.UserAgent(), Detail: map[string]any{"limit": cfg.MaxTokenSubnets},
+		})
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": ErrSubnetLimitHit.Error()})
 		return nil, nil, clientIP, false
 	}
@@ -58,8 +74,12 @@ func (h *Hub) authenticateBearer(w http.ResponseWriter, r *http.Request) (*User,
 		_ = h.audit.Append(r.Context(), user.Username, "token_multi_ip_anomaly", user.Username, clientIP, map[string]any{
 			"token_id": tok.ID, "token_prefix": tok.TokenPrefix,
 		})
+		h.activity.RecordDebounced(r.Context(), "bearer_anom:"+tok.ID+":"+clientIP, activityAuthFailDebounce, UserActivityInput{
+			UserID: user.ID, Username: user.Username, EventType: "token_multi_ip_anomaly", Status: "warn", Reason: "multi_ip_anomaly", IP: clientIP, DeviceInfo: tok.DeviceInfo, TokenPrefix: tok.TokenPrefix, UserAgent: r.UserAgent(),
+		})
 		h.audit.SendSecurityWebhook(cfg.WebhookAlertURL, "token_multi_ip_anomaly", fmt.Sprintf("user=%s prefix=%s ip=%s", user.Username, tok.TokenPrefix, clientIP))
 	}
+	h.activity.TrackClientConnection(r.Context(), user, tok, clientIP, r.UserAgent())
 	h.batcher.EnqueueTokenTouch(tok.ID, clientIP, time.Now().UTC())
 	return user, tok, clientIP, true
 }

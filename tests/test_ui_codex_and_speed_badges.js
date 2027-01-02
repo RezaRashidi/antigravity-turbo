@@ -277,9 +277,9 @@ test('multi-account pickRowQuotaDisplay and buildRowQuotaWidgetEl render aligned
         ctx
     );
 
-    const in2h15m = new Date(Date.now() + (2 * 60 + 16) * 60 * 1000).toISOString();
+    const in2h15m = new Date(Date.now() + (2 * 60 + 15) * 60 * 1000 + 30000).toISOString();
     const in4d6h = new Date(Date.now() + (4 * 24 + 6) * 3600 * 1000 + 120000).toISOString();
-    const in18h30m = new Date(Date.now() + (18 * 60 + 31) * 60 * 1000).toISOString();
+    const in18h30m = new Date(Date.now() + (18 * 60 + 30) * 60 * 1000 + 30000).toISOString();
 
     const paidClaudeOnly = ctx.__pickRowQuotaDisplay({
         provider: 'google_oauth',

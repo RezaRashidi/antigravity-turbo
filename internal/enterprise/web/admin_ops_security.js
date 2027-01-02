@@ -772,6 +772,7 @@
     const subTabs = [
       ['analytics', 'Usage Analytics'],
       ['turns', 'Request Ledger (Turns)'],
+      ['activity', 'User Activity'],
       ['audit', 'Audit Log'],
     ];
 
@@ -780,18 +781,22 @@
       text: label,
       onClick: async () => {
         stopUsageTurnsTimer();
+        if (NS.stopUserActivityTimer) NS.stopUserActivityTimer();
         state.usageSubTab = id;
         syncRouteHash(true);
         if (id === 'turns') await fetchUsageTurns({ highlightNew: false });
+        else if (id === 'activity' && NS.fetchUserActivity) await NS.fetchUserActivity();
         else if (id === 'audit') await fetchAuditLog();
         else await fetchUsageSummary();
         render();
         if (id === 'turns') syncUsageTurnsTimer();
+        else if (id === 'activity' && NS.syncUserActivityTimer) NS.syncUserActivityTimer();
       },
     })));
 
     let content = null;
     if (state.usageSubTab === 'turns') content = renderUsageTurnsSubTab();
+    else if (state.usageSubTab === 'activity' && NS.renderUserActivitySubTab) content = NS.renderUserActivitySubTab();
     else if (state.usageSubTab === 'audit') content = renderAudit();
     else content = renderUsageAnalyticsSubTab();
 

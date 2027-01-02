@@ -10,11 +10,13 @@ import (
 )
 
 type cloudCodeEnvelope struct {
-	top          jsonObjectScan
-	inner        jsonObjectScan
-	hasInner     bool
-	meta         GenerateRequest
-	hasChatSlash bool
+	top                 jsonObjectScan
+	inner               jsonObjectScan
+	hasInner            bool
+	meta                GenerateRequest
+	parentCascadeID     string
+	cascadeFromBodyScan bool
+	hasChatSlash        bool
 }
 
 func rawJSONString(raw []byte) (string, bool) {
@@ -46,17 +48,17 @@ func firstCascadeRaw(raw []byte, obj *jsonObjectScan) string {
 	return ""
 }
 
-func extractCascadeIDFromRaw(r *http.Request, rawBody []byte, top, inner *jsonObjectScan, store *accounts.CachedStore) string {
+func extractCascadeIDFromRaw(r *http.Request, rawBody []byte, top, inner *jsonObjectScan, store *accounts.CachedStore) (string, bool) {
 	if r != nil {
 		for _, hdr := range []string{"X-Antigravity-Cascade-Id", "X-Cascade-Id"} {
 			if v := strings.TrimSpace(r.Header.Get(hdr)); v != "" {
-				return v
+				return v, false
 			}
 		}
 		q := r.URL.Query()
 		for _, k := range cascadeFieldNames {
 			if v := strings.TrimSpace(q.Get(k)); v != "" {
-				return v
+				return v, false
 			}
 		}
 	}
@@ -65,19 +67,19 @@ func extractCascadeIDFromRaw(r *http.Request, rawBody []byte, top, inner *jsonOb
 			continue
 		}
 		if cid := firstCascadeRaw(rawBody, scope); cid != "" {
-			return cid
+			return cid, false
 		}
 		if metaSpan, ok := scope.fields["metadata"]; ok && metaSpan.end-metaSpan.start > 2 {
 			if metaObj, okMeta := scanJSONObject(rawBody, metaSpan.start, metaSpan.end); okMeta {
 				if cid := firstCascadeRaw(rawBody, &metaObj); cid != "" {
-					return cid
+					return cid, false
 				}
 			}
 		}
 	}
 	if len(rawBody) > 0 {
 		if m := reArtifactBrainCascade.FindSubmatch(rawBody); len(m) == 2 {
-			return strings.TrimSpace(string(m[1]))
+			return strings.TrimSpace(string(m[1])), false
 		}
 		if store == nil {
 			store = accounts.GetCachedStore()
@@ -88,12 +90,12 @@ func extractCascadeIDFromRaw(r *http.Request, rawBody []byte, top, inner *jsonOb
 					continue
 				}
 				if bytes.Contains(rawBody, []byte(cid)) {
-					return cid
+					return cid, true
 				}
 			}
 		}
 	}
-	return ""
+	return "", false
 }
 
 // parseCloudCodeEnvelopeFast extracts routing metadata via zero-copy top-level JSON span scanning
@@ -101,7 +103,10 @@ func extractCascadeIDFromRaw(r *http.Request, rawBody []byte, top, inner *jsonOb
 func parseCloudCodeEnvelopeFast(r *http.Request, rawBody []byte, store *accounts.CachedStore) cloudCodeEnvelope {
 	var env cloudCodeEnvelope
 	if len(rawBody) == 0 {
-		env.meta = GenerateRequest{Stream: true, CascadeID: extractCascadeIDFromRaw(r, nil, nil, nil, store)}
+		cid, fromScan := extractCascadeIDFromRaw(r, nil, nil, nil, store)
+		env.meta = GenerateRequest{Stream: true, CascadeID: cid}
+		env.parentCascadeID = extractParentCascadeIDFromRaw(r, nil, nil, nil)
+		env.cascadeFromBodyScan = fromScan
 		return env
 	}
 	if top, ok := scanJSONObject(rawBody, 0, len(rawBody)); ok {
@@ -121,8 +126,11 @@ func parseCloudCodeEnvelopeFast(r *http.Request, rawBody []byte, store *accounts
 	if env.hasInner {
 		innerPtr = &env.inner
 	}
+	cid, fromScan := extractCascadeIDFromRaw(r, rawBody, topPtr, innerPtr, store)
+	env.parentCascadeID = extractParentCascadeIDFromRaw(r, rawBody, topPtr, innerPtr)
+	env.cascadeFromBodyScan = fromScan
 	req := GenerateRequest{
-		CascadeID: extractCascadeIDFromRaw(r, rawBody, topPtr, innerPtr, store),
+		CascadeID: cid,
 		Stream:    true,
 	}
 	if env.top.valid {

@@ -429,7 +429,7 @@ func filterAuthenticCatalogJSON(rawCatalog []byte, snap UserQuotaSnapshot) ([]by
 	filterSorts("agentModelSorts")
 	filterSorts("battleModeModelSorts")
 
-	filterStrList := func(key string) {
+	filterStrList := func(key string, fallbackFirst bool) {
 		arr, ok := doc[key].([]any)
 		if !ok {
 			return
@@ -440,15 +440,19 @@ func filterAuthenticCatalogJSON(rawCatalog []byte, snap UserQuotaSnapshot) ([]by
 				out = append(out, s)
 			}
 		}
+		if fallbackFirst && len(arr) > 0 && len(out) == 0 && firstAllowed != "" {
+			out = append(out, firstAllowed)
+		}
 		doc[key] = out
 	}
 	for _, k := range []string{
 		"commandModelIds", "tabModelIds", "commitMessageModelIds", "mqueryModelIds",
-		"webSearchModelIds", "imageGenerationModelIds", "audioTranscriptionModelIds",
+		"imageGenerationModelIds", "audioTranscriptionModelIds",
 		"musicGenerationModelIds", "ttsModelIds",
 	} {
-		filterStrList(k)
+		filterStrList(k, false)
 	}
+	filterStrList("webSearchModelIds", true)
 
 	if tiered, ok := doc["tieredModelIds"].(map[string]any); ok {
 		for tierK, v := range tiered {

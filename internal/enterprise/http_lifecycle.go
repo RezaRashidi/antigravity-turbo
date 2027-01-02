@@ -160,6 +160,9 @@ func (h *Hub) StartWithListeners(ctx context.Context, pubLn, admLn net.Listener)
 				if h.quota != nil {
 					h.quota.PruneIdle(now)
 				}
+				if h.activity != nil {
+					h.activity.Prune(now)
+				}
 				h.prunePending2FA(now)
 				c := h.GetConfig()
 				_ = h.store.PruneRetention(gCtx, c.LedgerRetentionDays)

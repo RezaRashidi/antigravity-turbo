@@ -171,10 +171,16 @@ func (d *DaemonServer) handleAccountBind(w http.ResponseWriter, r *http.Request)
 		if activeFlag, okAct := boolField(m, "active"); okAct && activeFlag {
 			setGlobal = true
 		}
-		if isDraft || setGlobal {
-			_ = accounts.SetActiveTarget(email, "both")
+		if target := strField(m, "target"); isDraft || setGlobal {
+			if target != "app" && target != "ide" {
+				target = "both"
+			}
+			_ = accounts.SetActiveTarget(email, target)
 		} else if rememberDef {
-			_ = accounts.SetActiveTarget(email, "app")
+			if target != "app" && target != "ide" && target != "both" {
+				target = "app"
+			}
+			_ = accounts.SetActiveTarget(email, target)
 		}
 		accounts.InvalidateCache()
 		snap = d.accountsLoad()

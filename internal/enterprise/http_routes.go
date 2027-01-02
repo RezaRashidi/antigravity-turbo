@@ -131,6 +131,8 @@ func (h *Hub) mountAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/enterprise/api/admin/audit", h.handleAdminAudit)
 	mux.HandleFunc("/enterprise/api/admin/audit/export", h.handleAdminAuditExport)
 	mux.HandleFunc("/enterprise/api/admin/audit/verify", h.handleAdminAuditVerify)
+	mux.HandleFunc("/enterprise/api/admin/user-activity", h.handleAdminUserActivity)
+	mux.HandleFunc("/enterprise/api/admin/user-activity/export", h.handleAdminUserActivityExport)
 	mux.HandleFunc("/enterprise/api/admin/templates", h.handleAdminTemplates)
 	mux.HandleFunc("/enterprise/api/admin/security/2fa/disable", h.handleAdmin2FADisable)
 	mux.HandleFunc("/enterprise/api/admin/security/2fa/setup", h.handleAdmin2FASetup)
