@@ -248,7 +248,7 @@ test('Windows Turbo floating button migrates cleanly into v2.43+ titlebar anchor
     wrap = doc.getElementById('suite-turbo-topbar-wrapper');
     assert.equal(wrap.parentElement, rightRow);
     assert.equal(wrap.nextElementSibling, reserve, 'Turbo must sit strictly before window-controls-reserve');
-    assert.equal(wrap.dataset.agyMountSlot, 'right');
+    assert.equal(wrap.dataset.agyMountSlot, 'right-reserve');
     assert.equal(doc.querySelectorAll('#suite-turbo-topbar-wrapper').length, 1);
 
     // 5. Chat aux sidebar button mounts: Turbo mounts inside right action cluster cleanly.
@@ -262,7 +262,79 @@ test('Windows Turbo floating button migrates cleanly into v2.43+ titlebar anchor
     wrap = doc.getElementById('suite-turbo-topbar-wrapper');
     assert.equal(wrap.parentElement, auxCluster);
     assert.equal(wrap.nextElementSibling, auxBtn);
+    assert.equal(wrap.dataset.agyMountSlot, 'right');
     assert.equal(doc.querySelectorAll('#suite-turbo-topbar-wrapper').length, 1);
+});
+
+test('Share button mounts on Home screen, never strands in document.body, and follows Turbo into chat titlebar', () => {
+    const shareCore = read('bin/lib/patch/ui/share_parts/01_core_utils.js');
+    const { doc } = createMiniDom();
+    const listeners = {};
+    const ctx = {
+        document: doc,
+        window: {
+            innerWidth: 1280,
+            location: { href: 'http://127.0.0.1:41059/', pathname: '/', hash: '' },
+            addEventListener: (ev, fn) => { (listeners[ev] ||= []).push(fn); },
+            dispatchEvent: (ev) => { for (const fn of (listeners[ev.type] || [])) fn(ev); },
+        },
+        CustomEvent: class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+        openShareChatModal: () => {},
+        setTimeout,
+        clearTimeout,
+        navigator: {},
+    };
+    ctx.root = ctx.window;
+    vm.createContext(ctx);
+    const endIdx = shareCore.indexOf('function applyShareCounts(');
+    assert.ok(endIdx > 0, 'failed to locate mountShareButtons slice');
+    vm.runInContext(shareCore.slice(0, endIdx) + '\nthis.__mountShareButtons = mountShareButtons;', ctx);
+
+    // 1. Floating Turbo in document.body: Share MUST NOT mount into document.body.
+    const floatingTurbo = doc.createElement('div');
+    floatingTurbo.id = 'suite-turbo-topbar-wrapper';
+    floatingTurbo.className = 'suite-turbo-floating';
+    doc.body.appendChild(floatingTurbo);
+    ctx.__mountShareButtons();
+    assert.equal(doc.getElementById('suite-share-topbar-wrapper'), null, 'Share must not mount into document.body beside floating Turbo');
+
+    // 2. Home screen (before opening any chat) renders window-controls-reserve: Turbo & Share both mount in topbar.
+    floatingTurbo.remove();
+    const titlebar = doc.createElement('div');
+    const rightRow = doc.createElement('div');
+    const reserve = doc.createElement('div');
+    reserve.setAttribute('data-testid', 'window-controls-reserve');
+    const homeTurbo = doc.createElement('div');
+    homeTurbo.id = 'suite-turbo-topbar-wrapper';
+    rightRow.appendChild(homeTurbo);
+    rightRow.appendChild(reserve);
+    titlebar.appendChild(rightRow);
+    doc.body.appendChild(titlebar);
+
+    ctx.__mountShareButtons();
+    let shareWrap = doc.getElementById('suite-share-topbar-wrapper');
+    assert.ok(shareWrap && shareWrap.isConnected, 'Share must mount on Home screen before opening a chat');
+    assert.equal(shareWrap.parentElement, rightRow);
+    assert.equal(shareWrap.nextElementSibling, homeTurbo, 'Share must sit directly before Turbo');
+
+    // 3. Even if Share were stranded in document.body, mountShareButtons rescues it into the real titlebar.
+    doc.body.appendChild(shareWrap);
+    ctx.__mountShareButtons();
+    shareWrap = doc.getElementById('suite-share-topbar-wrapper');
+    assert.equal(shareWrap.parentElement, rightRow, 'Share must detach from document.body and re-anchor in titlebar');
+
+    // 4. Opening a chat moves Turbo into conversation header (titlebar-more-actions): Share follows Turbo immediately!
+    const chatHeader = doc.createElement('div');
+    const moreBtn = doc.createElement('button');
+    moreBtn.setAttribute('data-testid', 'titlebar-more-actions');
+    chatHeader.appendChild(homeTurbo);
+    chatHeader.appendChild(moreBtn);
+    titlebar.appendChild(chatHeader);
+
+    ctx.__mountShareButtons();
+    shareWrap = doc.getElementById('suite-share-topbar-wrapper');
+    assert.equal(shareWrap.parentElement, chatHeader, 'Share must follow Turbo when Turbo migrates into chat header');
+    assert.equal(shareWrap.nextElementSibling, homeTurbo);
 });
 
 test('Patch versions bumped for selector, share, auto_updater, and scroll_fix', () => {
@@ -276,7 +348,7 @@ test('Patch versions bumped for selector, share, auto_updater, and scroll_fix', 
         return 0;
     };
     assert.ok(cmp(pv.patches.selector.version, '4.1.52') >= 0, `selector version ${pv.patches.selector.version}`);
-    assert.ok(cmp(pv.patches.share.version, '2.0.47') >= 0, `share version ${pv.patches.share.version}`);
-    assert.ok(cmp(pv.patches.auto_updater.version, '2.0.46') >= 0, `auto_updater version ${pv.patches.auto_updater.version}`);
+    assert.ok(cmp(pv.patches.share.version, '2.0.48') >= 0, `share version ${pv.patches.share.version}`);
+    assert.ok(cmp(pv.patches.auto_updater.version, '2.0.47') >= 0, `auto_updater version ${pv.patches.auto_updater.version}`);
     assert.ok(pv.patches.scroll_fix && cmp(pv.patches.scroll_fix.version, '1.0.0') >= 0, 'scroll_fix standalone patch missing');
 });

@@ -212,20 +212,42 @@ function mountShareButtons() {
     if (wrap.isConnected && wrap.parentElement === document.body) {
         try { wrap.remove(); } catch (_) {}
     }
-    if (!wrap.isConnected) {
-        const turboWrap = document.getElementById("suite-turbo-topbar-wrapper");
-        if (turboWrap && turboWrap.parentElement && !turboWrap.classList.contains("suite-turbo-floating") && turboWrap.parentElement !== document.body) {
-            turboWrap.parentElement.insertBefore(wrap, turboWrap);
+    const turboWrap = document.getElementById("suite-turbo-topbar-wrapper");
+    let targetHost = null;
+    let targetBefore = null;
+    if (turboWrap && turboWrap.isConnected && turboWrap.parentElement && !turboWrap.classList.contains("suite-turbo-floating") && turboWrap.parentElement !== document.body) {
+        targetHost = turboWrap.parentElement;
+        targetBefore = turboWrap;
+    } else {
+        const rightAnchor =
+            document.querySelector("[data-testid=\"titlebar-more-actions\"]") ||
+            document.querySelector("[data-testid=\"install-editor\"]") ||
+            document.querySelector("[data-testid=\"toggle-maximize-pane\"]") ||
+            document.querySelector("[data-testid=\"toggle-aux-sidebar\"]") ||
+            document.querySelector("[data-testid=\"window-controls-reserve\"]") ||
+            document.querySelector("[data-testid=\"legacy-window-controls-reserve\"]");
+        if (rightAnchor && rightAnchor.parentElement && rightAnchor.parentElement !== document.body) {
+            targetHost = rightAnchor.parentElement;
+            targetBefore = rightAnchor;
         } else {
-            const anchor =
-                document.querySelector("[data-testid=\"titlebar-more-actions\"]") ||
-                document.querySelector("[data-testid=\"install-editor\"]") ||
-                document.querySelector("[data-testid=\"toggle-maximize-pane\"]") ||
-                document.querySelector("[data-testid=\"toggle-aux-sidebar\"]") ||
-                document.querySelector("[data-testid=\"window-controls-reserve\"]") ||
-                document.querySelector("[data-testid=\"legacy-window-controls-reserve\"]");
-            if (anchor && anchor.parentElement && anchor.parentElement !== document.body) {
-                anchor.parentElement.insertBefore(wrap, anchor);
+            const leftAnchor =
+                document.querySelector("[data-testid=\"sidebar-search-button\"]") ||
+                document.querySelector("[data-testid=\"sidebar-toggle\"]");
+            if (leftAnchor && leftAnchor.parentElement && leftAnchor.parentElement !== document.body) {
+                targetHost = leftAnchor.parentElement;
+                targetBefore = leftAnchor.nextElementSibling;
+            }
+        }
+    }
+    if (targetHost) {
+        const alreadyInPlace = wrap.isConnected
+            && wrap.parentElement === targetHost
+            && (!targetBefore || targetBefore === wrap || wrap.nextElementSibling === targetBefore);
+        if (!alreadyInPlace) {
+            if (targetBefore && targetBefore !== wrap && targetBefore.parentElement === targetHost) {
+                targetHost.insertBefore(wrap, targetBefore);
+            } else {
+                targetHost.appendChild(wrap);
             }
         }
     }
@@ -291,6 +313,7 @@ function startShareLifecycle() {
         applyShareCounts(ev?.detail);
     });
     window.addEventListener("suite:flags-updated", () => mountShareButtons());
+    window.addEventListener("suite:turbo-mounted", () => mountShareButtons());
     window.addEventListener("focus", () => { if (!document.hidden && !isNarrowMobileShareViewport()) void refreshShareBadge(false); });
     let shareBadgeTid = null;
     const schedulePoll = () => {
@@ -315,8 +338,20 @@ function startShareLifecycle() {
         let moTid = null;
         const obs = new MutationObserver(() => {
             if (document.hidden || moTid || !isShareUiVisible()) return;
-            if (document.getElementById("suite-share-topbar-btn")?.isConnected || document.getElementById("suite-ide-share-statusbar-btn")?.isConnected) return;
-            moTid = setTimeout(() => { moTid = null; mountShareButtons(); }, 300);
+            const ideBtn = document.getElementById("suite-ide-share-statusbar-btn");
+            if (ideBtn?.isConnected) return;
+            const shareWrap = document.getElementById("suite-share-topbar-wrapper");
+            const shareBtn = document.getElementById("suite-share-topbar-btn");
+            const turboWrap = document.getElementById("suite-turbo-topbar-wrapper");
+            const turboInTopbar = Boolean(turboWrap?.isConnected && turboWrap.parentElement && !turboWrap.classList.contains("suite-turbo-floating") && turboWrap.parentElement !== document.body);
+            const shareHealthy = Boolean(
+                shareBtn?.isConnected
+                && shareWrap?.isConnected
+                && shareWrap.parentElement !== document.body
+                && (!turboInTopbar || shareWrap.parentElement === turboWrap.parentElement)
+            );
+            if (shareHealthy) return;
+            moTid = setTimeout(() => { moTid = null; mountShareButtons(); }, 250);
         });
         obs.observe(document.body || document.documentElement, { childList: true, subtree: true });
     }

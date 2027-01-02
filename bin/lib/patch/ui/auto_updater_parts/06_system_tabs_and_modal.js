@@ -1207,7 +1207,8 @@ function startLifecycle() {
             if (document.hidden || mountDebounce) return;
             const curBtn = document.getElementById('suite-turbo-topbar-btn');
             const curWrap = document.getElementById('suite-turbo-topbar-wrapper');
-            if (curBtn?.isConnected && curWrap && !curWrap.classList.contains('suite-turbo-floating') && curWrap.dataset.agyMountSlot !== 'left') return;
+            const slot = curWrap?.dataset?.agyMountSlot || '';
+            if (curBtn?.isConnected && curWrap && !curWrap.classList.contains('suite-turbo-floating') && slot !== 'left' && slot !== 'right-reserve') return;
             mountDebounce = setTimeout(() => { mountDebounce = null; getOrMountButton(); }, 250);
         });
         mountObs.observe(document.body || document.documentElement, { childList: true, subtree: true });

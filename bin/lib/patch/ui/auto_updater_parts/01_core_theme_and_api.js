@@ -553,7 +553,7 @@ function findTurboMountPoint() {
     if (auxBtn && auxBtn.parentElement) return { host: auxBtn.parentElement, before: auxBtn, isIdeStatus: false, isFloating: false, slot: 'right' };
     const winCtrlReserve = document.querySelector('[data-testid="window-controls-reserve"]')
         || document.querySelector('[data-testid="legacy-window-controls-reserve"]');
-    if (winCtrlReserve && winCtrlReserve.parentElement) return { host: winCtrlReserve.parentElement, before: winCtrlReserve, isIdeStatus: false, isFloating: false, slot: 'right' };
+    if (winCtrlReserve && winCtrlReserve.parentElement) return { host: winCtrlReserve.parentElement, before: winCtrlReserve, isIdeStatus: false, isFloating: false, slot: 'right-reserve' };
     const leftTitleBtn = document.querySelector('[data-testid="sidebar-search-button"]')
         || document.querySelector('[data-testid="sidebar-toggle"]');
     if (leftTitleBtn && leftTitleBtn.parentElement) return { host: leftTitleBtn.parentElement, before: leftTitleBtn.nextElementSibling, isIdeStatus: false, isFloating: false, slot: 'left' };
@@ -604,6 +604,7 @@ function getOrMountButton() {
                 if (place.before && place.before !== wrap && place.before.parentElement === place.host) place.host.insertBefore(wrap, place.before);
                 else place.host.appendChild(wrap);
                 wrap.dataset.agyMountSlot = wantSlot;
+                try { window.dispatchEvent(new CustomEvent('suite:turbo-mounted', { detail: { slot: wantSlot } })); } catch (_) {}
             }
             if (place.isFloating) ensureFloatingMigrateTimer();
             if (btn.dataset.agyHubBound === '1' && !btn.dataset.agyUpdaterSyncBound) {
@@ -656,7 +657,11 @@ function getOrMountButton() {
     } else {
         place.host.appendChild(wrap);
     }
-    if (place.isFloating) ensureFloatingMigrateTimer();
+    if (place.isFloating) {
+        ensureFloatingMigrateTimer();
+    } else {
+        try { window.dispatchEvent(new CustomEvent('suite:turbo-mounted', { detail: { slot: wantSlot } })); } catch (_) {}
+    }
     return btn;
 }
 
