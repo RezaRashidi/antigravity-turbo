@@ -17,6 +17,7 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/shortcut"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 	"github.com/spf13/cobra"
 )
 
@@ -211,13 +212,19 @@ func newSelfUpdateCmd() *cobra.Command {
 
 func newShortcutCmd(appDirOv, ideDirOv *string) *cobra.Command {
 	var scDesktop, scMenu, scRemove bool
-	var scExportICO string
+	var scExportICO, scExportICNS, scMacOSBundle, scMacOSBin string
 	cmd := &cobra.Command{
 		Use:   "shortcut",
 		Short: "Create or remove Desktop and Start Menu shortcuts",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if scExportICO != "" {
 				return shortcut.EnsureTurboICO(scExportICO, true)
+			}
+			if scExportICNS != "" {
+				return shortcut.EnsureTurboICNS(scExportICNS, true)
+			}
+			if scMacOSBundle != "" {
+				return shortcut.BuildMacOSAppBundle(scMacOSBundle, scMacOSBin, version.Current(), scMacOSBin != "")
 			}
 			changed, err := shortcut.Apply(shortcut.Options{
 				Desktop: scDesktop,
@@ -239,6 +246,9 @@ func newShortcutCmd(appDirOv, ideDirOv *string) *cobra.Command {
 	cmd.Flags().BoolVar(&scMenu, "menu", true, "Manage Start Menu / Applications shortcut")
 	cmd.Flags().BoolVar(&scRemove, "remove", false, "Remove shortcuts instead of creating")
 	cmd.Flags().StringVar(&scExportICO, "export-ico", "", "Export embedded Antigravity Turbo .ico icon to path")
+	cmd.Flags().StringVar(&scExportICNS, "export-icns", "", "Export embedded Antigravity Turbo .icns icon to path")
+	cmd.Flags().StringVar(&scMacOSBundle, "macos-bundle", "", "Create a macOS Antigravity Turbo.app bundle at path")
+	cmd.Flags().StringVar(&scMacOSBin, "macos-bin", "", "Binary to embed into Contents/MacOS/antigravity-turbo when building --macos-bundle")
 	return cmd
 }
 

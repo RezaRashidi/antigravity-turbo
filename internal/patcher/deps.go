@@ -20,7 +20,7 @@ func patchAppliesToTargetAndOS(id string, meta version.PatchMeta, targetKind str
 	}
 	plats := meta.Platforms
 	if len(plats) == 0 {
-		plats = []string{"linux", "windows"}
+		plats = []string{"linux", "windows", "darwin"}
 	}
 	for _, pl := range plats {
 		if strings.EqualFold(pl, runtime.GOOS) {

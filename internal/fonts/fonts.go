@@ -22,7 +22,7 @@ func isLikelyCodeFont(nameLower string) bool {
 }
 
 func isLikelyPersianFont(nameLower string) bool {
-	for _, kw := range []string{"vazir", "iran", "yekan", "shabnam", "sahel", "samim", "nahid", "parastoo", "tanha", "estdad", "estedad", "peyda", "dana", "kalameh", "tahoma", "arabic", "naskh", "nastaliq", "noto sans arabic", "noto naskh", "amiri", "scheherazade", "lalezar", "gandom", "mitra", "nazanin", "zar", "lotus"} {
+	for _, kw := range []string{"vazir", "iran", "yekan", "shabnam", "sahel", "samim", "nahid", "parastoo", "tanha", "estdad", "estedad", "peyda", "dana", "kalameh", "tahoma", "arabic", "naskh", "nastaliq", "noto sans arabic", "noto naskh", "amiri", "scheherazade", "lalezar", "gandom", "mitra", "nazanin", "zar", "lotus", "geeza", "al bayan", "baghdad", "damascus"} {
 		if strings.Contains(nameLower, kw) {
 			return true
 		}

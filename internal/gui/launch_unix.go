@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -20,6 +21,14 @@ func launchInstanceDetached(inst InstanceItem) error {
 	exe := strings.TrimSpace(inst.Executable)
 	if exe == "" {
 		return fmt.Errorf("executable not found for %s — check Installation Paths", fallbackDash(inst.Name))
+	}
+	if runtime.GOOS == "darwin" && inst.IsPrimary && strings.HasSuffix(strings.ToLower(exe), ".app") {
+		cmd := exec.Command("open", "-a", exe)
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		go func() { _ = cmd.Wait() }()
+		return nil
 	}
 	var args []string
 	if strings.EqualFold(strings.TrimSpace(inst.KeyringMode), "File Storage") {

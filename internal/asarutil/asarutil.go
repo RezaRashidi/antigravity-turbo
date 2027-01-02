@@ -2,6 +2,9 @@
 package asarutil
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -13,9 +16,37 @@ import (
 )
 
 const (
-	maxAsarEntryBytes int64 = 512 * 1024 * 1024
-	maxAsarTotalBytes int64 = 2 * 1024 * 1024 * 1024
+	maxAsarEntryBytes  int64  = 512 * 1024 * 1024
+	maxAsarTotalBytes  int64  = 2 * 1024 * 1024 * 1024
+	maxAsarHeaderBytes uint32 = 64 * 1024 * 1024
 )
+
+// HeaderSHA256 computes Electron's exact ElectronAsarIntegrity SHA-256 hex digest
+// over the raw Pickle-framed ASAR header JSON string.
+func HeaderSHA256(asarPath string) (string, error) {
+	f, err := os.Open(asarPath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	var prefix [16]byte
+	if _, err := io.ReadFull(f, prefix[:]); err != nil {
+		return "", fmt.Errorf("read asar header prefix: %w", err)
+	}
+	// Electron ASAR Pickle framing: [4][headerPickleSize][headerPayloadSize][headerStringLen][utf8 json...].
+	if binary.LittleEndian.Uint32(prefix[0:4]) != 4 {
+		return "", fmt.Errorf("invalid asar pickle framing")
+	}
+	strLen := binary.LittleEndian.Uint32(prefix[12:16])
+	if strLen == 0 || strLen > maxAsarHeaderBytes {
+		return "", fmt.Errorf("invalid asar header length %d", strLen)
+	}
+	h := sha256.New()
+	if _, err := io.CopyN(h, f, int64(strLen)); err != nil {
+		return "", fmt.Errorf("read asar header json: %w", err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
 
 // ReadFile reads one packed (or .unpacked) entry directly from an ASAR archive without extracting everything.
 func ReadFile(asarPath, relPath string) ([]byte, error) {

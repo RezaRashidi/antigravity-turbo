@@ -2,9 +2,11 @@
 # Antigravity & Antigravity IDE Suite Manager — Thin Go CLI Shim (v4.0)
 set -euo pipefail
 
-[ "${XDG_SESSION_TYPE:-}" = "wayland" ] || [ -n "${WAYLAND_DISPLAY:-}" ] && export ELECTRON_OZONE_PLATFORM_HINT="wayland" || {
-    [ -n "${DISPLAY:-}" ] && export ELECTRON_OZONE_PLATFORM_HINT="x11" || export ELECTRON_OZONE_PLATFORM_HINT="auto"
-}
+if [ "$(uname -s 2>/dev/null || true)" != "Darwin" ]; then
+    [ "${XDG_SESSION_TYPE:-}" = "wayland" ] || [ -n "${WAYLAND_DISPLAY:-}" ] && export ELECTRON_OZONE_PLATFORM_HINT="wayland" || {
+        [ -n "${DISPLAY:-}" ] && export ELECTRON_OZONE_PLATFORM_HINT="x11" || export ELECTRON_OZONE_PLATFORM_HINT="auto"
+    }
+fi
 
 SCRIPT_DIR="$(cd -P "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." 2>/dev/null && pwd || true)"

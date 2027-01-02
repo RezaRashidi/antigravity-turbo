@@ -188,5 +188,8 @@ func ideSettingsPath() string {
 		}
 		return filepath.Join(paths.HomeDir(), "AppData", "Roaming", "Antigravity IDE", "User", "settings.json")
 	}
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(paths.HomeDir(), "Library", "Application Support", "Antigravity IDE", "User", "settings.json")
+	}
 	return filepath.Join(paths.HomeDir(), ".config", "Antigravity IDE", "User", "settings.json")
 }

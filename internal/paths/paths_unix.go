@@ -5,6 +5,7 @@ package paths
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -30,35 +31,62 @@ func ChownToSudoOwner(root string) {
 func candidateAppDirs(overrideDir string) []string {
 	home := HomeDir()
 	confApp, _ := ReadInstallOverrides()
-	return uniqueNonEmpty([]string{
+	cands := []string{
 		overrideDir,
 		os.Getenv("ANTIGRAVITY_APP_DIR"),
 		confApp,
+	}
+	if runtime.GOOS == "darwin" {
+		cands = append(cands,
+			"/Applications/Antigravity.app",
+			filepath.Join(home, "Applications", "Antigravity.app"),
+			"/Applications/Antigravity Hub.app",
+			filepath.Join(home, "Applications", "Antigravity Hub.app"),
+		)
+	}
+	cands = append(cands,
 		"/opt/antigravity2",
 		"/opt/Antigravity-x64",
 		"/opt/Antigravity",
 		"/opt/antigravity",
 		filepath.Join(home, ".local", "share", "antigravity"),
-	})
+	)
+	return uniqueNonEmpty(cands)
 }
 
 func candidateIDEDirs(overrideDir string) []string {
 	home := HomeDir()
 	_, confIDE := ReadInstallOverrides()
-	return uniqueNonEmpty([]string{
+	cands := []string{
 		overrideDir,
 		os.Getenv("ANTIGRAVITY_IDE_DIR"),
 		confIDE,
+	}
+	if runtime.GOOS == "darwin" {
+		cands = append(cands,
+			"/Applications/Antigravity IDE.app",
+			filepath.Join(home, "Applications", "Antigravity IDE.app"),
+		)
+	}
+	cands = append(cands,
 		"/opt/antigravity-ide",
 		"/opt/antigravity",
 		"/usr/share/antigravity",
 		filepath.Join(home, ".local", "share", "antigravity-ide"),
-	})
+	)
+	return uniqueNonEmpty(cands)
 }
 
 func findAppExecutable(dir string) string {
-	for _, name := range []string{"antigravity", "Antigravity", "antigravity-hub"} {
-		p := filepath.Join(dir, name)
+	for _, name := range []string{
+		"Contents/MacOS/Antigravity",
+		"Contents/MacOS/Antigravity Hub",
+		"Contents/MacOS/Electron",
+		"antigravity",
+		"Antigravity",
+		"antigravity-hub",
+	} {
+		p := filepath.Join(dir, filepath.FromSlash(name))
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			return p
 		}
@@ -67,7 +95,16 @@ func findAppExecutable(dir string) string {
 }
 
 func findIDEExecutable(dir string) string {
-	for _, name := range []string{"antigravity-ide", "bin/antigravity-ide", "antigravity", "Antigravity IDE", "bin/antigravity", "Contents/MacOS/Electron", "Contents/MacOS/Antigravity"} {
+	for _, name := range []string{
+		"Contents/MacOS/Antigravity IDE",
+		"Contents/MacOS/Electron",
+		"Contents/MacOS/Antigravity",
+		"antigravity-ide",
+		"bin/antigravity-ide",
+		"antigravity",
+		"Antigravity IDE",
+		"bin/antigravity",
+	} {
 		p := filepath.Join(dir, filepath.FromSlash(name))
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			return p

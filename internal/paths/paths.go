@@ -113,6 +113,9 @@ func DefaultInstallDir(target string) string {
 			}
 			return filepath.Join(HomeDir(), "AppData", "Local", "Programs", "Antigravity IDE")
 		}
+		if runtime.GOOS == "darwin" {
+			return "/Applications/Antigravity IDE.app"
+		}
 		return "/opt/antigravity-ide"
 	}
 	if env := strings.TrimSpace(os.Getenv("ANTIGRAVITY_APP_DIR")); env != "" {
@@ -124,7 +127,42 @@ func DefaultInstallDir(target string) string {
 		}
 		return filepath.Join(HomeDir(), "AppData", "Local", "Programs", "Antigravity")
 	}
+	if runtime.GOOS == "darwin" {
+		return "/Applications/Antigravity.app"
+	}
 	return "/opt/antigravity2"
+}
+
+// ResolveAppResourcesDir returns the resources directory containing app.asar inside an Antigravity App install
+// (Contents/Resources for macOS .app bundles, resources for Linux/Windows).
+func ResolveAppResourcesDir(appDir string) string {
+	if appDir == "" {
+		return ""
+	}
+	for _, rel := range []string{
+		filepath.Join("Contents", "Resources"),
+		"resources",
+	} {
+		cand := filepath.Join(appDir, rel)
+		if _, err := os.Stat(filepath.Join(cand, "app.asar")); err == nil {
+			return cand
+		}
+	}
+	if strings.HasSuffix(strings.ToLower(strings.TrimRight(appDir, `/\`)), ".app") || runtime.GOOS == "darwin" {
+		if st, err := os.Stat(filepath.Join(appDir, "Contents")); err == nil && st.IsDir() {
+			return filepath.Join(appDir, "Contents", "Resources")
+		}
+	}
+	return filepath.Join(appDir, "resources")
+}
+
+// ResolveAppAsarPath returns the resolved path to app.asar for an Antigravity App install.
+func ResolveAppAsarPath(appDir string) string {
+	res := ResolveAppResourcesDir(appDir)
+	if res == "" {
+		return ""
+	}
+	return filepath.Join(res, "app.asar")
 }
 
 // ReadAsarPackageVersion reads package.json version from an Electron app.asar using golift.io/asar.
@@ -194,7 +232,7 @@ func ReadInstalledVersion(target, dir string) string {
 		}
 		return ""
 	}
-	return ReadAsarPackageVersion(filepath.Join(dir, "resources", "app.asar"))
+	return ReadAsarPackageVersion(ResolveAppAsarPath(dir))
 }
 
 // DetectApp finds an installed Antigravity App directory (or returns uninstalled metadata with default path).
@@ -204,7 +242,7 @@ func DetectApp(overrideDir string) InstallInfo {
 		if dir == "" {
 			continue
 		}
-		asarPath := filepath.Join(dir, "resources", "app.asar")
+		asarPath := ResolveAppAsarPath(dir)
 		if _, err := os.Stat(asarPath); err == nil {
 			exe := findAppExecutable(dir)
 			return InstallInfo{

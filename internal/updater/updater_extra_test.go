@@ -94,14 +94,24 @@ func TestFilesEqualFastAndRemoteFetchAndApplyGuard(t *testing.T) {
 		if err := verifyExecutableMagic(peBin); err != nil {
 			t.Fatalf("expected valid PE header to pass, got %v", err)
 		}
+	} else if runtime.GOOS == "darwin" {
+		machBin := filepath.Join(tmp, "ok.macho")
+		_ = os.WriteFile(machBin, []byte{0xcf, 0xfa, 0xed, 0xfe, 0x00}, 0o644)
+		if err := verifyExecutableMagic(machBin); err != nil {
+			t.Fatalf("expected valid Mach-O header to pass, got %v", err)
+		}
 	}
 
 	payload := make([]byte, 300*1024)
 	magic := []byte{0x7f, 'E', 'L', 'F', 'P', 'A', 'Y', 'L', 'O', 'A', 'D'}
 	assetName := "antigravity-turbo-linux-amd64"
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		magic = []byte{'M', 'Z', 'P', 'E', 'P', 'A', 'Y', 'L', 'O', 'A', 'D'}
 		assetName = "antigravity-turbo-windows-amd64.exe"
+	case "darwin":
+		magic = []byte{0xcf, 0xfa, 0xed, 0xfe, 'M', 'A', 'C', 'H', 'O'}
+		assetName = "antigravity-turbo-darwin-arm64"
 	}
 	copy(payload, magic)
 	sumBytes := sha256.Sum256(payload)

@@ -14,6 +14,18 @@ import (
 )
 
 func main() {
+	// Strip legacy macOS LaunchServices -psn_* process serial number arg so Finder launches open GUI cleanly.
+	if len(os.Args) > 1 {
+		filtered := make([]string, 0, len(os.Args))
+		filtered = append(filtered, os.Args[0])
+		for _, a := range os.Args[1:] {
+			if strings.HasPrefix(a, "-psn_") {
+				continue
+			}
+			filtered = append(filtered, a)
+		}
+		os.Args = filtered
+	}
 	base := strings.ToLower(filepath.Base(os.Args[0]))
 	if strings.HasPrefix(base, "go_egress") {
 		os.Exit(egress.RunMain(os.Args[1:]))

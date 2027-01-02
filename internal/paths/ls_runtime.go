@@ -67,7 +67,17 @@ func CandidateLSBinaries() []string {
 			add(filepath.Join(ideDir, filepath.FromSlash(rel)))
 		}
 	}
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS == "darwin" {
+		home := HomeDir()
+		for _, fallback := range []string{
+			"/Applications/Antigravity.app/Contents/Resources/bin/language_server",
+			filepath.Join(home, "Applications", "Antigravity.app", "Contents", "Resources", "bin", "language_server"),
+			"/Applications/Antigravity IDE.app/Contents/Resources/app/extensions/antigravity/bin/language_server_darwin_arm64",
+			"/Applications/Antigravity IDE.app/Contents/Resources/app/extensions/antigravity/bin/language_server_darwin_x64",
+		} {
+			add(fallback)
+		}
+	} else if runtime.GOOS != "windows" {
 		for _, fallback := range []string{
 			"/opt/Antigravity-x64/resources/bin/language_server",
 			"/opt/antigravity2/resources/bin/language_server",

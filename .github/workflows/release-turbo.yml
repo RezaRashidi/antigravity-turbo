@@ -66,7 +66,8 @@ jobs:
           const names = (d.assets || []).map((a) => a.name || "");
           const hasSums = names.includes("SHA256SUMS.txt");
           const bins = names.filter((n) => n.startsWith("antigravity-turbo-"));
-          process.exit(hasSums && bins.length >= 4 ? 0 : 1);
+          const dmgs = names.filter((n) => n.endsWith(".dmg"));
+          process.exit(hasSums && bins.length >= 6 && dmgs.length >= 2 ? 0 : 1);
           ' "$out"
           }
 
@@ -387,6 +388,54 @@ jobs:
           name: turbo-linux-arm64
           path: release-assets/*
 
+  build-darwin:
+    needs: prepare
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Sync auto-bumped VERSION for macOS build
+        if: needs.prepare.outputs.auto_bumped == 'true'
+        env:
+          RELEASE_VER: ${{ needs.prepare.outputs.version }}
+        run: printf '%s\n' "$RELEASE_VER" > VERSION
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26'
+          cache: false
+      - name: Restore per-job Go cache (build-darwin)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/Library/Caches/go-build
+          key: go-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-
+      - name: Run macOS native go vet & unit tests
+        env:
+          ANTIGRAVITY_TEST: '1'
+          GOFLAGS: '-mod=mod'
+        run: |
+          go vet ./...
+          go test -count=1 ./internal/paths ./internal/patcher ./internal/installer ./internal/serverctl ./internal/shortcut ./internal/fonts ./internal/netprobe ./internal/updater ./internal/gui ./cmd/antigravity-turbo
+      - name: Build Antigravity Turbo binaries & DMG installers (macOS arm64 + amd64)
+        env:
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+        run: |
+          mkdir -p release-assets
+          bash scripts/build-turbo.sh darwin arm64 release-assets/antigravity-turbo-darwin-arm64
+          bash scripts/build-macos-dmg.sh release-assets/antigravity-turbo-darwin-arm64 arm64 release-assets/Antigravity-Turbo-darwin-arm64.dmg release-assets/antigravity-turbo-darwin-arm64
+          bash scripts/build-turbo.sh darwin amd64 release-assets/antigravity-turbo-darwin-amd64
+          bash scripts/build-macos-dmg.sh release-assets/antigravity-turbo-darwin-amd64 amd64 release-assets/Antigravity-Turbo-darwin-amd64.dmg release-assets/antigravity-turbo-darwin-arm64
+          ls -lh release-assets/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: turbo-darwin
+          path: release-assets/*
+
   test-windows:
     needs: prepare
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -458,7 +507,7 @@ jobs:
           exit "$rc"
 
   publish-release:
-    needs: [prepare, test-go-linux, test-ui-and-gates, build-linux-amd64, build-windows-amd64, build-windows-arm64, build-linux-arm64, test-windows, fuzz-smoke]
+    needs: [prepare, test-go-linux, test-ui-and-gates, build-linux-amd64, build-windows-amd64, build-windows-arm64, build-linux-arm64, build-darwin, test-windows, fuzz-smoke]
     if: >-
       always() && !cancelled() &&
       needs.prepare.outputs.should_release == 'true' &&
@@ -468,6 +517,7 @@ jobs:
       needs.build-windows-amd64.result == 'success' &&
       needs.build-windows-arm64.result == 'success' &&
       needs.build-linux-arm64.result == 'success' &&
+      needs.build-darwin.result == 'success' &&
       needs.fuzz-smoke.result == 'success' &&
       (needs.test-windows.result == 'success' || needs.test-windows.result == 'skipped')
     permissions:
@@ -479,7 +529,7 @@ jobs:
           merge-multiple: true
           path: release-assets
       - name: Generate checksums
-        run: (cd release-assets && sha256sum antigravity-turbo-* > SHA256SUMS.txt)
+        run: (cd release-assets && sha256sum antigravity-turbo-* Antigravity-Turbo-*.dmg > SHA256SUMS.txt)
       - name: Upload Draft GitHub Release & Assets
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:

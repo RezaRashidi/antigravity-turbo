@@ -23,12 +23,23 @@ turbo_repo_version() {
 }
 
 turbo_release_arch() {
-    local m
+    local os m
+    os="$(uname -s 2>/dev/null || echo Linux)"
     m="$(uname -m 2>/dev/null || echo x86_64)"
-    case "$m" in
-        x86_64|amd64) echo "linux-amd64" ;;
-        aarch64|arm64) echo "linux-arm64" ;;
-        *) echo "linux-amd64" ;;
+    case "$os" in
+        Darwin)
+            case "$m" in
+                arm64|aarch64) echo "darwin-arm64" ;;
+                *) echo "darwin-amd64" ;;
+            esac
+            ;;
+        *)
+            case "$m" in
+                x86_64|amd64) echo "linux-amd64" ;;
+                aarch64|arm64) echo "linux-arm64" ;;
+                *) echo "linux-amd64" ;;
+            esac
+            ;;
     esac
 }
 
@@ -257,6 +268,10 @@ migrate_legacy_suite_to_turbo() {
 }
 
 turbo_has_display() {
+    if [ "$(uname -s 2>/dev/null || true)" = "Darwin" ]; then
+        [ -z "${SSH_CONNECTION:-}" ] && [ -z "${SSH_TTY:-}" ]
+        return $?
+    fi
     [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]
 }
 
@@ -268,6 +283,17 @@ launch_turbo_gui() {
     turbo_has_display || return 1
 
     if [ "$detached" = "1" ]; then
+        if [ "$(uname -s 2>/dev/null || true)" = "Darwin" ] && command -v open >/dev/null 2>&1; then
+            local app_bundle=""
+            if [ -d "/Applications/Antigravity Turbo.app" ]; then
+                app_bundle="/Applications/Antigravity Turbo.app"
+            elif [ -d "${REAL_HOME:-$HOME}/Applications/Antigravity Turbo.app" ]; then
+                app_bundle="${REAL_HOME:-$HOME}/Applications/Antigravity Turbo.app"
+            fi
+            if [ -n "$app_bundle" ]; then
+                open -a "$app_bundle" >/dev/null 2>&1 && return 0
+            fi
+        fi
         if command -v setsid >/dev/null 2>&1; then
             setsid -f "$turbo_bin" gui >/dev/null 2>&1 </dev/null || nohup "$turbo_bin" gui >/dev/null 2>&1 </dev/null &
         else

@@ -19,8 +19,16 @@ func patchAppOpenIde(distDir, ver string) error {
 	constPath := filepath.Join(distDir, "ideInstall", "constants.js")
 	if cRaw, err := os.ReadFile(constPath); err == nil {
 		cCode := string(cRaw)
+		changed := false
 		if !strings.Contains(cCode, "OPEN_IDE_CONST_START") && strings.Contains(cCode, "case 'linux':") {
 			cCode = strings.Replace(cCode, "case 'linux':", "case 'linux':\n            /* OPEN_IDE_CONST_START */ if (fs.existsSync('/opt/antigravity-ide')) return '/opt/antigravity-ide'; /* OPEN_IDE_CONST_END */", 1)
+			changed = true
+		}
+		if !strings.Contains(cCode, "OPEN_IDE_DARWIN_START") && strings.Contains(cCode, "case 'darwin':") {
+			cCode = strings.Replace(cCode, "case 'darwin':", "case 'darwin':\n            /* OPEN_IDE_DARWIN_START */ if (fs.existsSync('/Applications/Antigravity IDE.app')) return '/Applications/Antigravity IDE.app'; /* OPEN_IDE_DARWIN_END */", 1)
+			changed = true
+		}
+		if changed {
 			_ = os.WriteFile(constPath, []byte(cCode), 0o644)
 		}
 	}

@@ -8,7 +8,11 @@ SCRIPT_DIR="$(cd -P "$(dirname "$SCRIPT_PATH")" 2>/dev/null && pwd)"
 REAL_USER="${REAL_USER:-${SUDO_USER:-${USER:-$LOGNAME}}}"
 REAL_HOME="${REAL_HOME:-$HOME}"
 if [ -z "$REAL_HOME" ] && [ -n "$REAL_USER" ] && [ "$REAL_USER" != "root" ]; then
-    REAL_HOME="$(getent passwd "$REAL_USER" 2>/dev/null | cut -d: -f6 || echo "/home/${REAL_USER}")"
+    if [ "$(uname -s 2>/dev/null || true)" = "Darwin" ]; then
+        REAL_HOME="$(dscl . -read "/Users/${REAL_USER}" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || echo "/Users/${REAL_USER}")"
+    else
+        REAL_HOME="$(getent passwd "$REAL_USER" 2>/dev/null | cut -d: -f6 || echo "/home/${REAL_USER}")"
+    fi
 fi
 INSTALL_REPO_DIR="${REAL_HOME}/.antigravity-suite-manager"
 TARGET_BIN="${REAL_HOME}/.local/bin"

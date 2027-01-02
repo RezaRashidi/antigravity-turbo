@@ -147,8 +147,11 @@ func TestResolveTargetDowngradeCacheFallback(t *testing.T) {
 
 	// Seed two cached versions strictly older than any upstream release so downgrade behavior is deterministic online or offline.
 	ext := ".tar.gz"
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		ext = ".exe"
+	case "darwin":
+		ext = ".zip"
 	}
 	_ = os.WriteFile(filepath.Join(cacheDir, "Antigravity-App-0.0.2"+ext), []byte("a"), 0o600)
 	_ = os.WriteFile(filepath.Join(cacheDir, "Antigravity-App-0.0.1"+ext), []byte("b"), 0o600)

@@ -34,7 +34,20 @@ LDFLAGS="-s -w -X 'gioui.org/app.ID=antigravity-turbo'"
 if [ "$TARGET_OS" = "windows" ]; then
     CGO_VAL="0"
     LDFLAGS="-s -w -H windowsgui -X 'gioui.org/app.ID=antigravity-turbo'"
+elif [ "$TARGET_OS" = "darwin" ]; then
+    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+    if [ "$TARGET_ARCH" = "amd64" ]; then
+        export CGO_CFLAGS="${CGO_CFLAGS:+$CGO_CFLAGS }-arch x86_64 -mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET}"
+        export CGO_LDFLAGS="${CGO_LDFLAGS:+$CGO_LDFLAGS }-arch x86_64 -mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET}"
+    elif [ "$TARGET_ARCH" = "arm64" ]; then
+        export CGO_CFLAGS="${CGO_CFLAGS:+$CGO_CFLAGS }-arch arm64 -mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET}"
+        export CGO_LDFLAGS="${CGO_LDFLAGS:+$CGO_LDFLAGS }-arch arm64 -mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET}"
+    fi
 fi
 
 CGO_ENABLED="$CGO_VAL" GOOS="$TARGET_OS" GOARCH="$TARGET_ARCH" \
     go build -mod=mod -tags "nomsgpack embed_daemon" -trimpath -ldflags="$LDFLAGS" -o "$OUT_BIN" ./cmd/antigravity-turbo
+
+if [ "$TARGET_OS" = "darwin" ] && [ "$(uname -s 2>/dev/null || true)" = "Darwin" ] && command -v codesign >/dev/null 2>&1; then
+    codesign --force --sign - -- "$OUT_BIN"
+fi

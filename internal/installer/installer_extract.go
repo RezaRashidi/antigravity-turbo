@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 )
 
@@ -21,15 +22,22 @@ const (
 	maxTarTotalBytes int64 = 4 * 1024 * 1024 * 1024
 )
 
-// InstallPackage extracts a .tar.gz (Linux) or runs silent installer .exe (Windows) into destDir.
+// InstallPackage extracts a .tar.gz (Linux), .zip/.dmg (macOS), or runs silent installer .exe (Windows) into destDir.
 func InstallPackage(ctx context.Context, target, archivePath, destDir string, cb ProgressCallback) error {
 	if cb != nil {
 		cb("extract", 0, "Installing into "+destDir)
 	}
-	if strings.HasSuffix(strings.ToLower(archivePath), ".exe") {
+	low := strings.ToLower(archivePath)
+	switch {
+	case strings.HasSuffix(low, ".exe"):
 		return installWindowsExe(ctx, target, archivePath, destDir, cb)
+	case strings.HasSuffix(low, ".dmg"):
+		return installMacOSDMG(ctx, target, archivePath, destDir, cb)
+	case strings.HasSuffix(low, ".zip"):
+		return installZipPackage(ctx, target, archivePath, destDir, cb)
+	default:
+		return installTarball(target, archivePath, destDir, cb)
 	}
-	return installTarball(target, archivePath, destDir, cb)
 }
 
 func installWindowsExe(ctx context.Context, target, archivePath, destDir string, cb ProgressCallback) error {
@@ -78,7 +86,10 @@ waitLoop:
 }
 
 func refreshAppAsarOrig(destDir string) {
-	asarPath := filepath.Join(filepath.Clean(destDir), "resources", "app.asar")
+	asarPath := paths.ResolveAppAsarPath(filepath.Clean(destDir))
+	if asarPath == "" {
+		return
+	}
 	if raw, err := os.ReadFile(asarPath); err == nil {
 		_ = os.WriteFile(asarPath+".orig", raw, 0o644)
 	}

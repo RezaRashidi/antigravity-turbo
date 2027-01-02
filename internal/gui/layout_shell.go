@@ -44,8 +44,15 @@ func (s *AppState) layoutRoot(gtx layout.Context) {
 	)
 }
 
+func displayOSName() string {
+	if runtime.GOOS == "darwin" {
+		return "macOS"
+	}
+	return strings.ToUpper(runtime.GOOS[:1]) + runtime.GOOS[1:]
+}
+
 func (s *AppState) layoutCompactTopNav(gtx layout.Context, th *material.Theme, pal ApplePalette) layout.Dimensions {
-	osDisplay := strings.ToUpper(runtime.GOOS[:1]) + runtime.GOOS[1:]
+	osDisplay := displayOSName()
 	macro := op.Record(gtx.Ops)
 	dims := layout.Inset{Top: unit.Dp(10), Bottom: unit.Dp(10), Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
@@ -122,7 +129,7 @@ func (s *AppState) layoutSidebar(gtx layout.Context, th *material.Theme, pal App
 	gtx.Constraints.Max.X = wPx
 	fillRectStroke(gtx, gtx.Constraints.Max, unit.Dp(0), pal.Sidebar, pal.Border, 1)
 
-	osDisplay := strings.ToUpper(runtime.GOOS[:1]) + runtime.GOOS[1:]
+	osDisplay := displayOSName()
 	return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {

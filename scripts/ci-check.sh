@@ -75,6 +75,14 @@ check_vet_windows() {
   GOOS=windows GOARCH=arm64 go vet ./...
 }
 
+check_vet_darwin() {
+  echo "[ci-check] Checking macOS (darwin/arm64 + amd64) non-CGo go vet..."
+  local darwin_pkgs
+  darwin_pkgs="$(go list ./... | grep -v '/internal/gui$' | grep -v '/cmd/antigravity-turbo$')"
+  CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet $darwin_pkgs
+  CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go vet $darwin_pkgs
+}
+
 check_pii_and_tokens() {
   echo "[ci-check] Checking PII & Google OAuth token leak gates..."
   if git grep -En '@(gmail|yahoo|hotmail)\.com' -- ':!tests/*' ':!*.md'; then
@@ -117,6 +125,7 @@ run_step_go() {
   check_line_cap
   check_vet_linux
   check_vet_windows
+  check_vet_darwin
   run_go_race_and_coverage
 }
 
@@ -145,6 +154,7 @@ run_step_python() {
 run_step_ui_gates() {
   check_pii_and_tokens
   check_vet_windows
+  check_vet_darwin
   run_step_node
 }
 
@@ -152,6 +162,7 @@ if [ "$MODE" = "fast" ]; then
   check_line_cap
   check_vet_linux
   check_vet_windows
+  check_vet_darwin
   check_pii_and_tokens
   echo "[ci-check] PASS (--fast)"
   exit 0

@@ -134,7 +134,9 @@ func (s *AppState) buildUnifiedTargetCard(
 func (s *AppState) layoutCustomPathsCard(gtx layout.Context, th *material.Theme, pal ApplePalette) layout.Dimensions {
 	pathTitle := "Installation Paths & Shortcuts"
 	pathSub := "Set custom App/IDE directories if installed outside standard Windows Programs folders."
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS == "darwin" {
+		pathSub = "Set custom App/IDE directories if installed outside /Applications or ~/Applications."
+	} else if runtime.GOOS != "windows" {
 		pathSub = "Set custom App/IDE directories if installed outside /opt or standard folders."
 	}
 	return appleCard(gtx, pal, unit.Dp(16), func(gtx layout.Context) layout.Dimensions {

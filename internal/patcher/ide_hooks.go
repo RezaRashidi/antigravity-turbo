@@ -152,8 +152,8 @@ func unpatchIdeCloudCodeEndpoints(outDir string) {
 
 func patchIdeLanguageServerWrapper(ideDir string) error {
 	appDir := paths.ResolveIDEAppDir(ideDir)
-	if runtime.GOOS == "windows" {
-		// On Windows, patch Antigravity extension JS if endpoint literal exists so LS connects through router.
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		// On Windows and macOS, patch extension JS directly so signed Mach-O/PE language_server binaries stay untouched.
 		extJs := filepath.Join(appDir, "extensions", "antigravity", "dist", "extension.js")
 		if raw, err := os.ReadFile(extJs); err == nil {
 			code := string(raw)
@@ -286,7 +286,7 @@ exec "$BIN" "${ARGS[@]}"
 
 func unpatchIdeLanguageServerWrapper(ideDir string) {
 	appDir := paths.ResolveIDEAppDir(ideDir)
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		extJs := filepath.Join(appDir, "extensions", "antigravity", "dist", "extension.js")
 		if raw, err := os.ReadFile(extJs); err == nil {
 			code := string(raw)

@@ -8,16 +8,17 @@ import (
 	"path/filepath"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/asarutil"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
 
-// PatchApp unpacks appDir/resources/app.asar (creating/reusing app.asar.orig backup), applies selected patches cleanly in Pure Go, and repacks.
+// PatchApp unpacks app.asar (creating/reusing app.asar.orig backup), applies selected patches cleanly in Pure Go, and repacks.
 func PatchApp(appDir string, only []string, force bool) ([]string, error) {
 	return patchAppInternal(appDir, only, force, false)
 }
 
 func patchAppInternal(appDir string, only []string, force, strictOnly bool) ([]string, error) {
-	resDir := filepath.Join(appDir, "resources")
+	resDir := paths.ResolveAppResourcesDir(appDir)
 	asarPath := filepath.Join(resDir, "app.asar")
 	if _, err := os.Stat(asarPath); err != nil {
 		return nil, fmt.Errorf("app.asar not found at %s", asarPath)
@@ -31,7 +32,7 @@ func patchAppInternal(appDir string, only []string, force, strictOnly bool) ([]s
 
 	reg, _ := version.LoadPatchRegistry()
 	var installedIDs []string
-	if _, err := os.Stat(filepath.Join(appDir, "resources", "app.asar")); err == nil {
+	if _, err := os.Stat(asarPath); err == nil {
 		for _, st := range InspectTarget("app", appDir) {
 			if st.Installed {
 				installedIDs = append(installedIDs, st.ID)
@@ -239,6 +240,9 @@ func patchAppInternal(appDir string, only []string, force, strictOnly bool) ([]s
 	if oldUnpacked != "" {
 		_ = os.RemoveAll(oldUnpacked)
 	}
+	if err := finalizeDarwinAppBundle(appDir, asarPath); err != nil {
+		return applied, fmt.Errorf("finalize macOS app bundle: %w", err)
+	}
 	return applied, nil
 }
 
@@ -285,9 +289,10 @@ func copyFileAtomicStage(src, dstPath string, mode os.FileMode) error {
 	return nil
 }
 
-// UnpatchApp restores appDir/resources/app.asar from app.asar.orig if present.
+// UnpatchApp restores app.asar from app.asar.orig if present.
 func UnpatchApp(appDir string) error {
-	asarPath := filepath.Join(appDir, "resources", "app.asar")
+	resDir := paths.ResolveAppResourcesDir(appDir)
+	asarPath := filepath.Join(resDir, "app.asar")
 	origPath := asarPath + ".orig"
 	if _, err := os.Stat(origPath); err != nil {
 		return fmt.Errorf("backup %s not found: %w", origPath, err)
@@ -295,7 +300,8 @@ func UnpatchApp(appDir string) error {
 	if err := copyFileAtomicStage(origPath, asarPath, 0o644); err != nil {
 		return fmt.Errorf("restore %s: %w", asarPath, err)
 	}
-	_ = os.Remove(filepath.Join(appDir, "resources", "suite_patches.json"))
+	_ = os.Remove(filepath.Join(resDir, "suite_patches.json"))
+	restoreDarwinAppBundle(appDir)
 	RemoveMediaVoiceIntegrationForTarget("app")
 	return nil
 }

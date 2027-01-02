@@ -200,11 +200,12 @@ func InspectTargetWithRemote(targetKind, installDir string, remoteReg map[string
 			mp := filepath.Join(appDir, "out", "suite_patches.json")
 			m = ReadManifestFile(mp, "ide")
 		} else {
-			asarPath := filepath.Join(installDir, "resources", "app.asar")
+			resDir := paths.ResolveAppResourcesDir(installDir)
+			asarPath := filepath.Join(resDir, "app.asar")
 			if raw, err := asarutil.ReadFile(asarPath, "dist/suite_patches.json"); err == nil {
 				_ = json.Unmarshal(raw, &m)
 			}
-			extMp := filepath.Join(installDir, "resources", "suite_patches.json")
+			extMp := filepath.Join(resDir, "suite_patches.json")
 			ext := ReadManifestFile(extMp, "app")
 			for k, v := range ext.Patches {
 				if _, ok := m.Patches[k]; !ok {
@@ -247,7 +248,7 @@ func InspectTargetWithRemote(targetKind, installDir string, remoteReg map[string
 		outdated := installed && rec.Version != "" && CompareVersions(meta.Version, rec.Version) > 0
 		plats := meta.Platforms
 		if len(plats) == 0 {
-			plats = []string{"linux", "windows"}
+			plats = []string{"linux", "windows", "darwin"}
 		}
 		supportedOS := false
 		for _, pl := range plats {

@@ -155,6 +155,9 @@ func PatchIDE(ideDir string, only []string, force bool) ([]string, error) {
 	if _, _, err := checksums.Sync(ideDir, false); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fail("checksum sync", err)
 	}
+	if err := codesignAppBundle(ideDir); err != nil {
+		return fail("macos codesign", err)
+	}
 	return applied, nil
 }
 
@@ -232,6 +235,7 @@ func UnpatchIDEOnly(ideDir string, only []string) error {
 		unpatchIdeAutoUpdater(outDir)
 	}
 	_, _, _ = checksums.Sync(ideDir, false)
+	_ = codesignAppBundle(ideDir)
 	return nil
 }
 

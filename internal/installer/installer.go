@@ -50,7 +50,23 @@ type rawReleaseItem struct {
 }
 
 func buildDownloadURL(target, ver, eid string) (dlURL, filename string) {
-	isWin := runtime.GOOS == "windows"
+	return buildDownloadURLFor(runtime.GOOS, runtime.GOARCH, target, ver, eid)
+}
+
+func buildDownloadURLFor(goos, goarch, target, ver, eid string) (dlURL, filename string) {
+	if goos == "darwin" {
+		archSlug := "darwin-x64"
+		if goarch == "arm64" {
+			archSlug = "darwin-arm"
+		}
+		if target == "ide" {
+			return fmt.Sprintf("https://edgedl.me.gvt1.com/edgedl/release2/j0qc3/antigravity/stable/%s-%s/%s/Antigravity%%20IDE.zip", ver, eid, archSlug),
+				fmt.Sprintf("Antigravity-IDE-%s.zip", ver)
+		}
+		return fmt.Sprintf("https://storage.googleapis.com/antigravity-public/antigravity-hub/%s-%s/%s/Antigravity.zip", ver, eid, archSlug),
+			fmt.Sprintf("Antigravity-App-%s.zip", ver)
+	}
+	isWin := goos == "windows"
 	if target == "ide" {
 		if isWin {
 			return fmt.Sprintf("https://edgedl.me.gvt1.com/edgedl/release2/j0qc3/antigravity/stable/%s-%s/windows-x64/Antigravity%%20IDE.exe", ver, eid),
@@ -182,8 +198,11 @@ func FetchReleases(ctx context.Context, target string) ([]Release, error) {
 
 	cacheDir := paths.CacheDir()
 	ext := ".tar.gz"
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		ext = ".exe"
+	case "darwin":
+		ext = ".zip"
 	}
 	verRe := regexp.MustCompile(regexp.QuoteMeta(pkgPrefix) + `([0-9]+\.[0-9]+(?:\.[0-9]+)*)` + regexp.QuoteMeta(ext) + `$`)
 	if entries, err := os.ReadDir(cacheDir); err == nil {
@@ -244,9 +263,17 @@ func ResolveTarget(ctx context.Context, target, versionOrURL, currentVer string)
 		if m := re.FindStringSubmatch(v); len(m) >= 2 {
 			ver = m[1]
 		}
+		lowURL := strings.ToLower(v)
 		ext := ".tar.gz"
-		if strings.Contains(strings.ToLower(v), ".exe") || runtime.GOOS == "windows" {
+		switch {
+		case strings.Contains(lowURL, ".tar.gz"):
+			ext = ".tar.gz"
+		case strings.Contains(lowURL, ".exe") || runtime.GOOS == "windows":
 			ext = ".exe"
+		case strings.Contains(lowURL, ".dmg"):
+			ext = ".dmg"
+		case strings.Contains(lowURL, ".zip") || runtime.GOOS == "darwin":
+			ext = ".zip"
 		}
 		prefix := "Antigravity-App-"
 		if target == "ide" {
