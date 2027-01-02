@@ -223,7 +223,7 @@ func (h *Hub) handleAdminOverviewEvents(w http.ResponseWriter, r *http.Request) 
 				}
 			}
 		case <-keepaliveTicker.C:
-			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+			if _, err := fmt.Fprint(w, "event: ping\ndata: {}\n\n"); err != nil {
 				return
 			}
 			flush()

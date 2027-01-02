@@ -130,6 +130,21 @@
     }
   }
 
+  function resetLiveSSEWatchdog(es) {
+    if (state.overviewLiveWatchdogTimer) {
+      clearTimeout(state.overviewLiveWatchdogTimer);
+      state.overviewLiveWatchdogTimer = null;
+    }
+    state.overviewLiveWatchdogTimer = setTimeout(() => {
+      state.overviewLiveWatchdogTimer = null;
+      if (state.overviewLiveSSE !== es) return;
+      try { es.close(); } catch (_) {}
+      state.overviewLiveSSE = null;
+      if (!state.authed || state.tab !== 'overview' || !state.overviewAutoRefresh) return;
+      startFallbackLivePoll();
+    }, 35000);
+  }
+
   function connectLiveSSE() {
     if (typeof EventSource !== 'function') {
       startFallbackLivePoll();
@@ -142,7 +157,19 @@
     try {
       const es = new EventSource('/enterprise/api/admin/overview/events');
       state.overviewLiveSSE = es;
-      state.overviewLiveMode = 'sse';
+      state.overviewLiveMode = 'reconnecting';
+      resetLiveSSEWatchdog(es);
+      es.onopen = () => {
+        if (state.overviewLiveSSE !== es) return;
+        state.overviewLiveMode = 'sse';
+        resetLiveSSEWatchdog(es);
+        patchLiveStreamsDOM();
+      };
+      es.addEventListener('ping', () => {
+        if (state.overviewLiveSSE !== es) return;
+        state.overviewLiveMode = 'sse';
+        resetLiveSSEWatchdog(es);
+      });
       es.addEventListener('live', (ev) => {
         if (!state.authed || state.tab !== 'overview' || !state.overviewAutoRefresh) {
           stopOverviewTimer();
@@ -153,11 +180,16 @@
           state.overviewLivePollTimer = null;
         }
         state.overviewLiveMode = 'sse';
+        resetLiveSSEWatchdog(es);
         try {
           applyLivePayload(JSON.parse(ev.data));
         } catch (_) {}
       });
       es.onerror = () => {
+        if (state.overviewLiveWatchdogTimer) {
+          clearTimeout(state.overviewLiveWatchdogTimer);
+          state.overviewLiveWatchdogTimer = null;
+        }
         if (state.overviewLiveSSE === es) {
           try { es.close(); } catch (_) {}
           state.overviewLiveSSE = null;

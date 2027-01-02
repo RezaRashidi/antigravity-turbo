@@ -369,7 +369,7 @@ func (s *AppState) layoutTopActivityBar(gtx layout.Context, th *material.Theme, 
 						}
 						m := op.Record(gtx.Ops)
 						d := layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							xl := material.Body2(th, "✕")
+							xl := material.Body2(th, "×")
 							xl.TextSize = unit.Sp(12.5)
 							xl.Font.Weight = font.Bold
 							xl.Color = xFg

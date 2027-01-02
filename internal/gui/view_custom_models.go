@@ -162,7 +162,7 @@ func (s *AppState) layoutCustomModelsTab(gtx layout.Context, th *material.Theme,
 										return cb.Layout(gtx)
 									}),
 									layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-									layout.Rigid(appleButton(th, pal, &row.rmBtn, "✕", false).Layout),
+									layout.Rigid(appleButton(th, pal, &row.rmBtn, "×", false).Layout),
 								)
 							})
 						})

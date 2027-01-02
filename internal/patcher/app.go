@@ -18,6 +18,16 @@ func PatchApp(appDir string, only []string, force bool) ([]string, error) {
 }
 
 func patchAppInternal(appDir string, only []string, force, strictOnly bool) ([]string, error) {
+	var applied []string
+	err := withWindowsAppUnlocked(appDir, func() error {
+		var pErr error
+		applied, pErr = patchAppUnlocked(appDir, only, force, strictOnly)
+		return pErr
+	})
+	return applied, err
+}
+
+func patchAppUnlocked(appDir string, only []string, force, strictOnly bool) ([]string, error) {
 	resDir := paths.ResolveAppResourcesDir(appDir)
 	asarPath := filepath.Join(resDir, "app.asar")
 	if _, err := os.Stat(asarPath); err != nil {
@@ -214,15 +224,15 @@ func patchAppInternal(appDir string, only []string, force, strictOnly bool) ([]s
 				return applied, fmt.Errorf("create unpacked backup dir: %w", oErr)
 			}
 			_ = os.Remove(ou)
-			if rErr := os.Rename(unpackedDst, ou); rErr != nil {
+			if rErr := renameWithRetry(unpackedDst, ou); rErr != nil {
 				_ = os.RemoveAll(stageUnpacked)
 				return applied, fmt.Errorf("backup unpacked: %w", rErr)
 			}
 			oldUnpacked = ou
 		}
-		if rErr := os.Rename(stageUnpacked, unpackedDst); rErr != nil {
+		if rErr := renameWithRetry(stageUnpacked, unpackedDst); rErr != nil {
 			if oldUnpacked != "" {
-				_ = os.Rename(oldUnpacked, unpackedDst)
+				_ = renameWithRetry(oldUnpacked, unpackedDst)
 			}
 			_ = os.RemoveAll(stageUnpacked)
 			return applied, fmt.Errorf("swap unpacked: %w", rErr)
@@ -282,7 +292,7 @@ func copyFileAtomicStage(src, dstPath string, mode os.FileMode) error {
 	if err := os.Chmod(tmpPath, mode); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, dstPath); err != nil {
+	if err := renameWithRetry(tmpPath, dstPath); err != nil {
 		return err
 	}
 	cleanup = false
@@ -291,19 +301,21 @@ func copyFileAtomicStage(src, dstPath string, mode os.FileMode) error {
 
 // UnpatchApp restores app.asar from app.asar.orig if present.
 func UnpatchApp(appDir string) error {
-	resDir := paths.ResolveAppResourcesDir(appDir)
-	asarPath := filepath.Join(resDir, "app.asar")
-	origPath := asarPath + ".orig"
-	if _, err := os.Stat(origPath); err != nil {
-		return fmt.Errorf("backup %s not found: %w", origPath, err)
-	}
-	if err := copyFileAtomicStage(origPath, asarPath, 0o644); err != nil {
-		return fmt.Errorf("restore %s: %w", asarPath, err)
-	}
-	_ = os.Remove(filepath.Join(resDir, "suite_patches.json"))
-	restoreDarwinAppBundle(appDir)
-	RemoveMediaVoiceIntegrationForTarget("app")
-	return nil
+	return withWindowsAppUnlocked(appDir, func() error {
+		resDir := paths.ResolveAppResourcesDir(appDir)
+		asarPath := filepath.Join(resDir, "app.asar")
+		origPath := asarPath + ".orig"
+		if _, err := os.Stat(origPath); err != nil {
+			return fmt.Errorf("backup %s not found: %w", origPath, err)
+		}
+		if err := copyFileAtomicStage(origPath, asarPath, 0o644); err != nil {
+			return fmt.Errorf("restore %s: %w", asarPath, err)
+		}
+		_ = os.Remove(filepath.Join(resDir, "suite_patches.json"))
+		restoreDarwinAppBundle(appDir)
+		RemoveMediaVoiceIntegrationForTarget("app")
+		return nil
+	})
 }
 
 // UnpatchAppOnly removes only the specified patch IDs (plus dependent add-ons if removing a base) cleanly from app.asar.orig.

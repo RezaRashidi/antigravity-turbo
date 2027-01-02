@@ -20,6 +20,7 @@
     overviewLiveSSE: null,
     overviewLivePollTimer: null,
     overviewLiveRetryTimer: null,
+    overviewLiveWatchdogTimer: null,
     overviewLiveInFlight: false,
     overviewLiveMode: 'idle',
     overviewSummaryRefreshTimer: null,
@@ -215,6 +216,10 @@
     if (state.overviewLiveRetryTimer) {
       clearTimeout(state.overviewLiveRetryTimer);
       state.overviewLiveRetryTimer = null;
+    }
+    if (state.overviewLiveWatchdogTimer) {
+      clearTimeout(state.overviewLiveWatchdogTimer);
+      state.overviewLiveWatchdogTimer = null;
     }
     if (state.overviewSummaryRefreshTimer) {
       clearTimeout(state.overviewSummaryRefreshTimer);
