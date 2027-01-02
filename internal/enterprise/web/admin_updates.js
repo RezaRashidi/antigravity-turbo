@@ -152,12 +152,12 @@
             el('strong', { text: 'Binary protected by OS sandbox (ProtectSystem=strict)' }),
           ]),
           el('div', { className: 'ent-muted ent-wrap-anywhere', text: info.writable_reason || 'Service user cannot overwrite executable directly.' }),
-          el('div', { className: 'ent-code-box', text: info.cli_command || 'sudo antigravity-turbo enterprise update && sudo systemctl reload antigravity-enterprise' }),
+          el('div', { className: 'ent-code-box', text: info.cli_command || 'sudo antigravity-turbo enterprise update --data-dir /var/lib/antigravity-hub && sudo systemctl reload antigravity-hub' }),
           el('div', { className: 'ent-row' }, [
             el('button', {
               className: 'ent-btn sm secondary',
               text: 'Copy Zero-Downtime SSH Command',
-              onClick: () => copyText(info.cli_command || 'sudo antigravity-turbo enterprise update && sudo systemctl reload antigravity-enterprise', 'SSH update command copied.'),
+              onClick: () => copyText(info.cli_command || 'sudo antigravity-turbo enterprise update --data-dir /var/lib/antigravity-hub && sudo systemctl reload antigravity-hub', 'SSH update command copied.'),
             }),
           ]),
         ])
@@ -223,7 +223,7 @@
       el('div', { className: 'ent-card ent-col' }, [
         updateExplainCard,
         stats,
-        el('div', { className: 'ent-muted ent-wrap-anywhere', text: `Executable: ${info.binary_path || '-'} · Downloads route through Enterprise outbound proxy with mandatory SHA-256 + binary magic verification, pre-swap smoke test, and automatic rollback if the new worker fails readiness.` }),
+        el('div', { className: 'ent-muted ent-wrap-anywhere', text: `Executable: ${info.binary_path || '-'} · Update proxy: ${info.update_proxy || 'direct'} · Downloads route through Enterprise outbound proxy with mandatory SHA-256 + binary magic verification, pre-swap smoke test, and automatic rollback if the new worker fails readiness.` }),
         sandboxNotice,
         progressBox,
       ]),

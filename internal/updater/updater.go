@@ -54,7 +54,8 @@ func fetchRemoteURLBytesWithProxy(ctx context.Context, envKey, defaultURL string
 		}
 		rawURL = defaultURL
 	}
-	if err := validateUpdateFetchURL(ctx, rawURL); err != nil {
+	ctx = withUpdateProxyContext(ctx, proxyURL)
+	if err := validateUpdateFetchURLWithProxy(ctx, rawURL, proxyURL); err != nil {
 		return nil, err
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -70,7 +71,7 @@ func fetchRemoteURLBytesWithProxy(ctx context.Context, envKey, defaultURL string
 	client := &http.Client{
 		Timeout:       8 * time.Second,
 		Transport:     tr,
-		CheckRedirect: netprobe.NewHTTPSRedirectChecker("Proxy-Authorization", "X-Agy-Session-Token"),
+		CheckRedirect: newDownloadRedirectChecker(proxyURL),
 	}
 	resp, err := client.Do(req)
 	if err != nil {

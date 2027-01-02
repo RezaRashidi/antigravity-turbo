@@ -106,6 +106,26 @@ func (h *Hub) markUpdateBootComplete() {
 	h.writeUpdateStatus(parsed)
 }
 
+// BuildUpdaterProxySummary returns a password-free summary of the proxy route used for self-updates.
+func (h *Hub) BuildUpdaterProxySummary() string {
+	cfg := h.GetConfig()
+	if cfg.ProxyMode == "" || cfg.ProxyMode == "direct" {
+		return "direct"
+	}
+	if _, summary, err := BuildProxyURL(cfg.ProxyMode, cfg.ProxyHost, cfg.ProxyPort, cfg.ProxyUsername, ""); err == nil && summary != "" {
+		return summary
+	}
+	return "direct"
+}
+
+func enterpriseUpdateCLICommand(dataDir string) string {
+	d := strings.TrimSpace(dataDir)
+	if d != "" {
+		return fmt.Sprintf("sudo antigravity-turbo enterprise update --data-dir %s && sudo systemctl reload antigravity-hub", d)
+	}
+	return "sudo antigravity-turbo enterprise update && sudo systemctl reload antigravity-hub"
+}
+
 // BuildUpdaterOptions resolves updater.Options routed through Enterprise Hub's configured outbound proxy.
 func (h *Hub) BuildUpdaterOptions(ctx context.Context) updater.Options {
 	cfg := h.GetConfig()

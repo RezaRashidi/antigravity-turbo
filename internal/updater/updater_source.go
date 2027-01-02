@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,25 +29,92 @@ var allowedUpdateHosts = map[string]bool{
 	"github-releases.githubusercontent.com": true,
 }
 
-func validateUpdateFetchURL(ctx context.Context, rawURL string) error {
+type updateProxyCtxKey struct{}
+
+func hasExplicitProxyURL(proxyURL string) bool {
+	p := strings.TrimSpace(proxyURL)
+	if p == "" || strings.EqualFold(p, "direct") || strings.EqualFold(p, "none") || strings.EqualFold(p, "off") {
+		return false
+	}
+	u, err := url.Parse(p)
+	return err == nil && u != nil && strings.TrimSpace(u.Host) != ""
+}
+
+func withUpdateProxyContext(ctx context.Context, proxyURL string) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := netprobe.ValidatePublicHTTPSURL(ctx, rawURL); err != nil {
-		return err
+	if !hasExplicitProxyURL(proxyURL) {
+		return ctx
+	}
+	return context.WithValue(ctx, updateProxyCtxKey{}, strings.TrimSpace(proxyURL))
+}
+
+func validateUpdateFetchURL(ctx context.Context, rawURL string) error {
+	return validateUpdateFetchURLWithProxy(ctx, rawURL, "")
+}
+
+func validateUpdateFetchURLWithProxy(ctx context.Context, rawURL, proxyURL string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	effProxy := strings.TrimSpace(proxyURL)
+	if effProxy == "" {
+		if v, ok := ctx.Value(updateProxyCtxKey{}).(string); ok {
+			effProxy = strings.TrimSpace(v)
+		}
 	}
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return fmt.Errorf("invalid URL %q: %w", rawURL, err)
 	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
 	host := strings.Trim(strings.ToLower(strings.TrimSpace(u.Hostname())), "[]")
-	if flag.Lookup("test.v") != nil && host == "127.0.0.1" {
+	if host == "" {
+		return fmt.Errorf("URL %q missing hostname", rawURL)
+	}
+	if flag.Lookup("test.v") != nil && host == "127.0.0.1" && (scheme == "http" || scheme == "https") {
 		return nil
+	}
+	if scheme != "https" {
+		return fmt.Errorf("refusing non-HTTPS URL scheme %q (expected https)", u.Scheme)
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return fmt.Errorf("refusing local/internal hostname %q", host)
+	}
+	if net.ParseIP(host) != nil {
+		return fmt.Errorf("refusing IP literal update host %q", host)
 	}
 	if !allowedUpdateHosts[host] {
 		return fmt.Errorf("refusing non-GitHub update host %q", host)
 	}
-	return nil
+	// When an explicit proxy (e.g. socks5h://) is configured, DNS resolution happens remotely on the proxy;
+	// skip local DNS lookup so poisoned/offline local DNS never blocks allowlisted GitHub HTTPS URLs.
+	if hasExplicitProxyURL(effProxy) {
+		return nil
+	}
+	return netprobe.ValidatePublicHTTPSURL(ctx, rawURL)
+}
+
+func newDownloadRedirectChecker(proxyURL string) func(r *http.Request, via []*http.Request) error {
+	return func(r *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("stopped after 10 redirects")
+		}
+		if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(r.URL.Scheme, "https") {
+			return fmt.Errorf("refusing HTTPS to %s redirect downgrade", r.URL.Scheme)
+		}
+		if err := validateUpdateFetchURLWithProxy(r.Context(), r.URL.String(), proxyURL); err != nil {
+			return err
+		}
+		host := strings.ToLower(r.URL.Hostname())
+		if (host != "github.com" && host != "api.github.com") || (len(via) > 0 && !strings.EqualFold(r.URL.Host, via[0].URL.Host)) {
+			for _, hdr := range []string{"Authorization", "Proxy-Authorization", "X-Agy-Session-Token", "Cookie", "x-api-key", "x-goog-api-key"} {
+				r.Header.Del(hdr)
+			}
+		}
+		return nil
+	}
 }
 
 func resolveUpdateProxyFunc(proxyURL string) func(*http.Request) (*url.URL, error) {
@@ -74,7 +142,7 @@ func newSafeUpdateHTTPClientWithProxy(timeout time.Duration, proxyURL string) *h
 	return &http.Client{
 		Timeout:       timeout,
 		Transport:     tr,
-		CheckRedirect: checkDownloadRedirect,
+		CheckRedirect: newDownloadRedirectChecker(proxyURL),
 	}
 }
 
@@ -122,6 +190,7 @@ type safeGitHubSource struct {
 	apiClient      *http.Client
 	downloadClient *http.Client
 	apiBaseURL     string
+	proxyURL       string
 }
 
 func newSafeGitHubSource() *safeGitHubSource {
@@ -133,17 +202,19 @@ func newSafeGitHubSourceWithProxy(proxyURL string) *safeGitHubSource {
 		apiClient:      newSafeUpdateHTTPClientWithProxy(20*time.Second, proxyURL),
 		downloadClient: newSafeUpdateHTTPClientWithProxy(3*time.Minute, proxyURL),
 		apiBaseURL:     "https://api.github.com",
+		proxyURL:       strings.TrimSpace(proxyURL),
 	}
 }
 
 func (s *safeGitHubSource) ListReleases(ctx context.Context, repository selfupdate.Repository) ([]selfupdate.SourceRelease, error) {
+	ctx = withUpdateProxyContext(ctx, s.proxyURL)
 	owner, repo, err := repository.GetSlug()
 	if err != nil {
 		return nil, err
 	}
 	base := strings.TrimRight(s.apiBaseURL, "/")
 	apiURL := fmt.Sprintf("%s/repos/%s/%s/releases?per_page=30", base, url.PathEscape(owner), url.PathEscape(repo))
-	if err := validateUpdateFetchURL(ctx, apiURL); err != nil {
+	if err := validateUpdateFetchURLWithProxy(ctx, apiURL, s.proxyURL); err != nil {
 		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
@@ -201,7 +272,8 @@ func (s *safeGitHubSource) DownloadReleaseAsset(ctx context.Context, rel *selfup
 	if dlURL == "" {
 		return nil, fmt.Errorf("asset ID %d: %w", assetID, selfupdate.ErrAssetNotFound)
 	}
-	if err := validateUpdateFetchURL(ctx, dlURL); err != nil {
+	ctx = withUpdateProxyContext(ctx, s.proxyURL)
+	if err := validateUpdateFetchURLWithProxy(ctx, dlURL, s.proxyURL); err != nil {
 		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)

@@ -65,6 +65,7 @@ func DownloadVerifiedReleaseBinary(ctx context.Context, opts Options, dstPath st
 		}, nil
 	}
 
+	ctx = withUpdateProxyContext(ctx, opts.ProxyURL)
 	report(6, "Checking latest GitHub Release...")
 	src := newSafeGitHubSourceWithProxy(opts.ProxyURL)
 	validator := &selfupdate.ChecksumValidator{UniqueFilename: "SHA256SUMS.txt"}

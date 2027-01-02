@@ -61,6 +61,20 @@ func TestWritableSwapRollbackAndProxyOptions(t *testing.T) {
 		t.Fatalf("unexpected proxy URL resolved: %v err=%v", pu, err)
 	}
 
+	// Explicit proxy skips local DNS lookup (avoids poisoned/offline local DNS) while enforcing strict HTTPS + GitHub host allowlist.
+	if err := validateUpdateFetchURLWithProxy(context.Background(), "https://release-assets.githubusercontent.com/pkg/bin", "socks5h://127.0.0.1:1080"); err != nil {
+		t.Fatalf("expected allowlisted GitHub HTTPS URL over explicit proxy to pass, got %v", err)
+	}
+	if err := validateUpdateFetchURLWithProxy(context.Background(), "http://github.com/pkg/bin", "socks5h://127.0.0.1:1080"); err == nil {
+		t.Fatal("expected HTTP downgrade rejected even with explicit proxy")
+	}
+	if err := validateUpdateFetchURLWithProxy(context.Background(), "https://evil.example.com/bin", "socks5h://127.0.0.1:1080"); err == nil {
+		t.Fatal("expected non-GitHub host rejected even with explicit proxy")
+	}
+	if err := validateUpdateFetchURLWithProxy(context.Background(), "https://10.10.34.35/bin", "socks5h://127.0.0.1:1080"); err == nil {
+		t.Fatal("expected IP literal rejected even with explicit proxy")
+	}
+
 	// CheckSelfWithOptions runs safely under ANTIGRAVITY_TEST=1 with SkipLocalRepo/SkipPatchCheck.
 	t.Setenv("ANTIGRAVITY_TEST", "1")
 	res := CheckSelfWithOptions(context.Background(), Options{

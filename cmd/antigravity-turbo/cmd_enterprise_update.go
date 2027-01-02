@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/enterprise"
@@ -13,8 +15,24 @@ import (
 	"github.com/spf13/cobra"
 )
 
+func redactProxyForLog(raw string) string {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "auto/env"
+	}
+	if strings.EqualFold(p, "direct") || strings.EqualFold(p, "none") || strings.EqualFold(p, "off") {
+		return "direct"
+	}
+	u, err := url.Parse(p)
+	if err != nil || u.Host == "" {
+		return "configured-proxy"
+	}
+	return fmt.Sprintf("%s://%s", u.Scheme, u.Host)
+}
+
 func newEnterpriseUpdateCmd(dataDir *string) *cobra.Command {
 	var checkOnly, force bool
+	var proxyOverride, masterKeyPath string
 	cmd := &cobra.Command{
 		Use:   "update",
 		Short: "Check or apply a SHA-256 verified Enterprise Hub binary update (use with `systemctl reload` for zero-downtime)",
@@ -22,14 +40,34 @@ func newEnterpriseUpdateCmd(dataDir *string) *cobra.Command {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 
+			effDataDir := strings.TrimSpace(*dataDir)
+			if effDataDir == "" {
+				if _, err := os.Stat("/var/lib/antigravity-hub/enterprise.db"); err == nil {
+					effDataDir = "/var/lib/antigravity-hub"
+				}
+			}
+			effKeyPath := strings.TrimSpace(masterKeyPath)
+			if effKeyPath == "" && strings.TrimSpace(os.Getenv("CREDENTIALS_DIRECTORY")) == "" && strings.TrimSpace(os.Getenv("ANTIGRAVITY_HUB_MASTER_KEY_FILE")) == "" {
+				if _, err := os.Stat("/etc/antigravity-hub/master.key"); err == nil {
+					effKeyPath = "/etc/antigravity-hub/master.key"
+				}
+			}
+
 			opts := updater.Options{
-				ProxyURL:       "direct",
+				ProxyURL:       "",
 				SkipPatchCheck: true,
 				SkipLocalRepo:  true,
 			}
-			if hub, err := enterprise.NewHub(ctx, enterprise.HubOptions{DataDir: *dataDir, ReadOnlyCLI: true}); err == nil {
-				opts = hub.BuildUpdaterOptions(ctx)
+			if hub, err := enterprise.NewHub(ctx, enterprise.HubOptions{DataDir: effDataDir, KeyPath: effKeyPath, ReadOnlyCLI: true}); err == nil {
+				hubOpts := hub.BuildUpdaterOptions(ctx)
 				_ = hub.Shutdown(context.Background())
+				// Use Hub's configured outbound proxy; if Hub is set to direct, still allow env HTTPS_PROXY/ALL_PROXY unless explicitly forced.
+				if hubOpts.ProxyURL != "" && !strings.EqualFold(hubOpts.ProxyURL, "direct") {
+					opts = hubOpts
+				}
+			}
+			if p := strings.TrimSpace(proxyOverride); p != "" {
+				opts.ProxyURL = p
 			}
 
 			if checkOnly {
@@ -47,6 +85,7 @@ func newEnterpriseUpdateCmd(dataDir *string) *cobra.Command {
 				return fmt.Errorf("cannot update binary: %s (re-run with sudo)", reason)
 			}
 
+			fmt.Fprintf(os.Stderr, "[  2%%] Update proxy route: %s\n", redactProxyForLog(opts.ProxyURL))
 			stagedFile, err := os.CreateTemp(filepath.Dir(exePath), ".antigravity-turbo-staged-*")
 			if err != nil {
 				return fmt.Errorf("create staged binary: %w", err)
@@ -67,6 +106,7 @@ func newEnterpriseUpdateCmd(dataDir *string) *cobra.Command {
 					"updated":         false,
 					"current_version": version.Current(),
 					"latest_version":  res.LatestVersion,
+					"proxy_route":     redactProxyForLog(opts.ProxyURL),
 					"message":         "Already up to date",
 				})
 				return nil
@@ -92,12 +132,15 @@ func newEnterpriseUpdateCmd(dataDir *string) *cobra.Command {
 				"current_version": version.Current(),
 				"target_version":  targetVer,
 				"binary_path":     exePath,
-				"next_step":       "Run `sudo systemctl reload antigravity-enterprise` (or send SIGHUP to supervisor PID) for zero-downtime worker switchover.",
+				"proxy_route":     redactProxyForLog(opts.ProxyURL),
+				"next_step":       "Run `sudo systemctl reload antigravity-hub` (or send SIGHUP to supervisor PID) for zero-downtime worker switchover.",
 			})
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&checkOnly, "check", false, "Only check for newer releases without modifying the binary")
 	cmd.Flags().BoolVar(&force, "force", false, "Re-download and install even if already on the latest version")
+	cmd.Flags().StringVar(&proxyOverride, "proxy", "", "Explicit proxy URL override (e.g. socks5h://host:port or http://host:port)")
+	cmd.Flags().StringVar(&masterKeyPath, "master-key", "", "Path to master.key for reading encrypted Hub proxy credentials")
 	return cmd
 }

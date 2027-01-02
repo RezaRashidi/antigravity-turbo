@@ -102,6 +102,12 @@ func TestEnterpriseAdminUpdateSecurityAuditAndAssets(t *testing.T) {
 	if ok, _ := st["ok"].(bool); !ok || st["current_version"] == "" || st["cli_command"] == "" {
 		t.Fatalf("unexpected /update payload: %v", st)
 	}
+	if cliCmd, _ := st["cli_command"].(string); !strings.Contains(cliCmd, "systemctl reload antigravity-hub") || !strings.Contains(cliCmd, "--data-dir ") {
+		t.Fatalf("expected cli_command to target antigravity-hub with --data-dir, got %q", cliCmd)
+	}
+	if _, hasProxy := st["update_proxy"]; !hasProxy {
+		t.Fatalf("expected update_proxy field in /update payload: %v", st)
+	}
 
 	// 3. POST /update/apply and /update/restart MUST reject missing/invalid step-up re-auth.
 	noStep := doAdminJSONReq(t, h, http.MethodPost, "/enterprise/api/admin/update/apply", cookie, csrf, map[string]any{

@@ -53,7 +53,8 @@ func (h *Hub) handleAdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
 		"zero_downtime_capable": h.ZeroDowntimeCapable(),
 		"draining":              h.IsDraining(),
 		"active_streams":        activeStreams,
-		"cli_command":           "sudo antigravity-turbo enterprise update && sudo systemctl reload antigravity-enterprise",
+		"update_proxy":          h.BuildUpdaterProxySummary(),
+		"cli_command":           enterpriseUpdateCLICommand(h.dataDir),
 		"status":                status,
 	}
 
@@ -127,7 +128,7 @@ func (h *Hub) handleAdminUpdateApply(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusForbidden, map[string]any{
 				"ok":          false,
 				"error":       "binary_read_only: " + reason,
-				"cli_command": "sudo antigravity-turbo enterprise update && sudo systemctl reload antigravity-enterprise",
+				"cli_command": enterpriseUpdateCLICommand(h.dataDir),
 			})
 			return
 		}
