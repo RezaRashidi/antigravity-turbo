@@ -337,10 +337,16 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 	}
 
 	// Network, Benchmarks, Usage & Services
-	modes := [4]string{"auto", "direct", "http", "socks5"}
+	modes := [5]string{"auto", "direct", "dns", "http", "socks5"}
 	for i := range s.proxyModeBtns {
 		if s.proxyModeBtns[i].Clicked(gtx) {
 			m := modes[i]
+			if m == "dns" {
+				s.dnsPanelOpen = true
+				s.invalidate()
+				continue
+			}
+			s.dnsPanelOpen = false
 			rawU := strings.TrimSpace(s.proxyURLIn.Text())
 			if (m == "http" || m == "socks5") && rawU == "" {
 				s.setToast("warning", "Enter a "+strings.ToUpper(m)+" proxy URL first before enabling "+strings.ToUpper(m)+" mode", "", false)
@@ -354,6 +360,7 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 			})
 		}
 	}
+	s.handleDNSNetworkEvents(gtx)
 	if s.proxySaveBtn.Clicked(gtx) {
 		rawU := strings.TrimSpace(s.proxyURLIn.Text())
 		m := s.proxyCfg.Mode

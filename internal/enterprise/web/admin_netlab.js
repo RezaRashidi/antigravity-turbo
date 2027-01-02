@@ -65,8 +65,8 @@
       disabled: running,
       onChange: (e) => { d.route_source = e.target.value; render(); },
     }, [
-      ['active', `Active Live Proxy (${nl.proxy_summary || state.proxy.summary || 'direct'})`],
-      ['draft', `Draft Form Proxy (${state.proxyDraft.mode === 'direct' ? 'direct' : (state.proxyDraft.mode + '://' + (state.proxyDraft.host || '?') + ':' + (state.proxyDraft.port || '?'))})`],
+      ['active', `Active Live Transport (${nl.proxy_summary || state.proxy.summary || 'direct'})`],
+      ['draft', `Draft Form Transport (${state.proxyDraft.mode === 'direct' ? 'direct' : (state.proxyDraft.mode === 'dns' ? ('dns://' + (state.proxyDraft.dnsPrimary || '?')) : (state.proxyDraft.mode + '://' + (state.proxyDraft.host || '?') + ':' + (state.proxyDraft.port || '?')))})`],
     ].map(([v, t]) => {
       const o = el('option', { value: v, text: t });
       if (d.route_source === v) o.selected = true;
@@ -126,14 +126,25 @@
         },
       };
       if (d.route_source === 'draft') {
-        payload.proxy = {
-          mode: state.proxyDraft.mode,
-          host: state.proxyDraft.host.trim(),
-          port: Number(state.proxyDraft.port || 0),
-          username: state.proxyDraft.username.trim(),
-          password: state.proxyDraft.password,
-          clear_password: Boolean(state.proxyDraft.clearPassword),
-        };
+        if (state.proxyDraft.mode === 'dns') {
+          payload.proxy = {
+            mode: 'dns',
+            dns_servers: [state.proxyDraft.dnsPrimary, state.proxyDraft.dnsSecondary]
+              .map((s) => String(s || '').trim())
+              .filter(Boolean),
+            dns_bootstrap: String(state.proxyDraft.dnsBootstrap || '').trim(),
+            dns_prefer_ipv4: state.proxyDraft.dnsPreferIPv4 !== false,
+          };
+        } else {
+          payload.proxy = {
+            mode: state.proxyDraft.mode,
+            host: state.proxyDraft.host.trim(),
+            port: Number(state.proxyDraft.port || 0),
+            username: state.proxyDraft.username.trim(),
+            password: state.proxyDraft.password,
+            clear_password: Boolean(state.proxyDraft.clearPassword),
+          };
+        }
       }
       state.netlabBusy = true;
       render();

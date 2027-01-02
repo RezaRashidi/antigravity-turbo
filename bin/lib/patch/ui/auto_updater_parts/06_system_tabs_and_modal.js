@@ -573,7 +573,10 @@ function renderNetworkTab(turboState, nodes) {
     const cfg = turboState?.proxyConfig || { mode: 'auto', url: '' };
     const pst = turboState?.proxyStatus || null;
     const isWin = String(turboState?.turbo?.os || '').toLowerCase() === 'windows';
-    const displayMode = cfg.mode === 'tun' ? 'DIRECT (TUN)' : String(cfg.mode || 'auto').toUpperCase();
+    const savedMode = cfg.mode === 'tun' ? 'direct' : String(cfg.mode || 'auto').toLowerCase();
+    const uiMode = proxyModeDraft || savedMode;
+    const isDNSView = uiMode === 'dns';
+    const displayMode = cfg.mode === 'tun' ? 'DIRECT (TUN)' : (savedMode === 'dns' ? `CUSTOM DNS (${cfg.dns_summary || 'configured'})` : String(cfg.mode || 'auto').toUpperCase());
     const diagState = String(pst?.diagState || '');
     const isDown = pst?.vpnStatus === 'vpn_disconnected';
     const healthText = isDown
@@ -584,7 +587,7 @@ function renderNetworkTab(turboState, nodes) {
         : (pst?.vpnStatus === 'ok' ? 'var(--tb-green)' : '');
     const card = domEl('div', { className: 'tb-card' }, [
         domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;' }, [
-            domEl('span', { text: `Proxy Mode: ${displayMode}`, style: 'font-weight:700;font-size:13.5px;' }),
+            domEl('span', { text: `Outbound Mode: ${displayMode}`, style: 'font-weight:700;font-size:13.5px;' }),
             domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;' }, [
                 domEl('span', { className: 'tb-badge', text: healthText, style: healthColor ? `color:${healthColor};` : '' }),
                 domEl('span', { className: 'tb-badge', text: net.tunActive ? `TUN (${(net.tunNames || []).join(', ')})` : 'No TUN', style: (net.tunActive && !isDown) ? 'color:var(--tb-green);' : '' }),
@@ -596,7 +599,7 @@ function renderNetworkTab(turboState, nodes) {
     urlIn.addEventListener('input', () => { proxyUrlDraft = urlIn.value; });
     const rewriteSchemeForMode = (raw, mode) => {
         const s = String(raw || '').trim();
-        if (!s || mode === 'auto' || mode === 'direct') return '';
+        if (!s || mode === 'auto' || mode === 'direct' || mode === 'dns') return '';
         const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(s);
         if (!hasScheme) return `${mode === 'socks5' ? 'socks5' : 'http'}://${s}`;
         if (mode === 'socks5') return s.replace(/^[a-z][a-z0-9+.-]*:\/\//i, 'socks5://');
@@ -622,24 +625,34 @@ function renderNetworkTab(turboState, nodes) {
         }
         await fetchCheck(false);
     };
-    for (const m of ['auto', 'direct', 'http', 'socks5']) {
-        const isActive = m === 'direct' ? (cfg.mode === 'direct' || cfg.mode === 'tun') : (cfg.mode === m);
-        const label = m === 'direct' ? 'DIRECT (INC. TUN)' : m.toUpperCase();
+    for (const m of ['auto', 'direct', 'dns', 'http', 'socks5']) {
+        const isActive = m === 'direct' ? (uiMode === 'direct') : (uiMode === m);
+        const label = m === 'direct' ? 'DIRECT (INC. TUN)' : (m === 'dns' ? 'CUSTOM DNS' : m.toUpperCase());
         const b = domEl('button', { className: isActive ? 'tb-btn' : 'tb-btn sec', type: 'button', text: label });
         modeBtns.push(b);
         b.addEventListener('click', async () => {
-            const sendUrl = rewriteSchemeForMode(urlIn.value, m);
-            if ((m === 'http' || m === 'socks5') && !sendUrl) {
-                showToast(`Enter a ${m.toUpperCase()} proxy URL first`, 'warn');
-                urlIn.focus();
+            if (m === 'dns') {
+                proxyModeDraft = 'dns';
+                renderModalBody();
                 return;
             }
+            const sendUrl = rewriteSchemeForMode(urlIn.value, m);
+            if ((m === 'http' || m === 'socks5') && !sendUrl) {
+                proxyModeDraft = null;
+                renderModalBody();
+                showToast(`Enter a ${m.toUpperCase()} proxy URL first`, 'warn');
+                const liveUrlIn = document.querySelector('[data-tb-focus="proxy-url-in"]');
+                if (liveUrlIn && typeof liveUrlIn.focus === 'function') liveUrlIn.focus();
+                return;
+            }
+            proxyModeDraft = null;
             proxyUrlDraft = null;
+            dnsTestResult = null;
             urlIn.value = sendUrl;
             setNetBusy(true);
             try {
                 const r = await postTurbo('proxy', { mode: m, protocol: m === 'socks5' ? 'socks5' : (m === 'http' ? 'http' : ''), url: sendUrl });
-                await handleProxyResult(r, `Proxy mode set to ${label}`);
+                await handleProxyResult(r, `Outbound mode set to ${label}`);
             } finally {
                 setNetBusy(false);
             }
@@ -650,13 +663,14 @@ function renderNetworkTab(turboState, nodes) {
     saveBtn.addEventListener('click', async () => {
         const raw = urlIn.value.trim();
         if (!raw) {
-            showToast('Enter a proxy URL or switch to DIRECT / AUTO', 'warn');
+            showToast('Enter a proxy URL or switch to DIRECT / AUTO / CUSTOM DNS', 'warn');
             urlIn.focus();
             return;
         }
         const nextMode = /^socks/i.test(raw)
             ? 'socks5'
-            : ((cfg.mode === 'direct' || cfg.mode === 'tun' || cfg.mode === 'auto') ? 'http' : cfg.mode);
+            : ((savedMode === 'direct' || savedMode === 'auto' || savedMode === 'dns') ? 'http' : savedMode);
+        proxyModeDraft = null;
         proxyUrlDraft = null;
         setNetBusy(true);
         try {
@@ -678,19 +692,159 @@ function renderNetworkTab(turboState, nodes) {
         }
     });
     card.appendChild(modesRow);
-    card.appendChild(domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [urlIn, saveBtn, scanBtn]));
-    if (Array.isArray(net.candidates) && net.candidates.length > 0) {
-        for (const c of net.candidates.slice(0, 16)) {
-            const useBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Use' });
-            useBtn.addEventListener('click', async () => {
-                await postTurbo('proxy', { mode: c.url.startsWith('socks') ? 'socks5' : 'http', url: c.url });
-                showToast(`Selected proxy ${c.url}`, 'ok');
-                await fetchCheck(false);
+
+    if (isDNSView) {
+        const savedSrvs = Array.isArray(cfg.dns_servers) ? cfg.dns_servers : [];
+        const curPrimary = dnsPrimaryDraft !== null ? dnsPrimaryDraft : (savedSrvs[0] || '');
+        const curSecondary = dnsSecondaryDraft !== null ? dnsSecondaryDraft : (savedSrvs[1] || '');
+        const curBootstrap = dnsBootstrapDraft !== null ? dnsBootstrapDraft : (cfg.dns_bootstrap || '');
+        const curPreferV4 = dnsPreferIPv4Draft !== null ? dnsPreferIPv4Draft : (cfg.dns_prefer_ipv4 !== false);
+        const presets = (Array.isArray(cfg.dns_presets) && cfg.dns_presets.length > 0) ? cfg.dns_presets : [
+            { id: 'shecan_udp', label: 'Shecan (UDP)', dns_servers: ['178.22.122.100', '185.51.200.2'], dns_prefer_ipv4: true },
+            { id: 'shecan_doh', label: 'Shecan (DoH)', dns_servers: ['https://free.shecan.ir/dns-query'], dns_bootstrap: '178.22.122.100', dns_prefer_ipv4: true },
+            { id: 'electro_udp', label: 'Electro (UDP)', dns_servers: ['78.157.42.100', '78.157.42.101'], dns_prefer_ipv4: true },
+            { id: 'cloudflare_doh', label: 'Cloudflare (DoH)', dns_servers: ['https://cloudflare-dns.com/dns-query'], dns_bootstrap: '1.1.1.1', dns_prefer_ipv4: true },
+            { id: 'cloudflare_dot', label: 'Cloudflare (DoT)', dns_servers: ['tls://1.1.1.1:853', 'tls://1.0.0.1:853'], dns_prefer_ipv4: true },
+            { id: 'adguard_doq', label: 'AdGuard (DoQ)', dns_servers: ['quic://dns.adguard-dns.com:853'], dns_bootstrap: '94.140.14.14', dns_prefer_ipv4: true },
+        ];
+        const dnsPrimaryIn = domEl('input', {
+            className: 'tb-input', style: 'width:100%;',
+            value: curPrimary,
+            placeholder: 'Primary DNS: 178.22.122.100 · https://... · h3://... · tls://... · quic://... · sdns://...',
+            attrs: { 'data-tb-focus': 'dns-primary-in' },
+        });
+        dnsPrimaryIn.addEventListener('input', () => { dnsPrimaryDraft = dnsPrimaryIn.value; });
+        const dnsSecondaryIn = domEl('input', {
+            className: 'tb-input', style: 'width:100%;',
+            value: curSecondary,
+            placeholder: 'Secondary / Failover DNS (optional, e.g. 185.51.200.2 or tcp://178.22.122.100:53)',
+            attrs: { 'data-tb-focus': 'dns-secondary-in' },
+        });
+        dnsSecondaryIn.addEventListener('input', () => { dnsSecondaryDraft = dnsSecondaryIn.value; });
+        const dnsBootstrapIn = domEl('input', {
+            className: 'tb-input', style: 'width:100%;',
+            value: curBootstrap,
+            placeholder: 'Bootstrap DNS IP (optional for DoH/DoT/DoQ hostnames, e.g. 178.22.122.100 or 1.1.1.1)',
+            attrs: { 'data-tb-focus': 'dns-bootstrap-in' },
+        });
+        dnsBootstrapIn.addEventListener('input', () => { dnsBootstrapDraft = dnsBootstrapIn.value; });
+        const preferV4Chk = domEl('input', { type: 'checkbox' });
+        preferV4Chk.checked = Boolean(curPreferV4);
+        preferV4Chk.addEventListener('change', () => { dnsPreferIPv4Draft = preferV4Chk.checked; });
+
+        const presetWrap = domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' });
+        for (const p of presets) {
+            const pb = domEl('button', { className: 'tb-btn sec', type: 'button', text: p.label, style: 'padding:4px 9px;font-size:12px;' });
+            pb.addEventListener('click', () => {
+                const srvs = Array.isArray(p.dns_servers) ? p.dns_servers : (Array.isArray(p.servers) ? p.servers : []);
+                const pref = p.dns_prefer_ipv4 !== undefined ? p.dns_prefer_ipv4 : p.prefer_ipv4;
+                dnsPrimaryDraft = srvs[0] || '';
+                dnsSecondaryDraft = srvs[1] || '';
+                dnsBootstrapDraft = p.dns_bootstrap || p.bootstrap || '';
+                dnsPreferIPv4Draft = pref !== false;
+                dnsTestResult = null;
+                showToast(`Loaded ${p.label} — click Test DNS or Save & Apply DNS`, 'ok');
+                renderModalBody();
             });
-            card.appendChild(domEl('div', { className: 'tb-div-row' }, [
-                domEl('span', { text: `${c.label || c.url} (${c.source || ''})`, style: 'font-size:13px;' }),
-                useBtn,
-            ]));
+            presetWrap.appendChild(pb);
+        }
+
+        const buildDNSPayload = () => ({
+            mode: 'dns',
+            dns_servers: [dnsPrimaryIn.value, dnsSecondaryIn.value].map((s) => String(s || '').trim()).filter(Boolean),
+            dns_bootstrap: String(dnsBootstrapIn.value || '').trim(),
+            dns_prefer_ipv4: Boolean(preferV4Chk.checked),
+        });
+
+        const saveDnsBtn = domEl('button', { className: 'tb-btn', type: 'button', text: 'Save & Apply DNS', disabled: dnsTestBusy });
+        saveDnsBtn.addEventListener('click', async () => {
+            const payload = buildDNSPayload();
+            if (!payload.dns_servers.length) {
+                showToast('Enter at least one DNS server or select a preset', 'warn');
+                dnsPrimaryIn.focus();
+                return;
+            }
+            setNetBusy(true);
+            saveDnsBtn.disabled = true;
+            try {
+                const r = await postTurbo('proxy', payload);
+                if (r?.ok) {
+                    proxyModeDraft = null;
+                    dnsPrimaryDraft = null;
+                    dnsSecondaryDraft = null;
+                    dnsBootstrapDraft = null;
+                    dnsPreferIPv4Draft = null;
+                }
+                await handleProxyResult(r, `Custom DNS active (${payload.dns_servers[0]})`);
+            } finally {
+                setNetBusy(false);
+                saveDnsBtn.disabled = false;
+            }
+        });
+
+        const testDnsBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: dnsTestBusy ? 'Testing DNS...' : 'Test DNS', disabled: dnsTestBusy });
+        testDnsBtn.addEventListener('click', async () => {
+            const payload = buildDNSPayload();
+            if (!payload.dns_servers.length) {
+                showToast('Enter at least one DNS server first', 'warn');
+                dnsPrimaryIn.focus();
+                return;
+            }
+            dnsTestBusy = true;
+            dnsTestResult = null;
+            renderModalBody();
+            try {
+                const res = await agyFetch(getRouterBase() + '/api/multi-account/proxy-test', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                });
+                dnsTestResult = await res.json().catch(() => ({ ok: false, error: 'Invalid response' }));
+                showToast(dnsTestResult?.ok ? `DNS reachable (${dnsTestResult.latencyMs || 0}ms)` : (dnsTestResult?.error || 'DNS test failed'), dnsTestResult?.ok ? 'ok' : 'err');
+            } catch (err) {
+                dnsTestResult = { ok: false, error: String(err?.message || err || 'DNS test failed') };
+                showToast(dnsTestResult.error, 'err');
+            } finally {
+                dnsTestBusy = false;
+                renderModalBody();
+            }
+        });
+
+        const dnsBox = domEl('div', { style: 'display:flex;flex-direction:column;gap:8px;padding-top:4px;' }, [
+            domEl('div', { text: 'Anti-Sanction & Encrypted DNS (UDP · TCP · DoH · DoH3 · DoT · DoQ · DNSCrypt)', style: 'font-size:12px;color:var(--tb-muted);' }),
+            presetWrap,
+            dnsPrimaryIn,
+            dnsSecondaryIn,
+            dnsBootstrapIn,
+            domEl('label', { style: 'display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;' }, [preferV4Chk, domEl('span', { text: 'Prefer IPv4 (A records) — recommended for anti-sanction SNI proxies' })]),
+            domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [saveDnsBtn, testDnsBtn]),
+        ]);
+        if (dnsTestResult) {
+            const probes = Array.isArray(dnsTestResult.dnsProbes) ? dnsTestResult.dnsProbes : [];
+            const probeTxt = probes.map((pr) => `${pr.host} → ${(pr.ips && pr.ips.length) ? pr.ips.join(', ') : (pr.error || 'fail')} (${pr.latency_ms || 0}ms${pr.protocol ? ' · ' + pr.protocol : ''})`).join('\n');
+            dnsBox.appendChild(domEl('pre', {
+                className: 'tb-pre',
+                style: `color:${dnsTestResult.ok ? 'var(--tb-green)' : 'var(--tb-red, #ef4444)'};`,
+                text: `${dnsTestResult.ok ? '✓ Connected' : '✕ Failed'} via ${dnsTestResult.redactedProxy || 'DNS'} (${dnsTestResult.latencyMs || 0}ms${dnsTestResult.dnsLatencyMs ? `, DNS ${dnsTestResult.dnsLatencyMs}ms` : ''})${dnsTestResult.statusCode ? ` · HTTP ${dnsTestResult.statusCode}` : ''}${dnsTestResult.error ? `\nError: ${dnsTestResult.error}` : ''}${probeTxt ? '\n' + probeTxt : ''}`,
+            }));
+        }
+        card.appendChild(dnsBox);
+    } else {
+        card.appendChild(domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [urlIn, saveBtn, scanBtn]));
+        if (Array.isArray(net.candidates) && net.candidates.length > 0) {
+            for (const c of net.candidates.slice(0, 16)) {
+                const useBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Use' });
+                useBtn.addEventListener('click', async () => {
+                    proxyModeDraft = null;
+                    await postTurbo('proxy', { mode: c.url.startsWith('socks') ? 'socks5' : 'http', url: c.url });
+                    showToast(`Selected proxy ${c.url}`, 'ok');
+                    await fetchCheck(false);
+                });
+                card.appendChild(domEl('div', { className: 'tb-div-row' }, [
+                    domEl('span', { text: `${c.label || c.url} (${c.source || ''})`, style: 'font-size:13px;' }),
+                    useBtn,
+                ]));
+            }
         }
     }
     nodes.push(card);
@@ -981,7 +1135,7 @@ function renderModalBody(opts = {}) {
         rtl: ['RTL & Reading', 'Configure right-to-left typography and font preferences.'],
         flags: ['Flags & Usage', 'Feature flags, model pricing, and usage telemetry.'],
         backups: ['Backups & Data', 'Manage local patch backups and configuration snapshots.'],
-        network: ['Network & Proxy', 'Configure SOCKS5/HTTP upstream proxy and reachability checks.'],
+        network: ['Network & Proxy', 'Configure Anti-Sanction / Custom DNS, SOCKS5/HTTP proxy, and reachability checks.'],
         errors: ['Errors & Traffic', 'Live error diagnostics, request logs, and trace IDs.'],
     };
     const [tabTitle, tabSub] = tabMetaMap[activeTab] || ['Control Center', 'Antigravity Suite settings.'];
@@ -1062,6 +1216,12 @@ function openUpdaterModal() {
         if (typeof stopNetLabPoll === 'function') stopNetLabPoll();
         revokeMediaTestURLs();
         if (errAutoTimer) { clearInterval(errAutoTimer); errAutoTimer = null; errAutoEnabled = false; }
+        proxyModeDraft = null;
+        dnsPrimaryDraft = null;
+        dnsSecondaryDraft = null;
+        dnsBootstrapDraft = null;
+        dnsPreferIPv4Draft = null;
+        dnsTestResult = null;
         lastModalPollSig = '';
         if (modalScope) modalScope.dispose();
         else if (modalEscapeHandler) { window.removeEventListener('keydown', modalEscapeHandler); modalEscapeHandler = null; }

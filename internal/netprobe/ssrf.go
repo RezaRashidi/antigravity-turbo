@@ -94,6 +94,15 @@ func ValidatePublicHTTPSURL(ctx context.Context, rawURL string) error {
 	if inUnitTestLoopback {
 		return nil
 	}
+	// When user-configured custom DNS (mode=="dns") is active, resolve via that resolver instead of potentially poisoned system DNS.
+	if res := ActiveDNSResolver(); res != nil {
+		lookupCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		if _, _, err := res.LookupIP(lookupCtx, host); err != nil {
+			return fmt.Errorf("custom DNS lookup failed for %q: %w", host, err)
+		}
+		return nil
+	}
 
 	lookupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -142,6 +151,20 @@ func ValidateCustomEndpointURL(ctx context.Context, rawURL string) error {
 		return nil
 	}
 	if isGoTestBinary() {
+		return nil
+	}
+	if res := ActiveDNSResolver(); res != nil {
+		lookupCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		ips, _, err := res.LookupIP(lookupCtx, host)
+		if err != nil {
+			return fmt.Errorf("custom DNS lookup failed for %q: %w", host, err)
+		}
+		for _, ip := range ips {
+			if IsDisallowedRemoteIP(ip) {
+				return fmt.Errorf("hostname %q resolves to disallowed IP %s", host, ip.String())
+			}
+		}
 		return nil
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -216,12 +239,24 @@ func NewCustomEndpointRedirectChecker() func(req *http.Request, via []*http.Requ
 			}
 			if !isGoTestBinary() && clean != "" && net.ParseIP(clean) == nil {
 				lookupCtx, cancel := context.WithTimeout(req.Context(), 3*time.Second)
-				addrs, err := net.DefaultResolver.LookupIPAddr(lookupCtx, clean)
-				cancel()
-				if err == nil {
-					for _, addr := range addrs {
-						if IsDisallowedRemoteIP(addr.IP) {
-							return fmt.Errorf("refusing SSRF redirect to disallowed resolved IP %s", addr.IP.String())
+				if res := ActiveDNSResolver(); res != nil {
+					ips, _, err := res.LookupIP(lookupCtx, clean)
+					cancel()
+					if err == nil {
+						for _, ip := range ips {
+							if IsDisallowedRemoteIP(ip) {
+								return fmt.Errorf("refusing SSRF redirect to disallowed resolved IP %s", ip.String())
+							}
+						}
+					}
+				} else {
+					addrs, err := net.DefaultResolver.LookupIPAddr(lookupCtx, clean)
+					cancel()
+					if err == nil {
+						for _, addr := range addrs {
+							if IsDisallowedRemoteIP(addr.IP) {
+								return fmt.Errorf("refusing SSRF redirect to disallowed resolved IP %s", addr.IP.String())
+							}
 						}
 					}
 				}

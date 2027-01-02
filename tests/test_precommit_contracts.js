@@ -260,6 +260,17 @@ describe('Pre-Commit Contracts & Behavioral Checks', () => {
         const statusBadge = walkDom(modal, (n) => n.classList.contains('agy-proxy-status-box'))[0];
         assert.match(statusBadge.textContent, /Connected \(http:\/\/127\.0\.0\.1:2070, HTTP 200\)/);
         assert.match(resultsBox.textContent, /http:\/\/127\.0\.0\.1:2070 \(saved\) -> HTTP 200 \(25ms\)/);
+
+        // Exercise Custom DNS mode & preset fill inside Proxy & Connection Settings modal
+        modeSel.value = 'dns';
+        const shecanBtn = walkDom(modal, (n) => n.tagName === 'BUTTON' && n.textContent.trim() === 'Shecan (UDP)')[0];
+        assert.ok(shecanBtn, 'vpn_banner.js must render Shecan (UDP) DNS preset button');
+        await shecanBtn.click();
+        fetchLog.length = 0;
+        await btnByText('Save & Apply').click();
+        const dnsSaveCall = fetchLog.find((c) => c.url.endsWith('/api/multi-account/proxy-config'));
+        assert.ok(dnsSaveCall && dnsSaveCall.body.mode === 'dns', 'Save & Apply in DNS mode must post mode=dns');
+        assert.deepEqual(dnsSaveCall.body.dns_servers, ['178.22.122.100', '185.51.200.2']);
     });
 
     test('vpn_banner.js + styles.css enforce no-drag clickability and enterprise LAN/domain UX', async () => {

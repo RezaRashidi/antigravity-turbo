@@ -209,6 +209,13 @@ function buildContextWindowControl({ value = 0, defaultLabel = 'Model Default', 
 }
 let codexCbDraft = '';
 let proxyUrlDraft = null;
+let proxyModeDraft = null;
+let dnsPrimaryDraft = null;
+let dnsSecondaryDraft = null;
+let dnsBootstrapDraft = null;
+let dnsPreferIPv4Draft = null;
+let dnsTestResult = null;
+let dnsTestBusy = false;
 const rtlFontDrafts = {};
 let customRelUrlDraft = '';
 let customRelVerDraft = '';

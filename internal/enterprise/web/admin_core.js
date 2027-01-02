@@ -60,7 +60,7 @@
     tokens: [],
     usageSubTab: 'analytics',
     usageFilters: {
-      range: '7d',
+      range: 'today',
       from: '',
       to: '',
       user_id: '',
@@ -124,8 +124,8 @@
     lastCreatedExpires: '',
     inviteLinks: {},
     setup2FA: null,
-    proxy: { mode: 'direct', host: '', port: 1080, username: '', has_password: false, summary: 'direct' },
-    proxyDraft: { mode: 'direct', host: '', port: '1080', username: '', password: '', clearPassword: false },
+    proxy: { mode: 'direct', host: '', port: 1080, username: '', has_password: false, dns_servers: [], dns_bootstrap: '', dns_prefer_ipv4: true, dns_presets: [], summary: 'direct' },
+    proxyDraft: { mode: 'direct', host: '', port: '1080', username: '', password: '', clearPassword: false, dnsPrimary: '', dnsSecondary: '', dnsBootstrap: '', dnsPreferIPv4: true },
     proxyTest: null,
     proxyScan: [],
     proxyBusy: false,
@@ -771,6 +771,7 @@
       if (px.data.ok) {
         state.proxy = px.data;
         state.orgName = px.data.org_name || state.orgName;
+        const srvs = Array.isArray(px.data.dns_servers) ? px.data.dns_servers : [];
         state.proxyDraft = {
           mode: px.data.mode || 'direct',
           host: px.data.host || '',
@@ -778,6 +779,10 @@
           username: px.data.username || '',
           password: '',
           clearPassword: false,
+          dnsPrimary: srvs[0] || '',
+          dnsSecondary: srvs[1] || '',
+          dnsBootstrap: px.data.dns_bootstrap || '',
+          dnsPreferIPv4: px.data.dns_prefer_ipv4 !== false,
         };
       }
       if (nl.data.ok) {

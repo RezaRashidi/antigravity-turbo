@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/dnsresolve"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 	selfupdate "github.com/creativeprojects/go-selfupdate"
@@ -30,6 +31,7 @@ var allowedUpdateHosts = map[string]bool{
 }
 
 type updateProxyCtxKey struct{}
+type updateCustomDNSCtxKey struct{}
 
 func hasExplicitProxyURL(proxyURL string) bool {
 	p := strings.TrimSpace(proxyURL)
@@ -48,6 +50,14 @@ func withUpdateProxyContext(ctx context.Context, proxyURL string) context.Contex
 		return ctx
 	}
 	return context.WithValue(ctx, updateProxyCtxKey{}, strings.TrimSpace(proxyURL))
+}
+
+func withUpdateTransportContext(ctx context.Context, opts Options) context.Context {
+	ctx = withUpdateProxyContext(ctx, opts.ProxyURL)
+	if len(opts.DNSServers) > 0 {
+		ctx = context.WithValue(ctx, updateCustomDNSCtxKey{}, true)
+	}
+	return ctx
 }
 
 func validateUpdateFetchURL(ctx context.Context, rawURL string) error {
@@ -88,9 +98,12 @@ func validateUpdateFetchURLWithProxy(ctx context.Context, rawURL, proxyURL strin
 	if !allowedUpdateHosts[host] {
 		return fmt.Errorf("refusing non-GitHub update host %q", host)
 	}
-	// When an explicit proxy (e.g. socks5h://) is configured, DNS resolution happens remotely on the proxy;
-	// skip local DNS lookup so poisoned/offline local DNS never blocks allowlisted GitHub HTTPS URLs.
+	// When an explicit proxy (e.g. socks5h://) or custom anti-sanction DNS is configured,
+	// skip local OS DNS lookup so poisoned/offline local DNS never blocks allowlisted GitHub HTTPS URLs.
 	if hasExplicitProxyURL(effProxy) {
+		return nil
+	}
+	if customDNS, _ := ctx.Value(updateCustomDNSCtxKey{}).(bool); customDNS {
 		return nil
 	}
 	return netprobe.ValidatePublicHTTPSURL(ctx, rawURL)
@@ -137,13 +150,38 @@ func newSafeUpdateHTTPClient(timeout time.Duration) *http.Client {
 }
 
 func newSafeUpdateHTTPClientWithProxy(timeout time.Duration, proxyURL string) *http.Client {
+	cl, _ := newSafeUpdateHTTPClientWithOptions(timeout, Options{ProxyURL: proxyURL})
+	return cl
+}
+
+func newSafeUpdateHTTPClientWithOptions(timeout time.Duration, opts Options) (*http.Client, func()) {
 	tr := &http.Transport{}
-	_ = netprobe.ConfigureTransportProxy(tr, resolveUpdateProxyFunc(proxyURL), netprobe.SafeDialOptions{Timeout: 15 * time.Second})
+	cleanup := func() {}
+	if !hasExplicitProxyURL(opts.ProxyURL) && len(opts.DNSServers) > 0 {
+		if res, err := dnsresolve.NewResolver(dnsresolve.Config{
+			Servers:     opts.DNSServers,
+			Bootstrap:   opts.DNSBootstrap,
+			PreferIPv4:  opts.DNSPreferIPv4,
+			Timeout:     4 * time.Second,
+			DialTimeout: 15 * time.Second,
+		}); err == nil {
+			tr.Proxy = nil
+			tr.DialContext = res.DialContext
+			cleanup = func() {
+				tr.CloseIdleConnections()
+				_ = res.Close()
+			}
+		} else {
+			_ = netprobe.ConfigureTransportProxy(tr, resolveUpdateProxyFunc(opts.ProxyURL), netprobe.SafeDialOptions{Timeout: 15 * time.Second})
+		}
+	} else {
+		_ = netprobe.ConfigureTransportProxy(tr, resolveUpdateProxyFunc(opts.ProxyURL), netprobe.SafeDialOptions{Timeout: 15 * time.Second})
+	}
 	return &http.Client{
 		Timeout:       timeout,
 		Transport:     tr,
-		CheckRedirect: newDownloadRedirectChecker(proxyURL),
-	}
+		CheckRedirect: newDownloadRedirectChecker(opts.ProxyURL),
+	}, cleanup
 }
 
 type ghAssetJSON struct {
@@ -189,8 +227,16 @@ func (r *ghReleaseJSON) GetAssets() []selfupdate.SourceAsset {
 type safeGitHubSource struct {
 	apiClient      *http.Client
 	downloadClient *http.Client
+	closeFn        func()
 	apiBaseURL     string
 	proxyURL       string
+	opts           Options
+}
+
+func (s *safeGitHubSource) Close() {
+	if s != nil && s.closeFn != nil {
+		s.closeFn()
+	}
 }
 
 func newSafeGitHubSource() *safeGitHubSource {
@@ -198,16 +244,27 @@ func newSafeGitHubSource() *safeGitHubSource {
 }
 
 func newSafeGitHubSourceWithProxy(proxyURL string) *safeGitHubSource {
+	return newSafeGitHubSourceWithOptions(Options{ProxyURL: proxyURL})
+}
+
+func newSafeGitHubSourceWithOptions(opts Options) *safeGitHubSource {
+	apiCl, closeAPI := newSafeUpdateHTTPClientWithOptions(20*time.Second, opts)
+	dlCl, closeDL := newSafeUpdateHTTPClientWithOptions(3*time.Minute, opts)
 	return &safeGitHubSource{
-		apiClient:      newSafeUpdateHTTPClientWithProxy(20*time.Second, proxyURL),
-		downloadClient: newSafeUpdateHTTPClientWithProxy(3*time.Minute, proxyURL),
-		apiBaseURL:     "https://api.github.com",
-		proxyURL:       strings.TrimSpace(proxyURL),
+		apiClient:      apiCl,
+		downloadClient: dlCl,
+		closeFn: func() {
+			closeAPI()
+			closeDL()
+		},
+		apiBaseURL: "https://api.github.com",
+		proxyURL:   strings.TrimSpace(opts.ProxyURL),
+		opts:       opts,
 	}
 }
 
 func (s *safeGitHubSource) ListReleases(ctx context.Context, repository selfupdate.Repository) ([]selfupdate.SourceRelease, error) {
-	ctx = withUpdateProxyContext(ctx, s.proxyURL)
+	ctx = withUpdateTransportContext(ctx, s.opts)
 	owner, repo, err := repository.GetSlug()
 	if err != nil {
 		return nil, err
@@ -272,7 +329,7 @@ func (s *safeGitHubSource) DownloadReleaseAsset(ctx context.Context, rel *selfup
 	if dlURL == "" {
 		return nil, fmt.Errorf("asset ID %d: %w", assetID, selfupdate.ErrAssetNotFound)
 	}
-	ctx = withUpdateProxyContext(ctx, s.proxyURL)
+	ctx = withUpdateTransportContext(ctx, s.opts)
 	if err := validateUpdateFetchURLWithProxy(ctx, dlURL, s.proxyURL); err != nil {
 		return nil, err
 	}

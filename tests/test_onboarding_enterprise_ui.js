@@ -349,6 +349,13 @@ test('Patch versions bumped for selector, share, auto_updater, and scroll_fix', 
     };
     assert.ok(cmp(pv.patches.selector.version, '4.1.52') >= 0, `selector version ${pv.patches.selector.version}`);
     assert.ok(cmp(pv.patches.share.version, '2.0.48') >= 0, `share version ${pv.patches.share.version}`);
-    assert.ok(cmp(pv.patches.auto_updater.version, '2.0.47') >= 0, `auto_updater version ${pv.patches.auto_updater.version}`);
+    assert.ok(cmp(pv.patches.auto_updater.version, '2.0.48') >= 0, `auto_updater version ${pv.patches.auto_updater.version}`);
     assert.ok(pv.patches.scroll_fix && cmp(pv.patches.scroll_fix.version, '1.0.0') >= 0, 'scroll_fix standalone patch missing');
+
+    // In-App Turbo Control Center exposes Custom DNS mode, presets, and probe test.
+    const sysTabs = read('bin/lib/patch/ui/auto_updater_parts/06_system_tabs_and_modal.js');
+    assert.match(sysTabs, /CUSTOM DNS/);
+    assert.match(sysTabs, /dns_servers/);
+    assert.match(sysTabs, /Save & Apply DNS/);
+    assert.match(sysTabs, /\/api\/multi-account\/proxy-test/);
 });

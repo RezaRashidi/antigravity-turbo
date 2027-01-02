@@ -59,6 +59,21 @@ func (s *AppState) applyRefreshSnapshot(snap *refreshSnapshot) {
 	if s.proxyURLIn.Text() == "" && snap.pCfg.URL != "" {
 		s.proxyURLIn.SetText(snap.pCfg.URL)
 	}
+	if s.dnsPrimaryIn.Text() == "" && len(snap.pCfg.DNSServers) > 0 {
+		s.dnsPrimaryIn.SetText(snap.pCfg.DNSServers[0])
+	}
+	if s.dnsSecondaryIn.Text() == "" && len(snap.pCfg.DNSServers) > 1 {
+		s.dnsSecondaryIn.SetText(snap.pCfg.DNSServers[1])
+	}
+	if s.dnsBootstrapIn.Text() == "" && snap.pCfg.DNSBootstrap != "" {
+		s.dnsBootstrapIn.SetText(snap.pCfg.DNSBootstrap)
+	}
+	if snap.pCfg.DNSPreferIPv4 != nil {
+		s.dnsPreferV4Bool.Value = *snap.pCfg.DNSPreferIPv4
+	}
+	if snap.pCfg.Mode == "dns" {
+		s.dnsPanelOpen = true
+	}
 	if s.rtlFaIn.Text() == "" && snap.rtl.FaFont != "" {
 		s.rtlFaIn.SetText(snap.rtl.FaFont)
 	}

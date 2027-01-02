@@ -189,8 +189,8 @@ func NewHub(ctx context.Context, opts HubOptions) (*Hub, error) {
 	}
 	if (cfg.ProxyMode != "" && cfg.ProxyMode != "direct") || cfg.ResilientNetwork || cfg.NetworkTuning != nil {
 		pass, _ := store.GetSecret(ctx, secretKeyUpstreamProxyPass)
-		if _, pErr := isoPool.ApplyProxyWithTuning(cfg.ProxyMode, cfg.ProxyHost, cfg.ProxyPort, cfg.ProxyUsername, string(pass), cfg.ResilientNetwork, cfg.NetworkTuning); pErr != nil {
-			hubLog.Warn("proxy", "failed to apply saved upstream proxy/tuning on startup", map[string]any{"error": pErr.Error()})
+		if _, pErr := isoPool.ApplyOutboundWithTuning(OutboundConfigFromHubConfig(cfg, string(pass)), cfg.ResilientNetwork, cfg.NetworkTuning); pErr != nil {
+			hubLog.Warn("proxy", "failed to apply saved upstream proxy/dns/tuning on startup", map[string]any{"error": pErr.Error()})
 		}
 		pass.Clear()
 	}

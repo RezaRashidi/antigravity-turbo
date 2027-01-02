@@ -120,7 +120,14 @@
     const f = state.usageFilters;
     const rangeSel = el('select', {
       className: 'ent-select',
-      onChange: (e) => { f.range = e.target.value; render(); },
+      onChange: async (e) => {
+        f.range = e.target.value;
+        if (f.range !== 'custom') {
+          f.page = 1;
+          await onApply();
+        }
+        render();
+      },
     }, [
       ['1h', 'Last 1h'],
       ['5h', 'Last 5h'],
@@ -1019,13 +1026,25 @@
   function renderNetworkProxy() {
     const d = state.proxyDraft;
     const isDirect = d.mode === 'direct';
+    const isDNS = d.mode === 'dns';
+    const dnsPresets = (Array.isArray(state.proxy.dns_presets) && state.proxy.dns_presets.length)
+      ? state.proxy.dns_presets
+      : [
+          { id: 'shecan_udp', label: 'Shecan (UDP)', protocol: 'UDP', dns_servers: ['178.22.122.100', '185.51.200.2'], dns_prefer_ipv4: true },
+          { id: 'shecan_doh', label: 'Shecan (DoH)', protocol: 'DoH', dns_servers: ['https://free.shecan.ir/dns-query'], dns_bootstrap: '178.22.122.100', dns_prefer_ipv4: true },
+          { id: 'electro_udp', label: 'Electro (UDP)', protocol: 'UDP', dns_servers: ['78.157.42.100', '78.157.42.101'], dns_prefer_ipv4: true },
+          { id: 'cloudflare_doh', label: 'Cloudflare (DoH)', protocol: 'DoH', dns_servers: ['https://cloudflare-dns.com/dns-query'], dns_bootstrap: '1.1.1.1', dns_prefer_ipv4: true },
+          { id: 'cloudflare_dot', label: 'Cloudflare (DoT)', protocol: 'DoT', dns_servers: ['tls://1.1.1.1:853', 'tls://1.0.0.1:853'], dns_prefer_ipv4: true },
+          { id: 'adguard_doq', label: 'AdGuard (DoQ)', protocol: 'DoQ', dns_servers: ['quic://dns.adguard-dns.com:853'], dns_bootstrap: '94.140.14.14', dns_prefer_ipv4: true },
+        ];
 
     const orgIn = el('input', { className: 'ent-input', value: state.orgName, placeholder: 'Organization Name' });
     const modeSel = el('select', {
       className: 'ent-select ent-full',
-      onChange: (e) => { state.proxyDraft.mode = e.target.value; render(); },
+      onChange: (e) => { state.proxyDraft.mode = e.target.value; state.proxyTest = null; render(); },
     }, [
       ['direct', 'Direct (No Proxy)'],
+      ['dns', 'Anti-Sanction / Custom DNS (UDP · TCP · DoH · DoH3 · DoT · DoQ · DNSCrypt)'],
       ['socks5', 'SOCKS5 Proxy (Remote DNS — socks5h://)'],
       ['http', 'HTTP / HTTPS Proxy'],
     ].map(([v, t]) => {
@@ -1055,6 +1074,25 @@
       type: 'checkbox', className: 'ent-chk', checked: d.clearPassword, disabled: isDirect || !state.proxy.has_password,
       onChange: (e) => { state.proxyDraft.clearPassword = e.target.checked; render(); },
     });
+    const dnsPrimaryIn = el('input', {
+      className: 'ent-input ent-full', value: d.dnsPrimary || '',
+      placeholder: '178.22.122.100, https://free.shecan.ir/dns-query, tls://..., quic://..., sdns://...',
+      onInput: (e) => { state.proxyDraft.dnsPrimary = e.target.value; },
+    });
+    const dnsSecondaryIn = el('input', {
+      className: 'ent-input ent-full', value: d.dnsSecondary || '',
+      placeholder: 'Optional failover DNS (e.g. 185.51.200.2 or tcp://178.22.122.100:53)',
+      onInput: (e) => { state.proxyDraft.dnsSecondary = e.target.value; },
+    });
+    const dnsBootstrapIn = el('input', {
+      className: 'ent-input ent-full', value: d.dnsBootstrap || '',
+      placeholder: 'Optional bootstrap DNS IP for DoH/DoT/DoQ hostnames (e.g. 178.22.122.100 or 1.1.1.1)',
+      onInput: (e) => { state.proxyDraft.dnsBootstrap = e.target.value; },
+    });
+    const dnsPreferV4Chk = el('input', {
+      type: 'checkbox', className: 'ent-chk', checked: d.dnsPreferIPv4 !== false,
+      onChange: (e) => { state.proxyDraft.dnsPreferIPv4 = e.target.checked; render(); },
+    });
     const stepUpPwIn = el('input', {
       className: 'ent-input', type: 'password', placeholder: 'Admin Password (step-up)', autocomplete: 'current-password',
     });
@@ -1065,12 +1103,20 @@
     const buildPayload = (includeStepUp) => {
       const payload = {
         mode: state.proxyDraft.mode,
-        host: state.proxyDraft.host.trim(),
-        port: Number(state.proxyDraft.port || 0),
-        username: state.proxyDraft.username.trim(),
-        password: state.proxyDraft.password,
-        clear_password: Boolean(state.proxyDraft.clearPassword),
       };
+      if (state.proxyDraft.mode === 'dns') {
+        payload.dns_servers = [state.proxyDraft.dnsPrimary, state.proxyDraft.dnsSecondary]
+          .map((s) => String(s || '').trim())
+          .filter(Boolean);
+        payload.dns_bootstrap = String(state.proxyDraft.dnsBootstrap || '').trim();
+        payload.dns_prefer_ipv4 = state.proxyDraft.dnsPreferIPv4 !== false;
+      } else {
+        payload.host = state.proxyDraft.host.trim();
+        payload.port = Number(state.proxyDraft.port || 0);
+        payload.username = state.proxyDraft.username.trim();
+        payload.password = state.proxyDraft.password;
+        payload.clear_password = Boolean(state.proxyDraft.clearPassword);
+      }
       if (includeStepUp) {
         if (stepUpPwIn.value) payload.step_up_password = stepUpPwIn.value;
         if (state.adminTotpEnabled && stepUpTotpIn.value.trim()) payload.step_up_totp = stepUpTotpIn.value.trim();
@@ -1081,14 +1127,23 @@
     let testBox = null;
     if (state.proxyTest) {
       const t = state.proxyTest;
+      const probeLines = Array.isArray(t.dns_probes) && t.dns_probes.length
+        ? t.dns_probes.map((pr) => {
+            const ips = Array.isArray(pr.ips) && pr.ips.length ? pr.ips.join(', ') : (pr.error || 'unresolved');
+            const meta = [pr.protocol, pr.latency_ms ? `${pr.latency_ms}ms` : ''].filter(Boolean).join(' · ');
+            return `${pr.host} → ${ips}${meta ? ' (' + meta + ')' : ''}`;
+          }).join(' | ')
+        : '';
       testBox = el('div', { className: 'ent-msg ' + (t.ok ? 'ok' : 'err') }, [
-        el('div', { text: `${t.ok ? 'Connected' : 'Connection Failed'} via ${t.proxy_summary || d.mode} (${t.latency_ms || 0} ms)` }),
+        el('div', { text: `${t.ok ? 'Connected' : 'Connection Failed'} via ${t.proxy_summary || d.mode} (${t.latency_ms || 0} ms${t.dns_latency_ms ? `, DNS ${t.dns_latency_ms} ms` : ''})` }),
+        probeLines ? el('div', { className: 'ent-mono', text: `DNS: ${probeLines}` }) : null,
         el('div', { className: 'ent-mono', text: `OAuth: ${t.oauth_reachable ? 'OK (' + t.oauth_status + ')' : (t.oauth_error || 'FAIL')} | CloudCode: ${t.cloudcode_reachable ? 'OK (' + t.cloudcode_status + ')' : (t.cloudcode_error || 'FAIL')}` }),
+        !t.ok && t.error ? el('div', { className: 'ent-mono', text: t.error }) : null,
       ]);
     }
 
     let scanBox = null;
-    if (state.proxyScan && state.proxyScan.length > 0) {
+    if (!isDNS && state.proxyScan && state.proxyScan.length > 0) {
       scanBox = el('div', { className: 'ent-step-box ent-col' }, [
         el('div', { className: 'ent-muted', text: `Detected ${state.proxyScan.length} local proxy port(s) on server — click to fill:` }),
         el('div', { className: 'ent-row' }, state.proxyScan.map((p) => el('button', {
@@ -1104,23 +1159,52 @@
       ]);
     }
 
+    const dnsSection = isDNS ? el('div', { className: 'ent-col' }, [
+      el('div', { className: 'ent-step-box ent-col' }, [
+        el('div', { className: 'ent-muted', text: 'Quick Anti-Sanction & Encrypted DNS Presets — click to fill:' }),
+        el('div', { className: 'ent-row' }, dnsPresets.map((p) => el('button', {
+          className: 'ent-scan-pill',
+          text: p.label,
+          onClick: () => {
+            const srvs = Array.isArray(p.dns_servers) ? p.dns_servers : (Array.isArray(p.servers) ? p.servers : []);
+            const pref = p.dns_prefer_ipv4 !== undefined ? p.dns_prefer_ipv4 : p.prefer_ipv4;
+            state.proxyDraft.mode = 'dns';
+            state.proxyDraft.dnsPrimary = srvs[0] || '';
+            state.proxyDraft.dnsSecondary = srvs[1] || '';
+            state.proxyDraft.dnsBootstrap = p.dns_bootstrap || p.bootstrap || '';
+            state.proxyDraft.dnsPreferIPv4 = pref !== false;
+            state.proxyTest = null;
+            setMsg(`Loaded preset ${p.label} — click Test Connection or Save & Apply Live.`, false);
+          },
+        }))),
+      ]),
+      el('div', { className: 'ent-grid2' }, [
+        el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Primary DNS Server (UDP / TCP / DoH / DoH3 / DoT / DoQ / sdns://)' }), dnsPrimaryIn]),
+        el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Secondary / Failover DNS (Optional)' }), dnsSecondaryIn]),
+      ]),
+      el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Bootstrap DNS IP (Optional — resolves DoH/DoT/DoQ hostnames without ISP poisoning)' }), dnsBootstrapIn]),
+      el('label', { className: 'ent-row' }, [dnsPreferV4Chk, 'Prefer IPv4 (A records) — recommended for anti-sanction SNI proxies']),
+    ]) : null;
+
     return el('div', {}, [
       el('div', { className: 'ent-page-hdr' }, [
         el('h2', { className: 'ent-page-title', text: 'Network & Proxy' }),
       ]),
       el('div', { className: 'ent-card ent-col' }, [
-        el('h3', { text: 'Outbound Proxy for Google OAuth & CloudCode' }),
-        el('div', { className: 'ent-muted', text: `Active live transport: ${state.proxy.summary || 'direct'}. SOCKS5 automatically resolves DNS remotely (socks5h://) to bypass local DNS blocking and applies immediately without restarting.` }),
-        el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Proxy Mode' }), modeSel]),
-        el('div', { className: 'ent-grid2' }, [
-          el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Host' }), hostIn]),
-          el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Port' }), portIn]),
+        el('h3', { text: 'Outbound Transport for Google OAuth, CloudCode & Self-Updates' }),
+        el('div', { className: 'ent-muted', text: `Active live transport: ${state.proxy.summary || 'direct'}. Supports Direct, Anti-Sanction / Custom DNS (UDP, TCP, DoH, DoH3, DoT, DoQ, DNSCrypt), SOCKS5 (socks5h://), and HTTP proxies without restarting.` }),
+        el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Outbound Mode' }), modeSel]),
+        isDNS ? dnsSection : el('div', { className: 'ent-col' }, [
+          el('div', { className: 'ent-grid2' }, [
+            el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Host' }), hostIn]),
+            el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Port' }), portIn]),
+          ]),
+          el('div', { className: 'ent-grid2' }, [
+            el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Username (Optional)' }), userIn]),
+            el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Password (Encrypted at Rest)' }), passIn]),
+          ]),
+          state.proxy.has_password ? el('label', { className: 'ent-row' }, [clearPassChk, 'Clear saved proxy password']) : null,
         ]),
-        el('div', { className: 'ent-grid2' }, [
-          el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Username (Optional)' }), userIn]),
-          el('div', { className: 'ent-field' }, [el('label', { className: 'ent-label', text: 'Password (Encrypted at Rest)' }), passIn]),
-        ]),
-        state.proxy.has_password ? el('label', { className: 'ent-row' }, [clearPassChk, 'Clear saved proxy password']) : null,
         el('div', { className: 'ent-row' }, [
           stepUpPwIn,
           state.adminTotpEnabled ? stepUpTotpIn : null,
@@ -1136,14 +1220,20 @@
                 state.proxy = r.data;
                 state.proxyDraft.password = '';
                 state.proxyDraft.clearPassword = false;
-                setMsg(`Outbound proxy applied live: ${r.data.summary}`, false);
+                if (Array.isArray(r.data.dns_servers)) {
+                  state.proxyDraft.dnsPrimary = r.data.dns_servers[0] || '';
+                  state.proxyDraft.dnsSecondary = r.data.dns_servers[1] || '';
+                }
+                if (typeof r.data.dns_bootstrap === 'string') state.proxyDraft.dnsBootstrap = r.data.dns_bootstrap;
+                if (typeof r.data.dns_prefer_ipv4 === 'boolean') state.proxyDraft.dnsPreferIPv4 = r.data.dns_prefer_ipv4;
+                setMsg(`Outbound transport applied live: ${r.data.summary}`, false);
               } else {
-                setMsg(r.data.error || 'Failed to save proxy settings', true);
+                setMsg(r.data.error || 'Failed to save network settings', true);
               }
             },
           }),
           el('button', {
-            className: 'ent-btn secondary', disabled: state.proxyBusy, text: 'Test Connection',
+            className: 'ent-btn secondary', disabled: state.proxyBusy, text: isDNS ? 'Test DNS & Upstream' : 'Test Connection',
             onClick: async () => {
               state.proxyBusy = true; state.proxyTest = null; render();
               const r = await api('/enterprise/api/admin/proxy/test', 'POST', buildPayload(false));
@@ -1152,7 +1242,7 @@
               render();
             },
           }),
-          el('button', {
+          !isDNS ? el('button', {
             className: 'ent-btn secondary', disabled: state.proxyBusy, text: 'Scan Local Ports',
             onClick: async () => {
               state.proxyBusy = true; render();
@@ -1165,7 +1255,7 @@
                 setMsg(r.data.error || 'Port scan failed', true);
               }
             },
-          }),
+          }) : null,
         ]),
         scanBox,
         testBox,

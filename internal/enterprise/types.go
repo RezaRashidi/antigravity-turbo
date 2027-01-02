@@ -202,11 +202,14 @@ type Config struct {
 	AdminMustSetup2FA     bool                  `json:"admin_must_setup_2fa"`
 	UpstreamMode          string                `json:"upstream_mode"` // "pinned", "pool_failover", "pool_distribute"
 	UpstreamAccounts      []string              `json:"upstream_accounts"`
-	ProxyMode             string                `json:"proxy_mode,omitempty"` // "direct", "socks5", "http"
+	ProxyMode             string                `json:"proxy_mode,omitempty"` // "direct", "dns", "socks5", "http"
 	ProxyHost             string                `json:"proxy_host,omitempty"`
 	ProxyPort             int                   `json:"proxy_port,omitempty"`
 	ProxyUsername         string                `json:"proxy_username,omitempty"`
 	ProxyHasPassword      bool                  `json:"proxy_has_password,omitempty"`
+	DNSServers            []string              `json:"dns_servers,omitempty"`
+	DNSBootstrap          string                `json:"dns_bootstrap,omitempty"`
+	DNSPreferIPv4         *bool                 `json:"dns_prefer_ipv4,omitempty"`
 	ResilientNetwork      bool                  `json:"resilient_network,omitempty"`
 	NetworkTuning         *egress.NetworkTuning `json:"network_tuning,omitempty"`
 	LogLevel              string                `json:"log_level,omitempty"`

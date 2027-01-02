@@ -187,6 +187,7 @@ func writeProxyConfigFile(mode, rawURL string) error {
 		return err
 	}
 	_ = writeConfigJSONFile(paths.LegacyProxyConfigPath(), cur)
+	netprobe.ResetCache()
 	syncRouterPost("/api/turbo/proxy", map[string]any{"mode": cur["mode"], "url": cur["url"]})
 	return nil
 }

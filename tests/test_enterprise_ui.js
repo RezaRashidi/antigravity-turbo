@@ -512,10 +512,18 @@ describe('Enterprise Web UI & Antigravity Patch UI Hardening', () => {
         vm.runInContext(adminCore, lightCtx);
         assert.equal(lightCtx.window.__agyEntAdmin.state.theme, 'light', 'empty localStorage must default to light theme');
         assert.equal(lightCtx.document.body.attrs['data-theme'], 'light');
-        lightCtx.window.__agyEntAdmin.state.usageFilters.range = 'today';
+        assert.equal(lightCtx.window.__agyEntAdmin.state.usageFilters.range, 'today', 'usageFilters.range must default to today');
         const qs = lightCtx.window.__agyEntAdmin.buildUsageQueryParams(false);
         assert.equal(qs.get('range'), 'today');
         assert.ok(qs.get('tz_offset') !== null && qs.get('tz_offset') !== '', 'today range must include tz_offset');
+
+        // Custom DNS mode & presets wired cleanly in Enterprise Admin UI and NetLab.
+        const netlabSrc = fs.readFileSync(path.join(ENT_WEB_DIR, 'admin_netlab.js'), 'utf8');
+        assert.match(opsSec, /\['dns',\s*'Anti-Sanction \/ Custom DNS/);
+        assert.match(opsSec, /dns_servers/);
+        assert.match(opsSec, /dns_probes/);
+        assert.match(opsSec, /free\.shecan\.ir/);
+        assert.match(netlabSrc, /mode === 'dns'/);
     });
 
     test('03_accounts_and_guards.js does not pollute window.__agyEntLoginUI and patch UI adheres to security & privacy contracts', () => {

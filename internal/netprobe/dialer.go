@@ -21,6 +21,7 @@ type SafeDialOptions struct {
 	AllowLoopback     bool
 	AllowedProxyAddrs []string
 	Timeout           time.Duration
+	BypassCustomDNS   bool
 }
 
 func normalizeProxyAddrKey(u *url.URL) string {
@@ -119,21 +120,13 @@ func NewSafeDialContext(opts SafeDialOptions) func(ctx context.Context, network,
 		if !allowLoop && (cleanHost == "localhost" || strings.HasSuffix(cleanHost, ".localhost") || strings.HasSuffix(cleanHost, ".local") || strings.HasSuffix(cleanHost, ".internal")) {
 			return nil, fmt.Errorf("refusing local/internal hostname %q", host)
 		}
-		addrs, err := net.DefaultResolver.LookupIPAddr(ctx, cleanHost)
+		ips, err := resolveHostIPs(ctx, cleanHost, host, opts.BypassCustomDNS, checkIP)
 		if err != nil {
-			return nil, fmt.Errorf("resolve %q: %w", host, err)
-		}
-		if len(addrs) == 0 {
-			return nil, fmt.Errorf("no IP addresses for %q", host)
-		}
-		for _, a := range addrs {
-			if err := checkIP(a.IP); err != nil {
-				return nil, fmt.Errorf("host %q resolved to blocked IP: %w", host, err)
-			}
+			return nil, err
 		}
 		var lastErr error
-		for _, a := range addrs {
-			conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(a.IP.String(), port))
+		for _, ip := range ips {
+			conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
 			if dErr == nil {
 				return conn, nil
 			}
@@ -428,6 +421,9 @@ func ConfigureTransportProxy(tr *http.Transport, pFn func(*http.Request) (*url.U
 
 func getPooledSafeTransport(pFn func(*http.Request) (*url.URL, error)) *http.Transport {
 	sig, _ := resolveProxySignatureAndAddrs(pFn)
+	if dnsSum := ActiveDNSSummary(); dnsSum != "" {
+		sig += "|dns=" + dnsSum
+	}
 
 	safeTransportMu.Lock()
 	defer safeTransportMu.Unlock()

@@ -174,7 +174,8 @@ func verifyLocalHTTPProxy(addr string) (ok bool, needsAuth bool) {
 	switch code {
 	case http.StatusProxyAuthRequired:
 		return true, true
-	case http.StatusMethodNotAllowed, http.StatusNotFound, http.StatusNotImplemented,
+	case http.StatusBadRequest, http.StatusUnauthorized,
+		http.StatusMethodNotAllowed, http.StatusNotFound, http.StatusNotImplemented,
 		http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
 		return false, false
 	default:
@@ -230,12 +231,13 @@ func probeLocalPorts() []Candidate {
 	return out
 }
 
-// ResetCache clears the cached Discover() report and resets pooled safe HTTP transports.
+// ResetCache clears the cached Discover() report, resets custom DNS cache, and resets pooled safe HTTP transports.
 func ResetCache() {
 	discoverCacheMu.Lock()
 	discoverCacheTime = time.Time{}
 	discoverCacheReport = Report{}
 	discoverCacheMu.Unlock()
+	ResetDNSCache()
 	resetSafeTransportPool()
 }
 
@@ -367,6 +369,9 @@ func hasExplicitConfiguredProxy(reqURL *url.URL) bool {
 	if mode == "direct" || mode == "tun" {
 		return false
 	}
+	if mode == "dns" {
+		return ActiveDNSResolver() != nil
+	}
 	if rawURL != "" && isManualOrAutoProxyMode(mode) {
 		if u, err := url.Parse(rawURL); err == nil && u.Scheme != "" && u.Host != "" {
 			return true
@@ -429,7 +434,7 @@ func isLoopbackEnvProxyAlive(pFn func(*http.Request) (*url.URL, error)) bool {
 // preserving socks5h:// schemes for callers that configure a SOCKS5 DialContext directly.
 func ResolveProxyFunc() func(*http.Request) (*url.URL, error) {
 	mode, rawURL := readProxyConfig()
-	if mode == "direct" || mode == "tun" {
+	if mode == "direct" || mode == "tun" || mode == "dns" {
 		return nil
 	}
 	if rawURL != "" && isManualOrAutoProxyMode(mode) {

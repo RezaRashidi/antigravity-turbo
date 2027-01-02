@@ -155,7 +155,10 @@ func (d *DaemonServer) resolveBridgeUpstreamProxyURL() string {
 				return ""
 			}
 			m := strings.ToLower(strings.TrimSpace(cfg.Mode))
-			if m != "direct" && m != "tun" && strings.TrimSpace(cfg.URL) != "" && !isSelf(cfg.URL) {
+			if m == "dns" || m == "direct" || m == "tun" {
+				return ""
+			}
+			if strings.TrimSpace(cfg.URL) != "" && !isSelf(cfg.URL) {
 				return strings.TrimSpace(cfg.URL)
 			}
 		}
@@ -238,8 +241,15 @@ func dialViaUpstreamProxy(ctx context.Context, proxyRaw, targetAddr string) (net
 }
 
 func (d *DaemonServer) dialConnectUpstream(ctx context.Context, targetAddr string) (net.Conn, error) {
+	// Enterprise Hub accounts never route through client proxies or anti-sanction custom DNS.
+	if tgt := d.activeEnterpriseProxyTarget(); tgt.Scope == "enterprise_lan" || tgt.Scope == "enterprise_domain" {
+		return (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, "tcp", targetAddr)
+	}
 	if px := d.resolveBridgeUpstreamProxyURL(); px != "" {
 		return dialViaUpstreamProxy(ctx, px, targetAddr)
+	}
+	if dnsRes := netprobe.ActiveDNSResolver(); dnsRes != nil {
+		return dnsRes.DialContext(ctx, "tcp", targetAddr)
 	}
 	return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", targetAddr)
 }
@@ -287,6 +297,14 @@ func (d *DaemonServer) handleScopedGoogleAPIsBridgeConn(cliConn net.Conn, target
 				return u, nil
 			}
 			return nil, nil
+		},
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if d.resolveBridgeUpstreamProxyURL() == "" {
+				if dnsRes := netprobe.ActiveDNSResolver(); dnsRes != nil {
+					return dnsRes.DialContext(ctx, network, addr)
+				}
+			}
+			return (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, network, addr)
 		},
 		IdleConnTimeout: 30 * time.Second,
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},

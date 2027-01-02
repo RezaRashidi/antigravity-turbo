@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/dnsresolve"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/enterprise"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
@@ -61,13 +62,19 @@ func newEnterpriseUpdateCmd(dataDir *string) *cobra.Command {
 			if hub, err := enterprise.NewHub(ctx, enterprise.HubOptions{DataDir: effDataDir, KeyPath: effKeyPath, ReadOnlyCLI: true}); err == nil {
 				hubOpts := hub.BuildUpdaterOptions(ctx)
 				_ = hub.Shutdown(context.Background())
-				// Use Hub's configured outbound proxy; if Hub is set to direct, still allow env HTTPS_PROXY/ALL_PROXY unless explicitly forced.
-				if hubOpts.ProxyURL != "" && !strings.EqualFold(hubOpts.ProxyURL, "direct") {
+				// Use Hub's configured outbound proxy or custom DNS; if Hub is set to direct, still allow env HTTPS_PROXY/ALL_PROXY unless explicitly forced.
+				if (hubOpts.ProxyURL != "" && !strings.EqualFold(hubOpts.ProxyURL, "direct")) || len(hubOpts.DNSServers) > 0 {
 					opts = hubOpts
 				}
 			}
 			if p := strings.TrimSpace(proxyOverride); p != "" {
 				opts.ProxyURL = p
+				opts.DNSServers = nil
+				opts.DNSBootstrap = ""
+			}
+			routeDesc := redactProxyForLog(opts.ProxyURL)
+			if len(opts.DNSServers) > 0 && (opts.ProxyURL == "" || strings.EqualFold(opts.ProxyURL, "direct")) {
+				routeDesc = dnsresolve.Summary(opts.DNSServers)
 			}
 
 			if checkOnly {
@@ -85,7 +92,7 @@ func newEnterpriseUpdateCmd(dataDir *string) *cobra.Command {
 				return fmt.Errorf("cannot update binary: %s (re-run with sudo)", reason)
 			}
 
-			fmt.Fprintf(os.Stderr, "[  2%%] Update proxy route: %s\n", redactProxyForLog(opts.ProxyURL))
+			fmt.Fprintf(os.Stderr, "[  2%%] Update proxy route: %s\n", routeDesc)
 			stagedFile, err := os.CreateTemp(filepath.Dir(exePath), ".antigravity-turbo-staged-*")
 			if err != nil {
 				return fmt.Errorf("create staged binary: %w", err)
@@ -106,7 +113,7 @@ func newEnterpriseUpdateCmd(dataDir *string) *cobra.Command {
 					"updated":         false,
 					"current_version": version.Current(),
 					"latest_version":  res.LatestVersion,
-					"proxy_route":     redactProxyForLog(opts.ProxyURL),
+					"proxy_route":     routeDesc,
 					"message":         "Already up to date",
 				})
 				return nil

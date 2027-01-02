@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/dnsresolve"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/egress"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netlab"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
@@ -87,12 +88,15 @@ func (h *Hub) handleAdminNetLabRun(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		RouteSource string `json:"route_source"` // "active" (default) | "draft"
 		Proxy       *struct {
-			Mode          string `json:"mode"`
-			Host          string `json:"host"`
-			Port          int    `json:"port"`
-			Username      string `json:"username"`
-			Password      string `json:"password"`
-			ClearPassword bool   `json:"clear_password"`
+			Mode          string   `json:"mode"`
+			Host          string   `json:"host"`
+			Port          int      `json:"port"`
+			Username      string   `json:"username"`
+			Password      string   `json:"password"`
+			ClearPassword bool     `json:"clear_password"`
+			DNSServers    []string `json:"dns_servers"`
+			DNSBootstrap  string   `json:"dns_bootstrap"`
+			DNSPreferIPv4 *bool    `json:"dns_prefer_ipv4"`
 		} `json:"proxy"`
 		Bench netlab.BenchRequest `json:"bench"`
 	}
@@ -112,6 +116,9 @@ func (h *Hub) handleAdminNetLabRun(w http.ResponseWriter, r *http.Request) {
 	port := cfg.ProxyPort
 	user := cfg.ProxyUsername
 	pass := ""
+	dnsServers := append([]string(nil), cfg.DNSServers...)
+	dnsBootstrap := cfg.DNSBootstrap
+	dnsPreferIPv4 := cfg.EffectiveDNSPreferIPv4()
 	if routeSource == "draft" && in.Proxy != nil {
 		normMode, err := NormalizeProxyMode(in.Proxy.Mode)
 		if err != nil {
@@ -123,7 +130,15 @@ func (h *Hub) handleAdminNetLabRun(w http.ResponseWriter, r *http.Request) {
 		port = in.Proxy.Port
 		user = strings.TrimSpace(in.Proxy.Username)
 		pass = in.Proxy.Password
-		if in.Proxy.ClearPassword {
+		if normMode == "dns" {
+			dnsServers = append([]string(nil), in.Proxy.DNSServers...)
+			dnsBootstrap = strings.TrimSpace(in.Proxy.DNSBootstrap)
+			if in.Proxy.DNSPreferIPv4 != nil {
+				dnsPreferIPv4 = *in.Proxy.DNSPreferIPv4
+			} else {
+				dnsPreferIPv4 = true
+			}
+		} else if in.Proxy.ClearPassword {
 			pass = ""
 		} else if pass == "" && cfg.ProxyHasPassword {
 			// Same anti-exfiltration guard as handleAdminProxyTest: only reuse saved password on identical target.
@@ -139,7 +154,7 @@ func (h *Hub) handleAdminNetLabRun(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		routeSource = "active"
-		if mode != "" && mode != "direct" && cfg.ProxyHasPassword {
+		if mode != "" && mode != "direct" && mode != "dns" && cfg.ProxyHasPassword {
 			if existing, gErr := h.store.GetSecret(r.Context(), secretKeyUpstreamProxyPass); gErr == nil {
 				pass = string(existing)
 				existing.Clear()
@@ -147,14 +162,33 @@ func (h *Hub) handleAdminNetLabRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	pURL, summary, err := BuildProxyURL(mode, host, port, user, pass)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	baseProxy := "direct"
-	if pURL != nil {
-		baseProxy = pURL.String()
+	var baseProxy, summary string
+	if mode == "dns" {
+		normServers, sErr := dnsresolve.NormalizeServers(dnsServers)
+		if sErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": sErr.Error()})
+			return
+		}
+		normBoot, bErr := dnsresolve.ValidateBootstrap(dnsBootstrap)
+		if bErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": bErr.Error()})
+			return
+		}
+		dnsServers = normServers
+		dnsBootstrap = normBoot
+		baseProxy = "direct"
+		summary = dnsresolve.Summary(normServers)
+	} else {
+		pURL, s, err := BuildProxyURL(mode, host, port, user, pass)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		summary = s
+		baseProxy = "direct"
+		if pURL != nil {
+			baseProxy = pURL.String()
+		}
 	}
 
 	// Enterprise safety invariant: Chaos simulation NEVER mutates live team router traffic.
@@ -182,7 +216,17 @@ func (h *Hub) handleAdminNetLabRun(w http.ResponseWriter, r *http.Request) {
 		"use_chaos":    benchReq.UseChaos,
 	})
 
-	go h.runAsyncEnterpriseNetLab(runCtx, cancel, routeSource, mode, host, port, user, pass, baseProxy, summary, benchReq)
+	outbound := OutboundConfig{
+		Mode:          mode,
+		Host:          host,
+		Port:          port,
+		Username:      user,
+		Password:      pass,
+		DNSServers:    dnsServers,
+		DNSBootstrap:  dnsBootstrap,
+		DNSPreferIPv4: dnsPreferIPv4,
+	}
+	go h.runAsyncEnterpriseNetLab(runCtx, cancel, routeSource, outbound, baseProxy, summary, benchReq)
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"ok":            true,
@@ -195,9 +239,9 @@ func (h *Hub) handleAdminNetLabRun(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) runAsyncEnterpriseNetLab(
 	ctx context.Context,
 	cancel context.CancelFunc,
-	routeSource, mode, host string,
-	port int,
-	user, pass, baseProxy, summary string,
+	routeSource string,
+	outbound OutboundConfig,
+	baseProxy, summary string,
 	req netlab.BenchRequest,
 ) {
 	defer cancel()
@@ -215,8 +259,10 @@ func (h *Hub) runAsyncEnterpriseNetLab(
 	if h.isoPool != nil && (os.Getenv("ANTIGRAVITY_TEST") != "1" || strings.TrimSpace(req.TestTargetURL) == "") {
 		if os.Getenv("ANTIGRAVITY_TEST") == "1" {
 			proxyCheck = ProxyTestResult{OK: true, ProxySummary: summary, OAuthReachable: true, OAuthStatus: 200, CloudCodeReachable: true, CloudCodeStatus: 200}
+		} else if outbound.Mode == "dns" {
+			proxyCheck = h.isoPool.TestDNS(ctx, outbound.DNSServers, outbound.DNSBootstrap, outbound.DNSPreferIPv4)
 		} else {
-			proxyCheck = h.isoPool.TestProxy(ctx, mode, host, port, user, pass)
+			proxyCheck = h.isoPool.TestProxy(ctx, outbound.Mode, outbound.Host, outbound.Port, outbound.Username, outbound.Password)
 		}
 	}
 
@@ -225,7 +271,7 @@ func (h *Hub) runAsyncEnterpriseNetLab(
 		RouteLabel: summary,
 		DiagFn: func(dCtx context.Context) netprobe.DiagResult {
 			return netprobe.DiagnoseConnectivity(dCtx, netprobe.DiagInput{
-				Mode:            mode,
+				Mode:            outbound.Mode,
 				ActiveProxy:     baseProxy,
 				UpstreamOK:      proxyCheck.CloudCodeReachable,
 				SkipExternalWAN: os.Getenv("ANTIGRAVITY_TEST") == "1",
@@ -396,13 +442,13 @@ func (h *Hub) handleAdminNetLabTuning(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.isoPool != nil {
 		pass := ""
-		if cfg.ProxyMode != "" && cfg.ProxyMode != "direct" && cfg.ProxyHasPassword {
+		if cfg.ProxyMode != "" && cfg.ProxyMode != "direct" && cfg.ProxyMode != "dns" && cfg.ProxyHasPassword {
 			if sec, gErr := h.store.GetSecret(r.Context(), secretKeyUpstreamProxyPass); gErr == nil {
 				pass = string(sec)
 				sec.Clear()
 			}
 		}
-		if _, aErr := h.isoPool.ApplyProxyWithTuning(cfg.ProxyMode, cfg.ProxyHost, cfg.ProxyPort, cfg.ProxyUsername, pass, cfg.ResilientNetwork, cfg.NetworkTuning); aErr != nil {
+		if _, aErr := h.isoPool.ApplyOutboundWithTuning(OutboundConfigFromHubConfig(cfg, pass), cfg.ResilientNetwork, cfg.NetworkTuning); aErr != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": redact.Text(aErr.Error())})
 			return
 		}

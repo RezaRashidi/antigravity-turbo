@@ -58,8 +58,11 @@ type RtlConfig struct {
 
 // ProxyConfig mirrors ~/.config/antigravity/proxy_config.json.
 type ProxyConfig struct {
-	Mode string `json:"mode"`
-	URL  string `json:"url"`
+	Mode          string   `json:"mode"`
+	URL           string   `json:"url"`
+	DNSServers    []string `json:"dns_servers,omitempty"`
+	DNSBootstrap  string   `json:"dns_bootstrap,omitempty"`
+	DNSPreferIPv4 *bool    `json:"dns_prefer_ipv4,omitempty"`
 }
 
 type patchClickSet struct {

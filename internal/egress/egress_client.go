@@ -117,19 +117,26 @@ func (p *transportPool) getWithOpts(accountKey, proxyRaw string, autoProxy, allo
 	}
 	px := strings.TrimSpace(proxyRaw)
 	isExplicitDirect := strings.EqualFold(px, "direct") || strings.EqualFold(px, "tun")
+	isExplicitDNS := strings.EqualFold(px, "dns")
 	if isExplicitDirect {
 		px = "direct"
+	} else if isExplicitDNS {
+		px = "dns"
 	}
-	useAuto := !isExplicitDirect && (autoProxy || strings.EqualFold(px, "auto") || px == "")
+	useAuto := !isExplicitDirect && !isExplicitDNS && (autoProxy || strings.EqualFold(px, "auto") || px == "")
 	autoSig := ""
 	var autoPFn func(*http.Request) (*url.URL, error)
 	if useAuto {
 		autoPFn = netprobe.ResolveProxyFunc()
 		autoSig, _ = netprobe.ResolveProxySignatureAndAddrs(autoPFn)
 	}
+	dnsSig := ""
+	if isExplicitDNS || useAuto {
+		dnsSig = netprobe.ActiveDNSSummary()
+	}
 	effTuning := tuning.Normalized(resilient)
 	effDisableH2 := disableHTTP2 || effTuning.PreferHTTP1
-	poolKey := fmt.Sprintf("%s|%s|%t|%s|%t|%t|%t|%t|%s", acct, px, useAuto, autoSig, allowLoopback, insecureTLS, effDisableH2, resilient, effTuning.Key())
+	poolKey := fmt.Sprintf("%s|%s|%t|%s|%s|%t|%t|%t|%t|%s", acct, px, useAuto, autoSig, dnsSig, allowLoopback, insecureTLS, effDisableH2, resilient, effTuning.Key())
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -291,7 +298,7 @@ func buildTransportWithResolved(proxyRaw string, useAuto bool, autoPFn func(*htt
 		h2t.PingTimeout = h2Ping
 	}
 
-	if strings.EqualFold(proxyRaw, "direct") || strings.EqualFold(proxyRaw, "tun") {
+	if strings.EqualFold(proxyRaw, "direct") || strings.EqualFold(proxyRaw, "tun") || strings.EqualFold(proxyRaw, "dns") {
 		return tr, nil
 	}
 	if useAuto {

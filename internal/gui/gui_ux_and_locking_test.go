@@ -225,6 +225,24 @@ func TestIconThemesProxyClearAndExpDirtyPreserved(t *testing.T) {
 		t.Fatalf("expected cleared proxy URL, got %+v", cfg)
 	}
 
+	// Custom DNS mode persists & each DNS preset has a distinct widget.Clickable (no widget aliasing).
+	if len(st.dnsPresetBtns) < 5 {
+		t.Fatalf("expected >=5 DNS presets in GUI state, got %d", len(st.dnsPresetBtns))
+	}
+	seenPtr := map[any]bool{}
+	for _, pb := range st.dnsPresetBtns {
+		if seenPtr[&pb.btn] {
+			t.Fatalf("duplicate widget.Clickable pointer across DNS preset buttons")
+		}
+		seenPtr[&pb.btn] = true
+	}
+	if sum, err := writeDNSConfigFile([]string{"178.22.122.100", "185.51.200.2"}, "", true); err != nil || sum != "dns://178.22.122.100 (UDP) +1" {
+		t.Fatalf("writeDNSConfigFile failed: sum=%q err=%v", sum, err)
+	}
+	if cfg := readProxyConfigFile(); cfg.Mode != "dns" || len(cfg.DNSServers) != 2 || cfg.DNSServers[0] != "178.22.122.100:53" {
+		t.Fatalf("expected persisted custom DNS config, got %+v", cfg)
+	}
+
 	// Unsaved experiment toggle edits must survive background refresh when expDirty is true.
 	st.expToggles[0].toggle.Value = false
 	st.expDirty = true

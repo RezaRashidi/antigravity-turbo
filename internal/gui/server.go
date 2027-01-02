@@ -348,7 +348,7 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 				if m, ok := v.(string); ok {
 					lm := strings.ToLower(strings.TrimSpace(m))
 					switch lm {
-					case "auto", "direct", "tun", "manual", "http", "socks5":
+					case "auto", "direct", "tun", "dns", "manual", "http", "socks5":
 						cfg["mode"] = lm
 						modeChanged = true
 					default:
@@ -360,7 +360,12 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 			}
 			cfg[k] = v
 		}
-		if modeChanged {
+		if lm, _ := cfg["mode"].(string); lm == "dns" {
+			if err := applyProxyDNSPatchMap(cfg, req); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+		} else if modeChanged {
 			lm, _ := cfg["mode"].(string)
 			cfg["enabled"] = lm != "direct" && lm != "tun"
 			if lm == "direct" || lm == "tun" || lm == "auto" {
@@ -374,7 +379,13 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 			return
 		}
 		_ = writeConfigJSONFile(paths.LegacyProxyConfigPath(), cfg)
-		syncRouterPost("/api/turbo/proxy", map[string]any{"mode": cfg["mode"], "url": cfg["url"]})
+		syncRouterPost("/api/turbo/proxy", map[string]any{
+			"mode":            cfg["mode"],
+			"url":             cfg["url"],
+			"dns_servers":     cfg["dns_servers"],
+			"dns_bootstrap":   cfg["dns_bootstrap"],
+			"dns_prefer_ipv4": cfg["dns_prefer_ipv4"],
+		})
 		writeJSON(w, 200, sanitizeProxyCfgForClient(cfg))
 	})
 	mux.HandleFunc("/api/shortcut", func(w http.ResponseWriter, r *http.Request) {

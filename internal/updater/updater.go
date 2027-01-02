@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/Masterminds/semver/v3"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 	selfupdate "github.com/creativeprojects/go-selfupdate"
@@ -32,10 +31,14 @@ const (
 	DefaultVersionURL = "https://raw.githubusercontent.com/" + RepoSlug + "/main/VERSION"
 )
 
-// Options customizes update checks and downloads (for isolated servers with explicit outbound proxies).
+// Options customizes update checks and downloads (for isolated servers with explicit outbound proxies or custom DNS).
 type Options struct {
 	// ProxyURL overrides proxy selection: "" = auto/env, "direct" = no proxy, or http/https/socks5/socks5h URL.
 	ProxyURL string
+	// DNSServers optionally routes update requests through custom multi-protocol DNS when ProxyURL is direct/empty.
+	DNSServers    []string
+	DNSBootstrap  string
+	DNSPreferIPv4 bool
 	// SkipPatchCheck skips remote patch_versions.json comparison (used by headless Enterprise Hub).
 	SkipPatchCheck bool
 	// SkipLocalRepo skips inspecting a host git checkout (used by isolated Enterprise Hub).
@@ -47,6 +50,10 @@ func fetchRemoteURLBytes(ctx context.Context, envKey, defaultURL string, maxByte
 }
 
 func fetchRemoteURLBytesWithProxy(ctx context.Context, envKey, defaultURL string, maxBytes int64, proxyURL string) ([]byte, error) {
+	return fetchRemoteURLBytesWithOptions(ctx, envKey, defaultURL, maxBytes, Options{ProxyURL: proxyURL})
+}
+
+func fetchRemoteURLBytesWithOptions(ctx context.Context, envKey, defaultURL string, maxBytes int64, opts Options) ([]byte, error) {
 	rawURL := strings.TrimSpace(os.Getenv(envKey))
 	if rawURL == "" {
 		if os.Getenv("ANTIGRAVITY_TEST") == "1" {
@@ -54,8 +61,8 @@ func fetchRemoteURLBytesWithProxy(ctx context.Context, envKey, defaultURL string
 		}
 		rawURL = defaultURL
 	}
-	ctx = withUpdateProxyContext(ctx, proxyURL)
-	if err := validateUpdateFetchURLWithProxy(ctx, rawURL, proxyURL); err != nil {
+	ctx = withUpdateTransportContext(ctx, opts)
+	if err := validateUpdateFetchURLWithProxy(ctx, rawURL, opts.ProxyURL); err != nil {
 		return nil, err
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -66,13 +73,8 @@ func fetchRemoteURLBytesWithProxy(ctx context.Context, envKey, defaultURL string
 	}
 	req.Header.Set("User-Agent", "antigravity-turbo/"+version.Current())
 	req.Header.Set("Cache-Control", "no-cache")
-	tr := &http.Transport{}
-	_ = netprobe.ConfigureTransportProxy(tr, resolveUpdateProxyFunc(proxyURL), netprobe.SafeDialOptions{Timeout: 8 * time.Second})
-	client := &http.Client{
-		Timeout:       8 * time.Second,
-		Transport:     tr,
-		CheckRedirect: newDownloadRedirectChecker(proxyURL),
-	}
+	client, cleanup := newSafeUpdateHTTPClientWithOptions(8*time.Second, opts)
+	defer cleanup()
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -188,7 +190,8 @@ func CheckSelfWithOptions(ctx context.Context, opts Options) SelfCheckResult {
 		if os.Getenv("ANTIGRAVITY_TEST") == "1" {
 			return
 		}
-		src := newSafeGitHubSourceWithProxy(opts.ProxyURL)
+		src := newSafeGitHubSourceWithOptions(opts)
+		defer src.Close()
 		up, err := selfupdate.NewUpdater(newSelfUpdateConfig(src, nil))
 		if err != nil {
 			relErr = err
@@ -198,7 +201,7 @@ func CheckSelfWithOptions(ctx context.Context, opts Options) SelfCheckResult {
 	}()
 	go func() {
 		defer wg.Done()
-		if raw, err := fetchRemoteURLBytesWithProxy(ctx, "ANTIGRAVITY_REMOTE_VERSION_URL", DefaultVersionURL, 1024, opts.ProxyURL); err == nil && len(raw) > 0 {
+		if raw, err := fetchRemoteURLBytesWithOptions(ctx, "ANTIGRAVITY_REMOTE_VERSION_URL", DefaultVersionURL, 1024, opts); err == nil && len(raw) > 0 {
 			repoVer = strings.TrimPrefix(strings.TrimSpace(string(raw)), "v")
 		}
 	}()
@@ -206,7 +209,7 @@ func CheckSelfWithOptions(ctx context.Context, opts Options) SelfCheckResult {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if raw, err := fetchRemoteURLBytesWithProxy(ctx, "ANTIGRAVITY_PATCH_REGISTRY_URL", DefaultPatchRegistryURL, 512*1024, opts.ProxyURL); err == nil && len(raw) > 0 {
+			if raw, err := fetchRemoteURLBytesWithOptions(ctx, "ANTIGRAVITY_PATCH_REGISTRY_URL", DefaultPatchRegistryURL, 512*1024, opts); err == nil && len(raw) > 0 {
 				var parsed version.PatchRegistryFile
 				if json.Unmarshal(raw, &parsed) == nil {
 					remoteReg = parsed.Patches

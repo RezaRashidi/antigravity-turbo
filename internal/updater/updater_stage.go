@@ -65,9 +65,10 @@ func DownloadVerifiedReleaseBinary(ctx context.Context, opts Options, dstPath st
 		}, nil
 	}
 
-	ctx = withUpdateProxyContext(ctx, opts.ProxyURL)
+	ctx = withUpdateTransportContext(ctx, opts)
 	report(6, "Checking latest GitHub Release...")
-	src := newSafeGitHubSourceWithProxy(opts.ProxyURL)
+	src := newSafeGitHubSourceWithOptions(opts)
+	defer src.Close()
 	validator := &selfupdate.ChecksumValidator{UniqueFilename: "SHA256SUMS.txt"}
 	up, err := selfupdate.NewUpdater(newSelfUpdateConfig(src, validator))
 	if err != nil {
@@ -96,7 +97,8 @@ func DownloadVerifiedReleaseBinary(ctx context.Context, opts Options, dstPath st
 	lowerAsset := strings.ToLower(rel.AssetName)
 	isRawBinary := rel.AssetURL != "" && !strings.HasSuffix(lowerAsset, ".tar.gz") && !strings.HasSuffix(lowerAsset, ".tgz") && !strings.HasSuffix(lowerAsset, ".zip")
 	if isRawBinary {
-		dlClient := newSafeUpdateHTTPClientWithProxy(3*time.Minute, opts.ProxyURL)
+		dlClient, cleanupDL := newSafeUpdateHTTPClientWithOptions(3*time.Minute, opts)
+		defer cleanupDL()
 		if err := downloadRawBinaryWithClient(ctx, dlClient, rel.AssetURL, rel.AssetName, int64(rel.AssetByteSize), rel.Version(), dstPath, report); err != nil {
 			_ = os.Remove(dstPath)
 			return nil, fmt.Errorf("release download/verification failed: %w", err)

@@ -37,7 +37,7 @@ func parseUsageFilterAt(r *http.Request, now time.Time) usageQueryFilter {
 		if days, err := strconv.Atoi(q.Get("days")); err == nil && days > 0 {
 			rng = fmt.Sprintf("%dd", days)
 		} else {
-			rng = "7d"
+			rng = "today"
 		}
 	}
 	var from, to time.Time

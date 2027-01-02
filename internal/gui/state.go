@@ -188,14 +188,19 @@ type AppState struct {
 	iconIdeTheme      string
 
 	// Network, Benchmarks & Services widgets
-	proxyModeBtns [4]widget.Clickable // auto, direct (inc. tun), http, socks5
-	proxySaveBtn  widget.Clickable
-	netScanBtn    widget.Clickable
-	benchGoBtn    widget.Clickable
-	benchFullBtn  widget.Clickable
-	usageBtn      widget.Clickable
-	restartSvcBtn widget.Clickable
-	candBtns      []*candBtn
+	proxyModeBtns   [5]widget.Clickable // auto, direct (inc. tun), dns, http, socks5
+	proxySaveBtn    widget.Clickable
+	dnsSaveBtn      widget.Clickable
+	dnsTestBtn      widget.Clickable
+	dnsPreferV4Bool widget.Bool
+	dnsPanelOpen    bool
+	dnsPresetBtns   []*dnsPresetBtn
+	netScanBtn      widget.Clickable
+	benchGoBtn      widget.Clickable
+	benchFullBtn    widget.Clickable
+	usageBtn        widget.Clickable
+	restartSvcBtn   widget.Clickable
+	candBtns        []*candBtn
 
 	// Errors & Traffic widgets
 	errSearchBtn       widget.Clickable
@@ -214,18 +219,21 @@ type AppState struct {
 	errCopyBtns        []widget.Clickable
 
 	// Text inputs
-	customURLIn   widget.Editor
-	proxyURLIn    widget.Editor
-	errSearchIn   widget.Editor
-	appDirIn      widget.Editor
-	ideDirIn      widget.Editor
-	importPathIn  widget.Editor
-	backupLabelIn widget.Editor
-	rtlFaIn       widget.Editor
-	rtlEnIn       widget.Editor
-	rtlCodeIn     widget.Editor
-	usageFromIn   widget.Editor
-	usageToIn     widget.Editor
+	customURLIn    widget.Editor
+	proxyURLIn     widget.Editor
+	dnsPrimaryIn   widget.Editor
+	dnsSecondaryIn widget.Editor
+	dnsBootstrapIn widget.Editor
+	errSearchIn    widget.Editor
+	appDirIn       widget.Editor
+	ideDirIn       widget.Editor
+	importPathIn   widget.Editor
+	backupLabelIn  widget.Editor
+	rtlFaIn        widget.Editor
+	rtlEnIn        widget.Editor
+	rtlCodeIn      widget.Editor
+	usageFromIn    widget.Editor
+	usageToIn      widget.Editor
 
 	list         widget.List
 	navList      widget.List
@@ -260,6 +268,7 @@ func newShellAppState(w *app.Window, appDirOv, ideDirOv string) *AppState {
 		activeTarget:     "app",
 		usageRange:       "7d",
 		selectedUsageDay: -1,
+		dnsPreferV4Bool:  widget.Bool{Value: true},
 		iconAcc1Theme:    a1Icon,
 		iconAcc2Theme:    a2Icon,
 		iconIdeTheme:     ideIcon,
@@ -274,12 +283,13 @@ func newShellAppState(w *app.Window, appDirOv, ideDirOv string) *AppState {
 	st.list.Axis = 1
 	st.navList.Axis = 1
 	for _, ed := range []*widget.Editor{
-		&st.customURLIn, &st.proxyURLIn, &st.errSearchIn,
+		&st.customURLIn, &st.proxyURLIn, &st.dnsPrimaryIn, &st.dnsSecondaryIn, &st.dnsBootstrapIn, &st.errSearchIn,
 		&st.appDirIn, &st.ideDirIn, &st.importPathIn, &st.backupLabelIn,
 		&st.rtlFaIn, &st.rtlEnIn, &st.rtlCodeIn, &st.usageFromIn, &st.usageToIn,
 	} {
 		ed.SingleLine = true
 	}
+	st.initDNSPresetBtns()
 	todayStr := time.Now().Format("2006-01-02")
 	fromStr := time.Now().AddDate(0, 0, -2).Format("2006-01-02")
 	st.usageFromIn.SetText(fromStr)

@@ -304,3 +304,65 @@ func TestHandleProxyConfigRebuildsURLOnPortChangeAndClearsOnAuto(t *testing.T) {
 		t.Fatalf("expected active URL cleared in auto mode, got %q", active)
 	}
 }
+
+func TestHandleProxyConfigAndTestCustomDNSMode(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("REAL_HOME", tmp)
+	invalidateProxyConfigCache()
+
+	d := NewDaemonServer(DaemonOptions{SessionToken: "test-token"})
+
+	// 1. Reject invalid DNS scheme & link-local metadata IP fail-closed.
+	for _, body := range []string{
+		`{"mode":"dns","dns_servers":["ftp://bad.example.org"]}`,
+		`{"mode":"dns","dns_servers":["169.254.169.254"]}`,
+		`{"mode":"dns","dns_servers":[]}`,
+	} {
+		rec := httptest.NewRecorder()
+		d.handleProxyConfig(rec, httptest.NewRequest(http.MethodPost, "/api/multi-account/proxy-config", strings.NewReader(body)))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for invalid DNS payload %s, got %d %s", body, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 2. Save valid multi-protocol custom DNS (UDP + DoH + bootstrap).
+	recOK := httptest.NewRecorder()
+	d.handleProxyConfig(recOK, httptest.NewRequest(http.MethodPost, "/api/multi-account/proxy-config",
+		strings.NewReader(`{"mode":"dns","dns_servers":["178.22.122.100","https://free.shecan.ir/dns-query"],"dns_bootstrap":"178.22.122.100","dns_prefer_ipv4":true}`)))
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("expected 200 saving custom DNS, got %d %s", recOK.Code, recOK.Body.String())
+	}
+	if opts := readActiveProxyClientOptions(false); opts.ProxyURL != "dns" {
+		t.Fatalf("expected ProxyURL='dns' in active proxy options, got %+v", opts)
+	}
+	san := readSanitizedProxyMap()
+	if san["mode"] != "dns" || san["dns_summary"] != "dns://178.22.122.100 (UDP) +1" {
+		t.Fatalf("unexpected sanitized proxy map for custom DNS: %+v", san)
+	}
+	if presets, ok := san["dns_presets"]; !ok || presets == nil {
+		t.Fatalf("expected dns_presets exposed in readSanitizedProxyMap()")
+	}
+
+	// 3. Switching away from dns to auto preserves saved dns_servers non-destructively.
+	recAuto := httptest.NewRecorder()
+	d.handleProxyConfig(recAuto, httptest.NewRequest(http.MethodPost, "/api/multi-account/proxy-config",
+		strings.NewReader(`{"mode":"auto"}`)))
+	if recAuto.Code != http.StatusOK {
+		t.Fatalf("expected 200 switching back to auto, got %d %s", recAuto.Code, recAuto.Body.String())
+	}
+	sanAfterAuto := readSanitizedProxyMap()
+	if sanAfterAuto["mode"] != "auto" || sanAfterAuto["dns_summary"] != "dns://178.22.122.100 (UDP) +1" {
+		t.Fatalf("expected saved dns_servers preserved when switching to auto, got %+v", sanAfterAuto)
+	}
+
+	// 4. Proxy test in DNS mode returns ok:false cleanly on empty servers.
+	recBadTest := httptest.NewRecorder()
+	d.handleProxyTest(recBadTest, httptest.NewRequest(http.MethodPost, "/api/multi-account/proxy-test",
+		strings.NewReader(`{"mode":"dns","dns_servers":[]}`)))
+	if recBadTest.Code != http.StatusOK || !strings.Contains(recBadTest.Body.String(), `"ok":false`) {
+		t.Fatalf("expected 200 with ok:false on empty dns_servers proxy-test, got %d %s", recBadTest.Code, recBadTest.Body.String())
+	}
+}

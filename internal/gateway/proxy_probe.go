@@ -406,7 +406,13 @@ func (d *DaemonServer) buildProxyStatusPayload(rep netprobe.Report) map[string]a
 	}
 	activeProxy, _ := cfg["url"].(string)
 	if activeProxy == "" {
-		if mode == "direct" || mode == "tun" {
+		if mode == "dns" {
+			if sum, _ := cfg["dns_summary"].(string); sum != "" {
+				activeProxy = sum
+			} else {
+				activeProxy = "dns"
+			}
+		} else if mode == "direct" || mode == "tun" {
 			activeProxy = "direct"
 		} else if len(rep.Candidates) > 0 && rep.Candidates[0].Running {
 			activeProxy = rep.Candidates[0].URL
@@ -457,6 +463,7 @@ func (d *DaemonServer) buildProxyStatusPayload(rep netprobe.Report) map[string]a
 		checked = []proxyCheckResult{}
 	}
 	if snap == nil && os.Getenv("ANTIGRAVITY_TEST") != "1" {
+		scanning = true
 		d.probeActiveConnectionAsync()
 	} else if vpnStatus == "unknown" && (viaTun || (activeProxy != "" && activeProxy != "auto" && activeProxy != "direct")) {
 		vpnStatus = "ok"

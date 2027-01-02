@@ -118,10 +118,11 @@ func ResetProxyTransportPools() {
 }
 
 func directAccountHTTPClient(acctScope string, timeout time.Duration) *http.Client {
-	if acctScope == "" {
+	dnsSig := netprobe.ActiveDNSSummary()
+	if acctScope == "" && dnsSig == "" {
 		return &http.Client{Timeout: timeout, Transport: codexDirectTransport}
 	}
-	poolKey := "direct|" + acctScope
+	poolKey := "direct|" + dnsSig + "|" + acctScope
 	transportPoolMu.Lock()
 	if tr, ok := codexTransportPool[poolKey]; ok {
 		transportPoolMu.Unlock()
@@ -133,6 +134,12 @@ func directAccountHTTPClient(acctScope string, timeout time.Duration) *http.Clie
 		MaxIdleConns:        8,
 		MaxIdleConnsPerHost: 4,
 		IdleConnTimeout:     60 * time.Second,
+	}
+	if dnsSig != "" {
+		tr.DialContext = netprobe.NewSafeDialContext(netprobe.SafeDialOptions{
+			AllowLoopback: true,
+			Timeout:       15 * time.Second,
+		})
 	}
 	transportPoolMu.Lock()
 	if existing, ok := codexTransportPool[poolKey]; ok {
@@ -164,7 +171,7 @@ func googleAccountHTTPClientFromConfig(accountKey string, timeout time.Duration)
 	}
 	acctScope := strings.ToLower(strings.TrimSpace(accountKey))
 	mode, proxyStr := readProxyModeAndURL()
-	if mode == "direct" || mode == "tun" {
+	if mode == "direct" || mode == "tun" || mode == "dns" {
 		return directAccountHTTPClient(acctScope, timeout)
 	}
 	var pFn func(*http.Request) (*url.URL, error)
@@ -384,21 +391,9 @@ func safeEnterpriseLANDialContext(timeout time.Duration) func(ctx context.Contex
 
 func enterpriseHTTPTransport(tlsPinSHA256 string, isLAN bool) *http.Transport {
 	pin := normalizeEnterpriseTLSPin(tlsPinSHA256)
-	mode, proxyStr := readProxyModeAndURL()
-	var pFn func(*http.Request) (*url.URL, error)
-	proxySig := ""
-	if !isLAN && mode != "direct" && mode != "tun" {
-		if proxyStr == "" {
-			if resolved := netprobe.ResolveProxyFunc(); resolved != nil {
-				pFn = resolved
-				proxySig, _ = netprobe.ResolveProxySignatureAndAddrs(pFn)
-			}
-		} else if u, err := url.Parse(proxyStr); err == nil && u.Host != "" {
-			pFn = http.ProxyURL(u)
-			proxySig = proxyStr
-		}
-	}
-	key := strings.Join([]string{boolKey(isLAN), pin, mode, proxyStr, proxySig}, "\x00")
+	// Enterprise Hub accounts ALWAYS connect directly via OS network & OS DNS —
+	// never through client proxy settings (auto/http/socks5/env) or anti-sanction custom DNS.
+	key := strings.Join([]string{boolKey(isLAN), pin}, "\x00")
 
 	transportPoolMu.Lock()
 	if tr, ok := enterpriseTransportPool[key]; ok {
@@ -408,6 +403,7 @@ func enterpriseHTTPTransport(tlsPinSHA256 string, isLAN bool) *http.Transport {
 	transportPoolMu.Unlock()
 
 	tr := &http.Transport{
+		Proxy:                 nil,
 		TLSClientConfig:       buildEnterpriseTLSConfig(pin, isLAN),
 		MaxIdleConns:          32,
 		MaxIdleConnsPerHost:   16,
@@ -418,19 +414,13 @@ func enterpriseHTTPTransport(tlsPinSHA256 string, isLAN bool) *http.Transport {
 		ForceAttemptHTTP2:     pin == "",
 	}
 	if isLAN {
-		tr.Proxy = nil
 		tr.DialContext = safeEnterpriseLANDialContext(10 * time.Second)
 	} else {
-		safeOpts := netprobe.SafeDialOptions{Timeout: 10 * time.Second, AllowLoopback: false}
-		if pFn != nil {
-			if err := netprobe.ConfigureTransportProxy(tr, pFn, safeOpts); err != nil {
-				tr.Proxy = nil
-				tr.DialContext = netprobe.NewSafeDialContext(safeOpts)
-			}
-		} else {
-			tr.Proxy = nil
-			tr.DialContext = netprobe.NewSafeDialContext(safeOpts)
-		}
+		tr.DialContext = netprobe.NewSafeDialContext(netprobe.SafeDialOptions{
+			Timeout:         10 * time.Second,
+			AllowLoopback:   false,
+			BypassCustomDNS: true,
+		})
 	}
 	if pin == "" {
 		if h2t, err := http2.ConfigureTransports(tr); err == nil && h2t != nil {

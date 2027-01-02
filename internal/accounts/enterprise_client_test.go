@@ -160,6 +160,16 @@ func TestBuildEnterpriseHTTPClientPoolingAndStreamingTimeout(t *testing.T) {
 	}
 
 	// Public pinned transport keeps InsecureSkipVerify=false (WebPKI + SPKI pin), LAN pinned allows self-signed.
+	// Enterprise Hub transport MUST ALWAYS bypass client proxy (Proxy == nil) & custom DNS even when proxy.json/HTTPS_PROXY are set.
+	cfgDir := filepath.Dir(AccountsDir())
+	_ = os.WriteFile(filepath.Join(cfgDir, "proxy.json"), []byte(`{"mode":"http","enabled":true,"url":"http://127.0.0.1:1"}`+"\n"), 0o600)
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	ResetProxyTransportPools()
+	pubDirect := BuildEnterpriseHTTPClient("", false, 10*time.Second)
+	if pubDirectTr, ok := pubDirect.Transport.(*http.Transport); !ok || pubDirectTr.Proxy != nil {
+		t.Fatalf("enterprise transport must ALWAYS set Proxy=nil regardless of proxy.json/HTTPS_PROXY")
+	}
+
 	validPin := strings.Repeat("ab", 32)
 	cPubPin := BuildEnterpriseHTTPClient(validPin, false, 10*time.Second)
 	pubTr := cPubPin.Transport.(*http.Transport)

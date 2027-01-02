@@ -138,11 +138,15 @@
     }
 
     function formatProxySummary(st) {
-        const hasProxy = st?.activeProxy && st.activeProxy !== 'direct';
+        const isDns = st?.config?.mode === 'dns' || st?.mode === 'dns';
+        const dnsSum = st?.config?.dns_summary || (String(st?.activeProxy || '').startsWith('dns://') ? st.activeProxy : '');
+        const hasProxy = st?.activeProxy && st.activeProxy !== 'direct' && st.activeProxy !== 'auto';
         const tunName = st?.tun?.primaryInterface || 'TUN';
-        const via = hasProxy
-            ? st.activeProxy
-            : (st?.viaTun || st?.tun?.active ? `TUN (${tunName})` : 'Direct (no proxy)');
+        const via = isDns && dnsSum
+            ? dnsSum
+            : (hasProxy
+                ? st.activeProxy
+                : (st?.viaTun || st?.tun?.active ? `TUN (${tunName})` : 'Direct (no proxy)'));
         const reason = st?.lastStatusCode === 403
             ? 'HTTP 403'
             : (st?.lastError ? String(st.lastError).slice(0, 48) : 'Unreachable');
@@ -227,8 +231,11 @@
             proxyBtn.setAttribute('title', stateLabel);
             for (const node of proxyBtn.childNodes || []) {
                 if (node && node.nodeType === 3) {
-                    const hasProxy = st?.activeProxy && st.activeProxy !== 'direct';
-                    node.textContent = entScope === 'lan' ? 'Proxy (LAN)' : ((!hasProxy && st?.tun?.active) ? 'Proxy (TUN)' : 'Proxy');
+                    const isDns = st?.config?.mode === 'dns' || st?.mode === 'dns';
+                    const hasProxy = st?.activeProxy && st.activeProxy !== 'direct' && st.activeProxy !== 'auto';
+                    node.textContent = entScope === 'lan'
+                        ? 'Proxy (LAN)'
+                        : (isDns ? 'Proxy (DNS)' : ((!hasProxy && st?.tun?.active) ? 'Proxy (TUN)' : 'Proxy'));
                     break;
                 }
             }
@@ -346,7 +353,7 @@
         }
         modalOpen = true;
 
-        const cfg = lastStatus?.config || { mode: 'auto', protocol: 'socks5', host: '127.0.0.1', port: 1080, username: '', hasPassword: false };
+        const cfg = lastStatus?.config || { mode: 'auto', protocol: 'socks5', host: '127.0.0.1', port: 1080, username: '', hasPassword: false, dns_servers: [], dns_bootstrap: '', dns_prefer_ipv4: true };
 
         const backdrop = domEl('div', {
             id: 'agy-proxy-modal-backdrop',
@@ -354,13 +361,18 @@
             attrs: { dir: 'ltr' },
         });
         applyProxyThemeClass(backdrop);
-        const card = domEl('div', { className: 'agy-proxy-card', attrs: { role: 'dialog', 'aria-label': 'Proxy & SOCKS5 Settings' } });
+        const card = domEl('div', { className: 'agy-proxy-card', attrs: { role: 'dialog', 'aria-label': 'Proxy & DNS Settings' } });
 
         const modalScope = (typeof window !== 'undefined' && window.__AntigravityRuntimeTS?.DisposableScope)
             ? new window.__AntigravityRuntimeTS.DisposableScope()
             : null;
+        let modalRefreshTid = null;
         const close = () => {
             modalOpen = false;
+            if (modalRefreshTid) {
+                clearTimeout(modalRefreshTid);
+                modalRefreshTid = null;
+            }
             if (modalScope) modalScope.dispose();
             else if (typeof window.removeEventListener === 'function') window.removeEventListener('keydown', onEsc);
             backdrop.remove();
@@ -374,7 +386,7 @@
 
         const hdrTitle = domEl('div', { className: 'agy-proxy-title-wrap' }, [
             domEl('div', { className: 'agy-proxy-title', text: 'Proxy & Connection Settings' }),
-            domEl('div', { className: 'agy-proxy-subtitle', text: 'Route Google upstream traffic via TUN VPN, SOCKS5, or HTTP proxy' }),
+            domEl('div', { className: 'agy-proxy-subtitle', text: 'Route Google upstream traffic via TUN VPN, Anti-Sanction / Custom DNS, SOCKS5, or HTTP proxy' }),
         ]);
         const hdrClose = domEl('button', { type: 'button', className: 'agy-vpn-close', text: '×', attrs: { title: 'Close' } });
         hdrClose.addEventListener('click', close);
@@ -385,15 +397,22 @@
         const updateStatusBox = (st) => {
             const ok = st?.vpnStatus === 'ok';
             const bad = st?.vpnStatus === 'vpn_disconnected';
-            const hasProxy = st?.activeProxy && st.activeProxy !== 'direct';
-            const viaLabel = hasProxy
-                ? st.activeProxy
-                : (st?.viaTun || st?.tun?.active ? `TUN (${st.tun.primaryInterface || 'tun'})` : (st?.activeProxy || 'auto'));
+            const isDns = st?.config?.mode === 'dns' || st?.mode === 'dns';
+            const dnsSum = st?.config?.dns_summary || '';
+            const hasProxy = st?.activeProxy && st.activeProxy !== 'direct' && st.activeProxy !== 'auto';
+            const viaLabel = (isDns && dnsSum)
+                ? dnsSum
+                : (hasProxy
+                    ? st.activeProxy
+                    : (st?.viaTun || st?.tun?.active ? `TUN (${st.tun.primaryInterface || 'tun'})` : (st?.activeProxy || 'auto')));
+            const isChecking = !st || Boolean(st.scanning) || st.vpnStatus === 'unknown';
             const badgeText = ok
                 ? `Connected (${viaLabel}, HTTP ${st.lastStatusCode || 200})`
                 : bad
                     ? (st.diagSummary ? `${st.diagSummary} (${viaLabel})` : `Disconnected (${viaLabel}: ${st.lastError || 'HTTP 403'})`)
-                    : `Unknown status (${viaLabel})`;
+                    : isChecking
+                        ? `Checking connection (${viaLabel})...`
+                        : `Unknown status (${viaLabel})`;
             statusBadge.className = `agy-proxy-status-box ${ok ? 'is-ok' : bad ? 'is-err' : ''}`;
             statusBadge.textContent = badgeText;
             if (st?.tun?.active) {
@@ -410,6 +429,7 @@
         const modeSel = domEl('select', { className: 'agy-proxy-input' }, [
             domEl('option', { value: 'auto', text: 'Auto-Detect (Scan TUN, local ports & system env)' }),
             domEl('option', { value: 'direct', text: 'Direct / TUN Mode (Includes OS VPN TUN route, no proxy)' }),
+            domEl('option', { value: 'dns', text: 'Anti-Sanction / Custom DNS (UDP · TCP · DoH · DoH3 · DoT · DoQ · DNSCrypt)' }),
             domEl('option', { value: 'socks5', text: 'SOCKS5 Proxy (socks5:// with remote DNS)' }),
             domEl('option', { value: 'http', text: 'HTTP / HTTPS Proxy (http://)' }),
         ]);
@@ -432,9 +452,80 @@
             domEl('label', { className: 'agy-proxy-label' }, [domEl('span', { text: 'Username' }), userIn]),
             domEl('label', { className: 'agy-proxy-label' }, [domEl('span', { text: 'Password' }), passIn]),
         ]);
+
+        const savedDnsSrvs = Array.isArray(cfg.dns_servers) ? cfg.dns_servers : [];
+        const dnsPresets = (Array.isArray(cfg.dns_presets) && cfg.dns_presets.length > 0) ? cfg.dns_presets : [
+            { id: 'shecan_udp', label: 'Shecan (UDP)', dns_servers: ['178.22.122.100', '185.51.200.2'], dns_prefer_ipv4: true },
+            { id: 'shecan_doh', label: 'Shecan (DoH)', dns_servers: ['https://free.shecan.ir/dns-query'], dns_bootstrap: '178.22.122.100', dns_prefer_ipv4: true },
+            { id: 'electro_udp', label: 'Electro (UDP)', dns_servers: ['78.157.42.100', '78.157.42.101'], dns_prefer_ipv4: true },
+            { id: 'cloudflare_doh', label: 'Cloudflare (DoH)', dns_servers: ['https://cloudflare-dns.com/dns-query'], dns_bootstrap: '1.1.1.1', dns_prefer_ipv4: true },
+            { id: 'cloudflare_dot', label: 'Cloudflare (DoT)', dns_servers: ['tls://1.1.1.1:853', 'tls://1.0.0.1:853'], dns_prefer_ipv4: true },
+            { id: 'adguard_doq', label: 'AdGuard (DoQ)', dns_servers: ['quic://dns.adguard-dns.com:853'], dns_bootstrap: '94.140.14.14', dns_prefer_ipv4: true },
+        ];
+        const dnsPrimaryIn = domEl('input', {
+            type: 'text',
+            className: 'agy-proxy-input',
+            value: savedDnsSrvs[0] || '',
+            placeholder: '178.22.122.100, https://free.shecan.ir/dns-query, tls://..., quic://..., sdns://...',
+            attrs: { dir: 'ltr' },
+        });
+        const dnsSecondaryIn = domEl('input', {
+            type: 'text',
+            className: 'agy-proxy-input',
+            value: savedDnsSrvs[1] || '',
+            placeholder: 'Optional failover DNS (e.g. 185.51.200.2)',
+            attrs: { dir: 'ltr' },
+        });
+        const dnsBootstrapIn = domEl('input', {
+            type: 'text',
+            className: 'agy-proxy-input',
+            value: cfg.dns_bootstrap || '',
+            placeholder: 'Optional bootstrap DNS IP (e.g. 178.22.122.100 or 1.1.1.1)',
+            attrs: { dir: 'ltr' },
+        });
+        const dnsPreferV4Chk = domEl('input', { type: 'checkbox' });
+        dnsPreferV4Chk.checked = cfg.dns_prefer_ipv4 !== false;
+
+        let userEditedModal = false;
+        const markEdited = () => { userEditedModal = true; };
+        modeSel.addEventListener('change', markEdited);
+        for (const inp of [hostIn, portIn, userIn, passIn, dnsPrimaryIn, dnsSecondaryIn, dnsBootstrapIn, dnsPreferV4Chk]) {
+            inp.addEventListener('input', markEdited);
+        }
+        const dnsPresetRow = domEl('div', { style: 'display:flex;gap:5px;flex-wrap:wrap;' }, dnsPresets.map((p) => {
+            const pb = domEl('button', { type: 'button', className: 'agy-vpn-btn', text: p.label, style: 'padding:3px 7px;font-size:10.5px;' });
+            pb.addEventListener('click', () => {
+                userEditedModal = true;
+                const srvs = Array.isArray(p.dns_servers) ? p.dns_servers : (Array.isArray(p.servers) ? p.servers : []);
+                const pref = p.dns_prefer_ipv4 !== undefined ? p.dns_prefer_ipv4 : p.prefer_ipv4;
+                dnsPrimaryIn.value = srvs[0] || '';
+                dnsSecondaryIn.value = srvs[1] || '';
+                dnsBootstrapIn.value = p.dns_bootstrap || p.bootstrap || '';
+                dnsPreferV4Chk.checked = pref !== false;
+                if (typeof logBox !== 'undefined') logBox.textContent = `Loaded preset ${p.label} — click Test or Save & Apply.`;
+            });
+            return pb;
+        }));
+        const dnsFields = domEl('div', { style: 'display:none;flex-direction:column;gap:8px;' }, [
+            domEl('div', { className: 'agy-proxy-subtitle', text: 'Quick anti-sanction & encrypted DNS presets:' }),
+            dnsPresetRow,
+            domEl('label', { className: 'agy-proxy-label' }, [domEl('span', { text: 'Primary DNS Server (UDP / TCP / DoH / DoH3 / DoT / DoQ / sdns://)' }), dnsPrimaryIn]),
+            domEl('label', { className: 'agy-proxy-label' }, [domEl('span', { text: 'Secondary / Failover DNS (Optional)' }), dnsSecondaryIn]),
+            domEl('label', { className: 'agy-proxy-label' }, [domEl('span', { text: 'Bootstrap DNS IP (Optional for DoH/DoT/DoQ hostnames)' }), dnsBootstrapIn]),
+            domEl('label', { style: 'display:flex;align-items:center;gap:6px;font-size:11.5px;cursor:pointer;color:var(--agy-dropdown-subtext, #9ca3af);' }, [
+                dnsPreferV4Chk,
+                domEl('span', { text: 'Prefer IPv4 (A records) — recommended for anti-sanction SNI proxies' }),
+            ]),
+        ]);
+
+        let scanBtnRef = null;
         const syncVisibility = () => {
             const m = modeSel.value;
             manualFields.style.display = (m === 'http' || m === 'socks5') ? 'grid' : 'none';
+            dnsFields.style.display = (m === 'dns') ? 'flex' : 'none';
+            if (scanBtnRef && scanBtnRef.style) {
+                scanBtnRef.style.display = (m === 'dns') ? 'none' : '';
+            }
         };
         modeSel.addEventListener('change', syncVisibility);
         syncVisibility();
@@ -527,6 +618,14 @@
             if (m === 'auto' || m === 'direct') {
                 return { mode: m, url: '' };
             }
+            if (m === 'dns') {
+                return {
+                    mode: 'dns',
+                    dns_servers: [dnsPrimaryIn.value, dnsSecondaryIn.value].map((s) => String(s || '').trim()).filter(Boolean),
+                    dns_bootstrap: String(dnsBootstrapIn.value || '').trim(),
+                    dns_prefer_ipv4: Boolean(dnsPreferV4Chk.checked),
+                };
+            }
             const proto = m === 'socks5' ? 'socks5' : (cfg.protocol === 'https' ? 'https' : 'http');
             const p = {
                 mode: m,
@@ -541,6 +640,8 @@
 
         const testBtn = domEl('button', { type: 'button', className: 'agy-vpn-btn', text: 'Test' });
         const scanBtn = domEl('button', { type: 'button', className: 'agy-vpn-btn', text: 'Scan Ports' });
+        scanBtnRef = scanBtn;
+        syncVisibility();
         const cancelBtn = domEl('button', { type: 'button', className: 'agy-vpn-btn', text: 'Close' });
         cancelBtn.addEventListener('click', close);
         const saveBtn = domEl('button', { type: 'button', className: 'agy-vpn-btn primary', text: 'Save & Apply' });
@@ -553,7 +654,7 @@
 
         testBtn.addEventListener('click', async () => {
             setBusy(true);
-            logBox.textContent = 'Testing connection to upstream...';
+            logBox.textContent = modeSel.value === 'dns' ? 'Testing custom DNS & upstream reachability...' : 'Testing connection to upstream...';
             try {
                 const res = await agyVpnFetch(apiH() + '/api/multi-account/proxy-test', {
                     method: 'POST',
@@ -561,7 +662,7 @@
                     body: JSON.stringify(buildPayload()),
                 });
                 const out = await res.json();
-                renderScanResults([{
+                const rows = [{
                     url: out.redactedProxy || modeSel.value,
                     source: 'test',
                     ok: Boolean(out.ok),
@@ -569,7 +670,20 @@
                     statusCode: out.statusCode || 0,
                     latencyMs: out.latencyMs || 0,
                     error: out.error || '',
-                }]);
+                }];
+                if (Array.isArray(out.dnsProbes)) {
+                    for (const pr of out.dnsProbes) {
+                        rows.push({
+                            url: `${pr.host} -> ${(pr.ips && pr.ips.length) ? pr.ips.join(', ') : 'unresolved'}`,
+                            source: pr.protocol ? `dns:${pr.protocol}` : 'dns',
+                            ok: !pr.error && Array.isArray(pr.ips) && pr.ips.length > 0,
+                            statusCode: 200,
+                            latencyMs: pr.latency_ms || 0,
+                            error: pr.error || '',
+                        });
+                    }
+                }
+                renderScanResults(rows);
             } catch (err) {
                 logBox.textContent = `Test failed: ${err?.message || 'network error'}`;
             } finally {
@@ -613,8 +727,9 @@
             hdr,
             statusBadge,
             tunNote,
-            domEl('label', { className: 'agy-proxy-label' }, [domEl('span', { text: 'Proxy Mode' }), modeSel]),
+            domEl('label', { className: 'agy-proxy-label' }, [domEl('span', { text: 'Outbound Mode' }), modeSel]),
             manualFields,
+            dnsFields,
             logBox,
             domEl('div', { className: 'agy-proxy-actions' }, [
                 domEl('div', { className: 'agy-proxy-actions-group' }, [testBtn, scanBtn]),
@@ -623,6 +738,38 @@
         );
         backdrop.appendChild(card);
         document.body.appendChild(backdrop);
+
+        // If status was still unknown/checking when modal opened, refresh live without leaving modal stuck on "Unknown status".
+        const hadInitialStatus = Boolean(lastStatus);
+        if (!hadInitialStatus || lastStatus.vpnStatus === 'unknown' || lastStatus.scanning) {
+            let tries = 0;
+            const refreshModalStatus = async () => {
+                if (!modalOpen) return;
+                const fresh = await fetchProxyStatus();
+                if (!modalOpen || !fresh) return;
+                lastStatus = fresh;
+                updateStatusBox(fresh);
+                updateProxyPillIndicator(fresh);
+                if (!hadInitialStatus && !userEditedModal && fresh.config) {
+                    const fc = fresh.config;
+                    modeSel.value = (fc.mode === 'tun' ? 'direct' : fc.mode) || 'auto';
+                    if (fc.host) hostIn.value = fc.host;
+                    if (fc.port) portIn.value = String(fc.port);
+                    const fs = Array.isArray(fc.dns_servers) ? fc.dns_servers : [];
+                    dnsPrimaryIn.value = fs[0] || '';
+                    dnsSecondaryIn.value = fs[1] || '';
+                    dnsBootstrapIn.value = fc.dns_bootstrap || '';
+                    dnsPreferV4Chk.checked = fc.dns_prefer_ipv4 !== false;
+                    syncVisibility();
+                }
+                if ((fresh.vpnStatus === 'unknown' || fresh.scanning) && tries < 4) {
+                    tries += 1;
+                    modalRefreshTid = setTimeout(() => { void refreshModalStatus(); }, 1500);
+                    if (modalRefreshTid && typeof modalRefreshTid.unref === 'function') modalRefreshTid.unref();
+                }
+            };
+            void refreshModalStatus();
+        }
     }
 
     let scanRetryTid = null;
@@ -638,11 +785,11 @@
             try { window.dispatchEvent(new CustomEvent('antigravity:proxy-recovered')); } catch (_) {}
         }
         renderBanner(st);
-        if (st.scanning && !scanRetryTid && !modalOpen) {
+        if ((st.scanning || st.vpnStatus === 'unknown') && !scanRetryTid && !modalOpen) {
             scanRetryTid = setTimeout(() => {
                 scanRetryTid = null;
                 if (!modalOpen) void pollOnce();
-            }, 2200);
+            }, 1800);
             if (scanRetryTid && typeof scanRetryTid.unref === 'function') scanRetryTid.unref();
         }
     }

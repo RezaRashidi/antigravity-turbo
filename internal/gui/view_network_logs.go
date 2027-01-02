@@ -8,24 +8,28 @@ import (
 	"gioui.org/op"
 	"gioui.org/unit"
 	"gioui.org/widget/material"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/dnsresolve"
 )
 
 // Section 6: Network, Proxy, Speed Benchmark, Usage & Services
 func (s *AppState) layoutNetworkAndUsage(gtx layout.Context, th *material.Theme, pal ApplePalette) layout.Dimensions {
-	modes := [4]string{"auto", "direct", "http", "socks5"}
+	modes := [5]string{"auto", "direct", "dns", "http", "socks5"}
 	var children []layout.FlexChild
-	children = append(children, layout.Rigid(s.sectionHeading(th, pal, "Network, Proxy, Benchmark & Token Usage")))
+	children = append(children, layout.Rigid(s.sectionHeading(th, pal, "Network, Proxy, Custom DNS, Benchmark & Token Usage")))
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
 			var mWidgets []layout.Widget
+			isDNSView := s.dnsPanelOpen || s.proxyCfg.Mode == "dns"
 			for i, m := range modes {
 				idx := i
 				mode := m
 				lbl := strings.ToUpper(m)
 				if m == "direct" {
 					lbl = "DIRECT (INC. TUN)"
+				} else if m == "dns" {
+					lbl = "CUSTOM DNS"
 				}
-				active := s.proxyCfg.Mode == m || (m == "direct" && s.proxyCfg.Mode == "tun")
+				active := (m == "dns" && isDNSView) || (!isDNSView && (s.proxyCfg.Mode == m || (m == "direct" && s.proxyCfg.Mode == "tun")))
 				mWidgets = append(mWidgets, s.actionButtonWidget(th, pal, &s.proxyModeBtns[idx], lbl, "proxy:mode:"+mode, active))
 			}
 			urlBtns := func(gtx layout.Context) layout.Dimensions {
@@ -37,26 +41,32 @@ func (s *AppState) layoutNetworkAndUsage(gtx layout.Context, th *material.Theme,
 			displayMode := strings.ToUpper(s.proxyCfg.Mode)
 			if s.proxyCfg.Mode == "tun" {
 				displayMode = "DIRECT (TUN)"
+			} else if s.proxyCfg.Mode == "dns" {
+				displayMode = "CUSTOM DNS (" + dnsresolve.Summary(s.proxyCfg.DNSServers) + ")"
+			}
+			bodyWidget := func(gtx layout.Context) layout.Dimensions {
+				if isDNSView {
+					return s.layoutDNSConfigPanel(gtx, th, pal)
+				}
+				if gtx.Constraints.Max.X < gtx.Dp(580) {
+					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+						layout.Rigid(s.layoutEditor(th, pal, &s.proxyURLIn, "http://127.0.0.1:2070 or socks5://127.0.0.1:1080")),
+						layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+						layout.Rigid(urlBtns),
+					)
+				}
+				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+					layout.Flexed(1, s.layoutEditor(th, pal, &s.proxyURLIn, "http://127.0.0.1:2070 or socks5://127.0.0.1:1080")),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+					layout.Rigid(urlBtns),
+				)
 			}
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(withSel(m3Title(th, pal, fmt.Sprintf("Proxy Mode: %s • TUN Active: %v %v", displayMode, s.netReport.TunActive, s.netReport.TunNames)), pal, s.sel("net:hdr")).Layout),
+				layout.Rigid(withSel(m3Title(th, pal, fmt.Sprintf("Outbound Mode: %s • TUN Active: %v %v", displayMode, s.netReport.TunActive, s.netReport.TunNames)), pal, s.sel("net:hdr")).Layout),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions { return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6), mWidgets...) }),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					if gtx.Constraints.Max.X < gtx.Dp(580) {
-						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-							layout.Rigid(s.layoutEditor(th, pal, &s.proxyURLIn, "http://127.0.0.1:2070 or socks5://127.0.0.1:1080")),
-							layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
-							layout.Rigid(urlBtns),
-						)
-					}
-					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-						layout.Flexed(1, s.layoutEditor(th, pal, &s.proxyURLIn, "http://127.0.0.1:2070 or socks5://127.0.0.1:1080")),
-						layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-						layout.Rigid(urlBtns),
-					)
-				}),
+				layout.Rigid(bodyWidget),
 			)
 		})
 	}))

@@ -228,6 +228,26 @@ func TestVerifyLocalHTTPProxyRejectsNonProxyAPIs(t *testing.T) {
 		t.Fatalf("expected 405 Method Not Allowed server to be rejected as HTTP proxy")
 	}
 
+	// Simulate non-proxy origin web server replying 400 Bad Request to CONNECT.
+	badReqLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = badReqLn.Close() }()
+	go func() {
+		conn, aErr := badReqLn.Accept()
+		if aErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		var buf [256]byte
+		_, _ = conn.Read(buf[:])
+		_, _ = conn.Write([]byte("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n"))
+	}()
+	if ok, _ := verifyLocalHTTPProxy(badReqLn.Addr().String()); ok {
+		t.Fatalf("expected 400 Bad Request origin web server to be rejected as HTTP proxy")
+	}
+
 	// Simulate real HTTP proxy requiring auth (407 Proxy Authentication Required).
 	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -246,5 +266,69 @@ func TestVerifyLocalHTTPProxyRejectsNonProxyAPIs(t *testing.T) {
 	}()
 	if ok, auth := verifyLocalHTTPProxy(proxyLn.Addr().String()); !ok || !auth {
 		t.Fatalf("expected 407 HTTP proxy to be accepted with needsAuth=true, got ok=%v auth=%v", ok, auth)
+	}
+}
+
+func TestCustomDNSModeInProxyConfigAndResolverCache(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, ".config", "antigravity")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	ResetCache()
+	defer ResetCache()
+
+	dnsJSON := `{"mode":"dns","enabled":true,"dns_servers":["178.22.122.100","https://free.shecan.ir/dns-query"],"dns_bootstrap":"178.22.122.100","dns_prefer_ipv4":true}`
+	if err := os.WriteFile(filepath.Join(cfgDir, "proxy.json"), []byte(dnsJSON+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ResetCache()
+
+	if pf := ResolveProxyFunc(); pf != nil {
+		t.Fatalf("expected nil ProxyFunc when mode=dns so transport uses custom DNS dialer")
+	}
+	if res := ActiveDNSResolver(); res == nil {
+		t.Fatalf("expected active custom DNS resolver when mode=dns")
+	}
+	if sum := ActiveDNSSummary(); sum != "dns://178.22.122.100 (UDP) +1" {
+		t.Fatalf("unexpected ActiveDNSSummary: %q", sum)
+	}
+	reqURL := httptest.NewRequest(http.MethodGet, "https://oauth2.googleapis.com/token", nil).URL
+	if !hasExplicitConfiguredProxy(reqURL) {
+		t.Fatalf("expected hasExplicitConfiguredProxy(reqURL) true in custom dns mode")
+	}
+
+	// Verify localhost resolution still works with AllowLoopback when custom DNS is active.
+	ips, err := resolveHostIPs(t.Context(), "localhost", "localhost", false, func(ip net.IP) error {
+		if ip.IsLoopback() {
+			return nil
+		}
+		return os.ErrPermission
+	})
+	if err != nil || len(ips) == 0 {
+		t.Fatalf("expected localhost to resolve cleanly when custom DNS active, got ips=%v err=%v", ips, err)
+	}
+	// Verify bypassCustomDNS=true always skips ActiveDNSResolver().
+	ipsBypass, err := resolveHostIPs(t.Context(), "localhost", "localhost", true, func(ip net.IP) error {
+		if ip.IsLoopback() {
+			return nil
+		}
+		return os.ErrPermission
+	})
+	if err != nil || len(ipsBypass) == 0 {
+		t.Fatalf("expected bypassCustomDNS=true to use OS DNS cleanly, got ips=%v err=%v", ipsBypass, err)
+	}
+
+	// Switching back to direct clears custom DNS resolver cleanly.
+	if err := os.WriteFile(filepath.Join(cfgDir, "proxy.json"), []byte(`{"mode":"direct"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ResetCache()
+	if res := ActiveDNSResolver(); res != nil {
+		t.Fatalf("expected nil DNS resolver after switching to direct mode")
 	}
 }

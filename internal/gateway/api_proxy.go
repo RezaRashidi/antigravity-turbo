@@ -17,37 +17,6 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 )
 
-func readSanitizedProxyMap() map[string]any {
-	cfg := map[string]any{"mode": "auto", "enabled": false, "url": "", "protocol": "socks5", "host": "127.0.0.1", "port": 1080, "hasPassword": false, "resilientNetwork": false}
-	if raw, err := paths.ReadProxyConfigBytes(); err == nil {
-		_ = json.Unmarshal(raw, &cfg)
-	}
-	if u, _ := cfg["url"].(string); u != "" {
-		if parsed, err := url.Parse(strings.TrimSpace(u)); err == nil && parsed.Host != "" {
-			if sc := strings.ToLower(parsed.Scheme); sc == "http" || sc == "https" || sc == "socks5" || sc == "socks5h" {
-				if sc == "socks5h" {
-					sc = "socks5"
-				}
-				cfg["protocol"] = sc
-			}
-			if h := strings.Trim(parsed.Hostname(), "[]"); h != "" {
-				cfg["host"] = h
-			}
-			if ps := parsed.Port(); ps != "" {
-				if pn, err := strconv.Atoi(ps); err == nil && pn > 0 && pn <= 65535 {
-					cfg["port"] = pn
-				}
-			}
-		}
-		cfg["url"] = redact.ProxyURL(u)
-	}
-	if p, _ := cfg["password"].(string); p != "" {
-		cfg["hasPassword"] = true
-		cfg["password"] = "***"
-	}
-	return cfg
-}
-
 func (d *DaemonServer) handleProxyStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSONDaemonETag(w, r, d.buildProxyStatusPayload(d.discoverForStatusPoll()))
 }
@@ -176,6 +145,10 @@ func (d *DaemonServer) handleProxyTest(w http.ResponseWriter, r *http.Request) {
 	}
 	rawURL := buildProxyURLFromMap(m)
 	mode := strings.ToLower(strField(m, "mode"))
+	if mode == "dns" {
+		d.handleProxyTestDNS(w, r, m)
+		return
+	}
 	if rawURL != "" {
 		parsedURL, vErr := validateProxyTestURL(rawURL)
 		if vErr != nil {
@@ -338,6 +311,10 @@ func (d *DaemonServer) handleProxyConfig(w http.ResponseWriter, r *http.Request)
 	if mode == "" {
 		mode = "auto"
 	}
+	if mode == "dns" {
+		d.handleProxyConfigDNS(w, r, m, existing)
+		return
+	}
 	rawInURL := strField(m, "url")
 	inHost := strField(m, "host")
 	inProto := strings.ToLower(strField(m, "protocol"))
@@ -440,6 +417,10 @@ func (d *DaemonServer) handleProxyConfig(w http.ResponseWriter, r *http.Request)
 		"username":         inUser,
 		"password":         nextPass,
 		"url":              nextURL,
+		"dns_servers":      existing["dns_servers"],
+		"dns_bootstrap":    existing["dns_bootstrap"],
+		"dns_prefer_ipv4":  existing["dns_prefer_ipv4"],
+		"dns_summary":      existing["dns_summary"],
 		"resilientNetwork": resNet,
 		"tuning":           existing["tuning"],
 	}
@@ -448,6 +429,7 @@ func (d *DaemonServer) handleProxyConfig(w http.ResponseWriter, r *http.Request)
 		writeJSONDaemon(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	_ = safefs.WriteFileAtomic(paths.LegacyProxyConfigPath(), append(raw, '\n'), 0o600)
 	d.resetAllProxyState()
 	rep := netprobe.Discover()
 

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/dnsresolve"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/egress"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"golang.org/x/net/http2"
@@ -25,18 +26,20 @@ var (
 	scanPortsLast []ScannedProxyPort
 )
 
-// ProxyTestResult reports live reachability of Google OAuth and CloudCode through a candidate proxy.
+// ProxyTestResult reports live reachability of Google OAuth and CloudCode through a candidate proxy or custom DNS.
 type ProxyTestResult struct {
-	OK                 bool   `json:"ok"`
-	ProxySummary       string `json:"proxy_summary"`
-	LatencyMs          int64  `json:"latency_ms"`
-	OAuthReachable     bool   `json:"oauth_reachable"`
-	OAuthStatus        int    `json:"oauth_status,omitempty"`
-	OAuthError         string `json:"oauth_error,omitempty"`
-	CloudCodeReachable bool   `json:"cloudcode_reachable"`
-	CloudCodeStatus    int    `json:"cloudcode_status,omitempty"`
-	CloudCodeError     string `json:"cloudcode_error,omitempty"`
-	Error              string `json:"error,omitempty"`
+	OK                 bool                         `json:"ok"`
+	ProxySummary       string                       `json:"proxy_summary"`
+	LatencyMs          int64                        `json:"latency_ms"`
+	DNSLatencyMs       int64                        `json:"dns_latency_ms,omitempty"`
+	DNSProbes          []dnsresolve.HostProbeResult `json:"dns_probes,omitempty"`
+	OAuthReachable     bool                         `json:"oauth_reachable"`
+	OAuthStatus        int                          `json:"oauth_status,omitempty"`
+	OAuthError         string                       `json:"oauth_error,omitempty"`
+	CloudCodeReachable bool                         `json:"cloudcode_reachable"`
+	CloudCodeStatus    int                          `json:"cloudcode_status,omitempty"`
+	CloudCodeError     string                       `json:"cloudcode_error,omitempty"`
+	Error              string                       `json:"error,omitempty"`
 }
 
 // ScannedProxyPort represents one detected local proxy listener on the Enterprise server host.
@@ -47,17 +50,19 @@ type ScannedProxyPort struct {
 	Source string `json:"source"`
 }
 
-// NormalizeProxyMode validates and normalizes proxy mode to "direct", "socks5", or "http".
+// NormalizeProxyMode validates and normalizes proxy mode to "direct", "dns", "socks5", or "http".
 func NormalizeProxyMode(mode string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "", "direct", "none", "off":
 		return "direct", nil
+	case "dns", "custom_dns", "custom-dns", "anti-sanction":
+		return "dns", nil
 	case "socks5", "socks5h", "socks":
 		return "socks5", nil
 	case "http", "https":
 		return "http", nil
 	default:
-		return "", fmt.Errorf("%w: unsupported proxy mode %q (use direct, socks5, or http)", ErrInvalidInput, mode)
+		return "", fmt.Errorf("%w: unsupported proxy mode %q (use direct, dns, socks5, or http)", ErrInvalidInput, mode)
 	}
 }
 
@@ -70,6 +75,9 @@ func BuildProxyURL(mode, host string, port int, username, password string) (*url
 	}
 	if norm == "direct" {
 		return nil, "direct", nil
+	}
+	if norm == "dns" {
+		return nil, "dns", nil
 	}
 	h := strings.TrimSpace(host)
 	if h == "" || strings.ContainsAny(h, " \t\r\n/@?#") {
@@ -186,32 +194,13 @@ func (p *IsolatedUpstreamPool) ApplyProxy(mode, host string, port int, username,
 
 // ApplyProxyWithTuning atomically swaps the live outbound HTTP client using both proxy and NetworkTuning parameters.
 func (p *IsolatedUpstreamPool) ApplyProxyWithTuning(mode, host string, port int, username, password string, resilient bool, tuning *egress.NetworkTuning) (string, error) {
-	cli, summary, err := buildUpstreamHTTPClientWithTuning(mode, host, port, username, password, 300*time.Second, resilient, tuning)
-	if err != nil {
-		return "", err
-	}
-	var tunCopy *egress.NetworkTuning
-	if tuning != nil {
-		cp := *tuning
-		tunCopy = &cp
-	}
-	p.clientMu.Lock()
-	old := p.httpClient
-	p.httpClient = cli
-	p.proxySummary = summary
-	p.resilientNet = resilient
-	p.netTuning = tunCopy
-	p.clientMu.Unlock()
-	if old != nil {
-		if tr, ok := old.Transport.(*http.Transport); ok {
-			tr.CloseIdleConnections()
-		}
-	}
-	p.hubLog.Info("proxy", "outbound upstream transport updated", map[string]any{
-		"proxy":             summary,
-		"resilient_network": resilient,
-	})
-	return summary, nil
+	return p.ApplyOutboundWithTuning(OutboundConfig{
+		Mode:     mode,
+		Host:     host,
+		Port:     port,
+		Username: username,
+		Password: password,
+	}, resilient, tuning)
 }
 
 // ProxySummary returns the redacted display string of the currently active outbound proxy ("direct" or "socks5://...").

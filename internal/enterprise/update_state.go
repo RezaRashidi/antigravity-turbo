@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/dnsresolve"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
@@ -106,11 +107,14 @@ func (h *Hub) markUpdateBootComplete() {
 	h.writeUpdateStatus(parsed)
 }
 
-// BuildUpdaterProxySummary returns a password-free summary of the proxy route used for self-updates.
+// BuildUpdaterProxySummary returns a password-free summary of the proxy or custom DNS route used for self-updates.
 func (h *Hub) BuildUpdaterProxySummary() string {
 	cfg := h.GetConfig()
 	if cfg.ProxyMode == "" || cfg.ProxyMode == "direct" {
 		return "direct"
+	}
+	if cfg.ProxyMode == "dns" && len(cfg.DNSServers) > 0 {
+		return dnsresolve.Summary(cfg.DNSServers)
 	}
 	if _, summary, err := BuildProxyURL(cfg.ProxyMode, cfg.ProxyHost, cfg.ProxyPort, cfg.ProxyUsername, ""); err == nil && summary != "" {
 		return summary
@@ -126,13 +130,19 @@ func enterpriseUpdateCLICommand(dataDir string) string {
 	return "sudo antigravity-turbo enterprise update && sudo systemctl reload antigravity-hub"
 }
 
-// BuildUpdaterOptions resolves updater.Options routed through Enterprise Hub's configured outbound proxy.
+// BuildUpdaterOptions resolves updater.Options routed through Enterprise Hub's configured outbound proxy or custom DNS.
 func (h *Hub) BuildUpdaterOptions(ctx context.Context) updater.Options {
 	cfg := h.GetConfig()
 	opts := updater.Options{
 		ProxyURL:       "direct",
 		SkipPatchCheck: true,
 		SkipLocalRepo:  true,
+	}
+	if cfg.ProxyMode == "dns" && len(cfg.DNSServers) > 0 {
+		opts.DNSServers = append([]string(nil), cfg.DNSServers...)
+		opts.DNSBootstrap = cfg.DNSBootstrap
+		opts.DNSPreferIPv4 = cfg.EffectiveDNSPreferIPv4()
+		return opts
 	}
 	if cfg.ProxyMode != "" && cfg.ProxyMode != "direct" {
 		pass := ""

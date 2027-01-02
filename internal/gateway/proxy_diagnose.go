@@ -21,7 +21,13 @@ func (d *DaemonServer) buildDiagInput(rep netprobe.Report, statusCode int, errMs
 		mode = "auto"
 	}
 	activeProxy := readActiveProxyURL()
-	if mode == "direct" || mode == "tun" {
+	if mode == "dns" {
+		if sum, _ := cfg["dns_summary"].(string); sum != "" {
+			activeProxy = sum
+		} else {
+			activeProxy = "dns"
+		}
+	} else if mode == "direct" || mode == "tun" {
 		activeProxy = "direct"
 	} else if activeProxy == "" {
 		if auto := netprobe.CurrentAutoProxyURL(); auto != "" {
@@ -113,7 +119,13 @@ func (d *DaemonServer) isOfflineDiagState() bool {
 
 func (d *DaemonServer) probeProxyTarget(ctx context.Context, proxyOpts egress.ClientOptions, source, label string) proxyCheckResult {
 	redacted := redact.ProxyURL(proxyOpts.ProxyURL)
-	if redacted == "" {
+	if strings.EqualFold(strings.TrimSpace(proxyOpts.ProxyURL), "dns") {
+		if sum := netprobe.ActiveDNSSummary(); sum != "" {
+			redacted = sum
+		} else {
+			redacted = "dns"
+		}
+	} else if redacted == "" {
 		if proxyOpts.AutoProxy {
 			redacted = "auto"
 		} else {

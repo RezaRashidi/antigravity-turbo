@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/dnsresolve"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/egress"
 	"github.com/tidwall/gjson"
 	"golang.org/x/sync/singleflight"
@@ -51,6 +52,7 @@ type IsolatedUpstreamPool struct {
 	dataDir      string
 	clientMu     sync.RWMutex
 	httpClient   *http.Client
+	dnsResolver  *dnsresolve.Resolver
 	proxySummary string
 	resilientNet bool
 	netTuning    *egress.NetworkTuning
@@ -159,11 +161,16 @@ func (p *IsolatedUpstreamPool) Close() {
 	if p == nil {
 		return
 	}
-	p.clientMu.RLock()
+	p.clientMu.Lock()
 	cli := p.httpClient
-	p.clientMu.RUnlock()
+	res := p.dnsResolver
+	p.dnsResolver = nil
+	p.clientMu.Unlock()
 	if cli != nil {
 		cli.CloseIdleConnections()
+	}
+	if res != nil {
+		_ = res.Close()
 	}
 	p.tokCacheMu.Lock()
 	for id, ent := range p.tokCache {
