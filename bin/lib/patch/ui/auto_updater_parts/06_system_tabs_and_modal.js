@@ -585,21 +585,33 @@ function renderNetworkTab(turboState, nodes) {
                 ? `HOST IP (${cfg.hosts_summary || cfg.host_ip || 'configured'})`
                 : String(cfg.mode || 'auto').toUpperCase()));
     const diagState = String(pst?.diagState || '');
-    const isDown = pst?.vpnStatus === 'vpn_disconnected';
-    const healthText = isDown
-        ? (pst?.diagSummary || `Disconnected (${pst?.lastError || 'unreachable'})`)
-        : (pst?.vpnStatus === 'ok' ? 'Connected' : (net.tunActive ? `TUN Detected (${(net.tunNames || []).join(', ')})` : 'Not probed yet'));
+    const entScope = String(pst?.enterpriseScope || '');
+    const isEntDirect = entScope === 'lan' || entScope === 'domain';
+    const isDown = pst?.vpnStatus === 'vpn_disconnected' && entScope !== 'lan';
+    const healthText = isEntDirect
+        ? (entScope === 'lan'
+            ? `Enterprise Hub Direct (LAN: ${pst?.targetHost || 'direct'})`
+            : (isDown
+                ? `Enterprise Hub Direct unreachable (${pst?.targetHost || 'domain'}: ${pst?.lastError || 'error'})`
+                : `Enterprise Hub Direct (${pst?.targetHost || 'domain'})`))
+        : (isDown
+            ? (pst?.diagSummary || `Disconnected (${pst?.lastError || 'unreachable'})`)
+            : (pst?.vpnStatus === 'ok' ? 'Connected' : (net.tunActive ? `TUN Detected (${(net.tunNames || []).join(', ')})` : 'Not probed yet')));
     const healthColor = isDown
         ? (diagState === 'local_network_down' || diagState === 'internet_down' ? 'var(--tb-amber, #f59e0b)' : 'var(--tb-red, #ef4444)')
-        : (pst?.vpnStatus === 'ok' ? 'var(--tb-green)' : '');
+        : ((isEntDirect || pst?.vpnStatus === 'ok') ? 'var(--tb-green)' : '');
     const card = domEl('div', { className: 'tb-card' }, [
         domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;' }, [
-            domEl('span', { text: `Outbound Mode: ${displayMode}`, style: 'font-weight:700;font-size:13.5px;' }),
+            domEl('span', { text: isEntDirect ? `Enterprise Hub Direct • Fallback Outbound: ${displayMode}` : `Outbound Mode: ${displayMode}`, style: 'font-weight:700;font-size:13.5px;' }),
             domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;' }, [
                 domEl('span', { className: 'tb-badge', text: healthText, style: healthColor ? `color:${healthColor};` : '' }),
                 domEl('span', { className: 'tb-badge', text: net.tunActive ? `TUN (${(net.tunNames || []).join(', ')})` : 'No TUN', style: (net.tunActive && !isDown) ? 'color:var(--tb-green);' : '' }),
             ]),
         ]),
+        isEntDirect ? domEl('div', {
+            style: 'font-size:12px;color:var(--tb-muted);',
+            text: `Active Enterprise Hub (${pst?.targetHost || entScope}) connects directly with no VPN or proxy required. Outbound proxy/DNS settings below apply only to personal Google accounts and international endpoints.`,
+        }) : null,
     ]);
     const modesRow = domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' });
     const urlIn = domEl('input', { className: 'tb-input', style: 'flex:1 1 200px;min-width:0;max-width:100%;', value: proxyUrlDraft !== null ? proxyUrlDraft : (cfg.url || ''), placeholder: 'http://127.0.0.1:2070 or socks5://127.0.0.1:1080', attrs: { 'data-tb-focus': 'proxy-url-in' } });

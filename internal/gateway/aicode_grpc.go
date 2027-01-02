@@ -15,6 +15,22 @@ func isAiCodeGRPCPath(p string) bool {
 	return strings.HasPrefix(p, "/google.gca.aicode.") || strings.HasPrefix(p, "/google.cloud.businessaicode.")
 }
 
+func hasAnyActiveEnterpriseTarget(store *accounts.CachedStore) bool {
+	if store == nil {
+		return false
+	}
+	for _, em := range []string{store.Snapshot.ActiveDefault, store.Snapshot.ActiveApp, store.Snapshot.ActiveIde} {
+		k := strings.ToLower(strings.TrimSpace(em))
+		if k == "" {
+			continue
+		}
+		if rec := store.ByID[k]; rec != nil && rec.Provider == "enterprise_hub" {
+			return true
+		}
+	}
+	return false
+}
+
 func resolveActiveGoogleAccount(store *accounts.CachedStore, clientTarget string) *accounts.RawAccountRecord {
 	if store == nil {
 		return nil
@@ -25,6 +41,9 @@ func resolveActiveGoogleAccount(store *accounts.CachedStore, clientTarget string
 			return nil
 		}
 		return cand
+	}
+	if hasAnyActiveEnterpriseTarget(store) {
+		return nil
 	}
 	for _, g := range store.Ordered {
 		if g != nil && (g.Provider == "google_oauth" || g.Provider == "") && g.AccessToken.Raw() != "" {
@@ -58,6 +77,7 @@ func isGRPCHopHeader(k string) bool {
 func (d *DaemonServer) handleAiCodeGRPC(w http.ResponseWriter, r *http.Request) {
 	store := accounts.GetCachedStore()
 	clientTarget := inferGRPCClientTarget(r)
+	isBridgeTok := accounts.IsEnterpriseBridgeToken(extractBearerToken(r.Header.Get("Authorization")))
 	if store != nil {
 		// Strict Cross-Provider Isolation: when a non-Google provider is active
 		// (enterprise_hub, codex_oauth, gemini_api_key, custom_endpoint, etc.),
@@ -66,8 +86,12 @@ func (d *DaemonServer) handleAiCodeGRPC(w http.ResponseWriter, r *http.Request) 
 			writeGRPCUnimplemented(w, "aicode gRPC unavailable for provider "+cand.Provider)
 			return
 		}
+		if hasAnyActiveEnterpriseTarget(store) && (isBridgeTok || resolveActiveGoogleAccount(store, clientTarget) == nil) {
+			writeGRPCUnimplemented(w, "aicode gRPC unavailable while enterprise_hub is active")
+			return
+		}
 	}
-	if accounts.IsEnterpriseBridgeToken(extractBearerToken(r.Header.Get("Authorization"))) && resolveActiveGoogleAccount(store, clientTarget) == nil {
+	if isBridgeTok && resolveActiveGoogleAccount(store, clientTarget) == nil {
 		writeGRPCUnimplemented(w, "aicode gRPC skipped for local onboarding bridge")
 		return
 	}

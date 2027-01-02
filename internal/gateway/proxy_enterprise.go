@@ -94,20 +94,42 @@ func (d *DaemonServer) enterpriseProxyTargetForRecord(rec *accounts.RawAccountRe
 	}
 }
 
-func (d *DaemonServer) activeEnterpriseProxyTarget() enterpriseProxyTarget {
+func (d *DaemonServer) activeEnterpriseProxyTargetFor(clientTarget string) enterpriseProxyTarget {
 	store := d.accountsLoad()
-	if store.ActiveDefault == "" {
-		return enterpriseProxyTarget{Scope: "google"}
-	}
 	cached := accounts.GetCachedStore()
 	if cached == nil {
 		return enterpriseProxyTarget{Scope: "google"}
 	}
-	rec := cached.ByID[strings.ToLower(strings.TrimSpace(store.ActiveDefault))]
-	if rec == nil || rec.Provider != "enterprise_hub" {
-		return enterpriseProxyTarget{Scope: "google"}
+	var order []string
+	switch strings.ToLower(strings.TrimSpace(clientTarget)) {
+	case "ide":
+		order = []string{store.ActiveIde, store.ActiveDefault}
+	case "app":
+		order = []string{store.ActiveApp, store.ActiveDefault}
+	default:
+		order = []string{store.ActiveDefault, store.ActiveApp, store.ActiveIde}
 	}
-	return d.enterpriseProxyTargetForRecord(rec)
+	for _, em := range order {
+		k := strings.ToLower(strings.TrimSpace(em))
+		if k == "" {
+			continue
+		}
+		rec := cached.ByID[k]
+		if rec == nil {
+			continue
+		}
+		if rec.Provider == "enterprise_hub" {
+			return d.enterpriseProxyTargetForRecord(rec)
+		}
+		if clientTarget != "" {
+			return enterpriseProxyTarget{Scope: "google"}
+		}
+	}
+	return enterpriseProxyTarget{Scope: "google"}
+}
+
+func (d *DaemonServer) activeEnterpriseProxyTarget() enterpriseProxyTarget {
+	return d.activeEnterpriseProxyTargetFor("")
 }
 
 func (d *DaemonServer) probeEnterpriseHealth(ctx context.Context, tgt enterpriseProxyTarget) proxyCheckResult {

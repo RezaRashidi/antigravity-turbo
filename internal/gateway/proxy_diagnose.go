@@ -45,7 +45,7 @@ func (d *DaemonServer) buildDiagInput(rep netprobe.Report, statusCode int, errMs
 		Blocked403:      statusCode == http.StatusForbidden,
 		UpstreamCode:    statusCode,
 		UpstreamError:   errMsg,
-		SkipExternalWAN: tgt.Scope == "enterprise_lan",
+		SkipExternalWAN: tgt.Scope == "enterprise_lan" || tgt.Scope == "enterprise_domain",
 	}
 }
 

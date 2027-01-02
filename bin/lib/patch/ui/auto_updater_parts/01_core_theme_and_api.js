@@ -959,14 +959,25 @@ function syncSelfUpdatePoll() {
     }
 }
 
+async function agyFetchWithTimeout(url, opts, timeoutMs = 12000) {
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const tid = ac ? setTimeout(() => ac.abort(), timeoutMs) : null;
+    try {
+        return await agyFetch(url, Object.assign({}, opts || {}, ac ? { signal: ac.signal } : {}));
+    } finally {
+        if (tid) clearTimeout(tid);
+    }
+}
+
 async function checkTurboSelfUpdateNow(showNotice = true) {
     try {
-        const res = await agyFetch(getRouterBase() + '/api/turbo/self-update?force=1', { cache: 'no-store' });
+        const res = await agyFetchWithTimeout(getRouterBase() + '/api/turbo/self-update?force=1', { cache: 'no-store' }, 12000);
         const data = (await parseJSONSafe(res)) || {};
         if (!res || !res.ok || !data.ok) {
             if (showNotice) showToast(data?.error || `Self-update check failed (HTTP ${res?.status || '?'})`, 'err');
             return data;
         }
+        const checkErr = String(data?.check?.error || data?.error || '').trim();
         if (!lastTurboState) lastTurboState = {};
         if (!lastTurboState.turbo) lastTurboState.turbo = {};
         Object.assign(lastTurboState.turbo, {
@@ -978,22 +989,29 @@ async function checkTurboSelfUpdateNow(showNotice = true) {
             releaseUrl: data.releaseUrl || lastTurboState.turbo.releaseUrl,
             service: data.service || lastTurboState.turbo.service,
             status: data.status || lastTurboState.turbo.status,
+            check: data.check || lastTurboState.turbo.check,
+            checkError: checkErr,
         });
         if (data.status) lastSelfUpdateStatus = data.status;
         updateButtonVisual();
         renderModalBody();
         if (showNotice) {
-            showToast(
-                data.updateAvailable
-                    ? `Turbo update available: v${data.latestVersion}`
-                    : `Turbo Engine is up to date (v${data.latestVersion || data.version || '?'})`,
-                'ok'
-            );
+            if (checkErr) {
+                showToast(`Self-update check failed: ${checkErr}`, 'warn');
+            } else {
+                showToast(
+                    data.updateAvailable
+                        ? `Turbo update available: v${data.latestVersion}`
+                        : `Turbo Engine is up to date (v${data.latestVersion || data.version || '?'})`,
+                    'ok'
+                );
+            }
         }
         return data;
     } catch (err) {
-        if (showNotice) showToast(err?.message || 'Self-update check failed', 'err');
-        return { ok: false, error: err?.message || 'Request failed' };
+        const msg = err?.name === 'AbortError' ? 'Self-update check timed out (offline?)' : (err?.message || 'Self-update check failed');
+        if (showNotice) showToast(msg, 'err');
+        return { ok: false, error: msg };
     }
 }
 
@@ -1141,9 +1159,9 @@ async function fetchCheck(force) {
         const target = getViewTarget();
         const q = `?target=${encodeURIComponent(target)}${force ? '&force=1' : ''}`;
         const [updRes, turboRes, accRes] = await Promise.all([
-            agyFetch(getRouterBase() + '/api/updater/check' + q),
-            agyFetch(getRouterBase() + '/api/turbo/state' + q).catch(() => null),
-            agyFetch(getRouterBase() + '/api/multi-account/state').catch(() => null),
+            agyFetchWithTimeout(getRouterBase() + '/api/updater/check' + q, undefined, 12000).catch(() => null),
+            agyFetchWithTimeout(getRouterBase() + '/api/turbo/state' + q, undefined, 12000).catch(() => null),
+            agyFetchWithTimeout(getRouterBase() + '/api/multi-account/state', undefined, 12000).catch(() => null),
         ]);
         if (turboRes && turboRes.ok) {
             try {

@@ -176,15 +176,18 @@ func (d *DaemonServer) resolveAccountForCascadeOrParent(
 	// Explicit parent binding always beats a heuristic prompt-body scan.
 	if fromBodyScan && parentCascadeID != "" {
 		if rec, em, ok := lookupExplicitBinding(store, parentCascadeID); ok {
+			if activeRec != nil && activeRec.Provider == "enterprise_hub" && rec.Provider != "enterprise_hub" {
+				return activeRec, activeEmail
+			}
 			return rec, em
 		}
 	}
 
 	if cascadeID != "" {
 		if rec, em, ok := lookupExplicitBinding(store, cascadeID); ok {
-			// Strict Cross-Provider Isolation: never let an incidental UUID substring in prompt text
-			// hijack an active enterprise_hub session into a personal account.
-			if fromBodyScan && activeRec != nil && activeRec.Provider == "enterprise_hub" && rec.Provider != "enterprise_hub" {
+			// Strict Cross-Provider Isolation: while enterprise_hub is active, neither heuristic body scans
+			// nor historical Google/non-enterprise chat bindings may hijack requests away from Enterprise Hub.
+			if activeRec != nil && activeRec.Provider == "enterprise_hub" && rec.Provider != "enterprise_hub" {
 				return activeRec, activeEmail
 			}
 			return rec, em
@@ -206,6 +209,9 @@ func (d *DaemonServer) resolveAccountForCascadeOrParent(
 		}
 		seen[cur] = true
 		if rec, em, ok := lookupExplicitBinding(store, cur); ok {
+			if activeRec != nil && activeRec.Provider == "enterprise_hub" && rec.Provider != "enterprise_hub" {
+				return activeRec, activeEmail
+			}
 			return rec, em
 		}
 		cur = d.lookupParentCascadeID(cur, store)

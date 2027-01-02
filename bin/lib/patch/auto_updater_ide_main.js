@@ -44,28 +44,63 @@ function getTurboClient() {
     return null;
 }
 
+function registerChainedHeadersHook(ses, id, fn) {
+    if (!ses?.webRequest?.onHeadersReceived || typeof fn !== 'function') return;
+    if (typeof globalThis.__agyRegisterHeadersHook !== 'function') {
+        globalThis.__agyRegisterHeadersHook = (targetSes, hookId, hookFn) => {
+            if (!targetSes?.webRequest?.onHeadersReceived || typeof hookFn !== 'function') return;
+            if (!targetSes.__agyHeaderHooks) {
+                targetSes.__agyHeaderHooks = new Map();
+                targetSes.webRequest.onHeadersReceived((details, callback) => {
+                    let headers = details?.responseHeaders ? { ...details.responseHeaders } : null;
+                    let changed = false;
+                    if (headers) {
+                        for (const handler of targetSes.__agyHeaderHooks.values()) {
+                            try {
+                                const next = handler(details, headers);
+                                if (next && typeof next === 'object') {
+                                    headers = next;
+                                    changed = true;
+                                }
+                            } catch (_) {}
+                        }
+                    }
+                    callback(changed ? { responseHeaders: headers } : { cancel: false });
+                });
+            }
+            targetSes.__agyHeaderHooks.set(String(hookId), hookFn);
+        };
+    }
+    globalThis.__agyRegisterHeadersHook(ses, id, fn);
+}
+
 function relaxCspForRouter(ses) {
     if (!ses?.webRequest?.onHeadersReceived || ses._agyCspRelaxed) return;
     ses._agyCspRelaxed = true;
     try {
-        ses.webRequest.onHeadersReceived((details, callback) => {
-            const responseHeaders = { ...details.responseHeaders };
+        registerChainedHeadersHook(ses, 'router-csp', (_details, responseHeaders) => {
+            let changed = false;
+            const originPair = `http://127.0.0.1:${ROUTER_PORT} http://localhost:${ROUTER_PORT}`;
             for (const key of Object.keys(responseHeaders)) {
                 if (key.toLowerCase() === 'content-security-policy') {
                     const cspList = responseHeaders[key];
                     const arr = Array.isArray(cspList) ? cspList : [cspList];
                     responseHeaders[key] = arr.map((csp) => {
-                        if (/connect-src/i.test(csp)) {
-                            return csp.replace(/connect-src\s+/i, `connect-src http://127.0.0.1:${ROUTER_PORT} http://localhost:${ROUTER_PORT} `);
+                        const s = String(csp || '');
+                        if (s.includes(`http://127.0.0.1:${ROUTER_PORT}`)) return s;
+                        if (/connect-src/i.test(s)) {
+                            changed = true;
+                            return s.replace(/connect-src\s+/i, `connect-src ${originPair} `);
                         }
-                        if (/\bdefault-src\b/i.test(csp) && !/\bconnect-src\s+'none'/i.test(csp)) {
-                            return csp.replace(/\bdefault-src\s+/i, `default-src http://127.0.0.1:${ROUTER_PORT} http://localhost:${ROUTER_PORT} `);
+                        if (/\bdefault-src\b/i.test(s) && !/\bconnect-src\s+'none'/i.test(s)) {
+                            changed = true;
+                            return s.replace(/\bdefault-src\s+/i, `default-src ${originPair} `);
                         }
-                        return csp;
+                        return s;
                     });
                 }
             }
-            callback({ responseHeaders });
+            return changed ? responseHeaders : null;
         });
     } catch (_) {}
 }
@@ -119,7 +154,7 @@ async function ensureDaemonReady() {
     const cli = getTurboClient();
     if (!cli || typeof cli.ensureGoDaemonRunning !== 'function') return false;
     if (!_daemonReadyPromise) {
-        _daemonReadyPromise = cli.ensureGoDaemonRunning(ROUTER_PORT, 2500)
+        _daemonReadyPromise = cli.ensureGoDaemonRunning(ROUTER_PORT, 5000)
             .catch(() => ({ ok: false }))
             .finally(() => { _daemonReadyPromise = null; });
     }

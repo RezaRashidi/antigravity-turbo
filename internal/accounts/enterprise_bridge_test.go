@@ -240,3 +240,103 @@ func TestSyncPluginSecretsNamespacesLocalOnly(t *testing.T) {
 		t.Fatal("remote_plugin_id entry MUST NOT be mirrored across namespaces")
 	}
 }
+
+func TestScenarioB_PostOnboardingAndTombstoneWithStaleKeyring(t *testing.T) {
+	home := setupBridgeTestHome(t)
+	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "59999")
+	gem := filepath.Join(home, ".gemini")
+	tokPath := filepath.Join(gem, "jetski-standalone-oauth-token")
+
+	// 1. Real Google token on disk + Enterprise account configured: real token MUST stay untouched,
+	//    AND post_onboarding steps MUST still be completed.
+	realTok := `{"token":{"access_token":"ya29.scenario_b_real","refresh_token":"1//scenario_b_rt","token_type":"Bearer","expiry":"2099-01-01T00:00:00Z"},"auth_method":"consumer","id_token_email":"user1@example.com"}`
+	if err := os.WriteFile(tokPath, []byte(realTok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entAcc := `{"email":"enterprise-user1-1122","provider":"enterprise_hub","license_status":"ok","token":{"access_token":"agy_ent_test_scenb"}}`
+	if err := os.WriteFile(filepath.Join(AccountsDir(), "enterprise-user1-1122.json"), []byte(entAcc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !HasEnterpriseAccountConfigured() {
+		t.Fatal("expected HasEnterpriseAccountConfigured() == true")
+	}
+	if err := SetActiveTarget("enterprise-user1-1122", "both"); err != nil {
+		t.Fatal(err)
+	}
+	InvalidateCache()
+	if !IsEnterpriseHubActive(ReadDiskSnapshot()) {
+		t.Fatal("expected IsEnterpriseHubActive() == true")
+	}
+
+	act, err := EnsureSmartOnboardingBridge()
+	if err != nil || act {
+		t.Fatalf("expected bridge NOT to overwrite real native token file, got act=%v err=%v", act, err)
+	}
+	gotTok, _ := os.ReadFile(tokPath)
+	if !strings.Contains(string(gotTok), "ya29.scenario_b_real") {
+		t.Fatalf("real Google token file was overwritten: %s", string(gotTok))
+	}
+	pbRaw, err := os.ReadFile(filepath.Join(gem, "antigravity", "antigravity_state.pbtxt"))
+	if err != nil || !strings.Contains(string(pbRaw), "POST_ONBOARDING_STEP_TYPE_ADD_WORKSPACE") {
+		t.Fatalf("expected post_onboarding completed even when real native token exists, err=%v pb=%q", err, string(pbRaw))
+	}
+
+	// 2. Null tombstone on disk + stale Google entry in OS keyring/WinCred (no keyring-unavailable marker):
+	//    when Enterprise Hub is active, bridge MUST activate over the tombstone.
+	tombstone := `{"token":null,"aicode_scope_sign_out_attempted_at":1798709300}`
+	if err := os.WriteFile(tokPath, []byte(tombstone), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prevHook := osKeyringCandidatesHook
+	osKeyringCandidatesHook = func() []nativeAccountCandidate {
+		return []nativeAccountCandidate{{
+			Email:        "user1@example.com",
+			AccessToken:  "ya29.stale_keyring",
+			RefreshToken: "1//stale_keyring_rt",
+		}}
+	}
+	t.Cleanup(func() { osKeyringCandidatesHook = prevHook })
+
+	act, err = EnsureSmartOnboardingBridge()
+	if err != nil || !act {
+		t.Fatalf("expected bridge activation over null tombstone despite stale OS keyring when Enterprise Hub active, got act=%v err=%v", act, err)
+	}
+	bridged, err := os.ReadFile(tokPath)
+	if err != nil || !IsEnterpriseBridgeTokenDoc(bridged) {
+		t.Fatalf("expected bridge doc written over tombstone, err=%v raw=%s", err, string(bridged))
+	}
+}
+
+func TestNativeSuppressBlocksZeroExpiryKeyringLeftoversAfterRemoval(t *testing.T) {
+	setupBridgeTestHome(t)
+	email := "removed.user@example.com"
+	RecordRemovedNativeSuppression(email, []string{nativeTokenFingerprint("1//old_rt", "ya29.old_at")})
+
+	// Keyring / state.vscdb leftover with ExpiryTimestamp == 0 and rotated/different token FP MUST stay suppressed.
+	zeroExpiryLeftover := nativeAccountCandidate{
+		Email:           email,
+		AccessToken:     "ya29.rotated_leftover",
+		RefreshToken:    "1//rotated_leftover_rt",
+		ExpiryTimestamp: 0,
+	}
+	if len(filterSuppressedNativeCandidates([]nativeAccountCandidate{zeroExpiryLeftover})) != 0 {
+		t.Fatal("expected ExpiryTimestamp==0 leftover suppressed after explicit account removal")
+	}
+
+	// Fresh native login with future ExpiryTimestamp > RemovedAt and new FP MUST NOT be suppressed.
+	freshNative := nativeAccountCandidate{
+		Email:           email,
+		AccessToken:     "ya29.brand_new_login",
+		RefreshToken:    "1//brand_new_rt",
+		ExpiryTimestamp: 4102444800,
+	}
+	if len(filterSuppressedNativeCandidates([]nativeAccountCandidate{freshNative})) != 1 {
+		t.Fatal("expected fresh native login with future expiry to pass suppression")
+	}
+
+	// Interactive login clears suppression, allowing subsequent imports cleanly.
+	ClearRemovedNativeSuppression(email)
+	if len(filterSuppressedNativeCandidates([]nativeAccountCandidate{zeroExpiryLeftover})) != 1 {
+		t.Fatal("expected ClearRemovedNativeSuppression to lift suppression")
+	}
+}

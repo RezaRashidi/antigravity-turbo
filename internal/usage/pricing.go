@@ -206,11 +206,15 @@ func loadCustomRates() (string, map[string]ModelRate) {
 	return fp, out
 }
 
-const defaultLivePricingURL = "https://models.dev/api.json"
+const (
+	defaultLivePricingURL  = "https://models.dev/api.json"
+	livePricingFailBackoff = 6 * time.Hour
+)
 
 var livePricingMu sync.Mutex
 
 // LivePricingSync performs an optional best-effort refresh from models.dev/api.json cached for 24h in ConfigDir.
+// Failed fetches are negatively backed off for 6 hours so offline startups do not stall repeatedly.
 // Disabled automatically when ANTIGRAVITY_TEST=1 or inside go test binaries.
 func LivePricingSync(ctx context.Context) error {
 	if os.Getenv("ANTIGRAVITY_TEST") == "1" || flag.Lookup("test.v") != nil {
@@ -220,14 +224,25 @@ func LivePricingSync(ctx context.Context) error {
 }
 
 func syncLivePricingFromURL(ctx context.Context, rawURL string) error {
-	livePath := filepath.Join(paths.ConfigDir(), "model_prices_live.json")
+	cfgDir := paths.ConfigDir()
+	livePath := filepath.Join(cfgDir, "model_prices_live.json")
+	backoffPath := filepath.Join(cfgDir, ".model_prices_live.backoff")
 	if st, err := os.Stat(livePath); err == nil && time.Since(st.ModTime()) < 24*time.Hour {
+		return nil
+	}
+	if st, err := os.Stat(backoffPath); err == nil && time.Since(st.ModTime()) < livePricingFailBackoff {
 		return nil
 	}
 	livePricingMu.Lock()
 	defer livePricingMu.Unlock()
 	if st, err := os.Stat(livePath); err == nil && time.Since(st.ModTime()) < 24*time.Hour {
 		return nil
+	}
+	if st, err := os.Stat(backoffPath); err == nil && time.Since(st.ModTime()) < livePricingFailBackoff {
+		return nil
+	}
+	markFail := func() {
+		_ = safefs.WriteFileAtomic(backoffPath, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -236,19 +251,23 @@ func syncLivePricingFromURL(ctx context.Context, rawURL string) error {
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
+		markFail()
 		return err
 	}
 	cli := netprobe.NewSafeHTTPClient(10 * time.Second)
 	resp, err := cli.Do(req)
 	if err != nil {
+		markFail()
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		markFail()
 		return fmt.Errorf("pricing sync HTTP %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
+		markFail()
 		return err
 	}
 	var root map[string]struct {
@@ -265,6 +284,7 @@ func syncLivePricingFromURL(ctx context.Context, rawURL string) error {
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(body, &root); err != nil {
+		markFail()
 		return err
 	}
 	parsed := map[string]ModelRate{}
@@ -300,6 +320,7 @@ func syncLivePricingFromURL(ctx context.Context, rawURL string) error {
 	if err := safefs.WriteFileAtomic(livePath, append(outBytes, '\n'), 0o600); err != nil {
 		return err
 	}
+	_ = os.Remove(backoffPath)
 	customRatesMu.Lock()
 	customRatesAt = time.Time{}
 	customRatesMu.Unlock()

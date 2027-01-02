@@ -70,6 +70,7 @@ let _lastUiEventSeq = -1;
 let _eventsPollInFlight = false;
 let _lastFailoverToastAt = 0;
 let _lastFailoverToastTo = '';
+let _lastLsRestartReqAt = 0;
 async function pollRouterEvents() {
     if (document.hidden || _eventsPollInFlight) return;
     _eventsPollInFlight = true;
@@ -86,6 +87,8 @@ async function pollRouterEvents() {
         if (Array.isArray(data.events) && data.events.length > 0) {
             let failoverTarget = '';
             let failoverCascadeId = '';
+            let sawAccountsUpdated = false;
+            let sawLsRestart = false;
             for (const ev of data.events) {
                 const evSeq = Number(ev?.seq || 0);
                 if (evSeq > 0 && evSeq <= _lastUiEventSeq) continue;
@@ -125,6 +128,10 @@ async function pollRouterEvents() {
                     const fromPart = (fromDisp && ev.requestedAccount !== ev.account) ? ` [failover from ${fromDisp}]` : '';
                     const idPart = ev.errorId ? ` • ${ev.errorId}` : '';
                     toast(`Quota 429 on ${acc}${fromPart}${idPart}${ev.errorId ? ' • click to copy' : ''}`, 6000, ev.errorId || '');
+                } else if (ev.type === 'ls_restart_requested') {
+                    sawLsRestart = true;
+                } else if (ev.type === 'accounts_updated') {
+                    sawAccountsUpdated = true;
                 }
             }
             if (failoverTarget) {
@@ -132,6 +139,19 @@ async function pollRouterEvents() {
                 render();
             }
             await fetchState(false);
+            if (sawAccountsUpdated) {
+                render();
+                window.dispatchEvent(new CustomEvent('antigravity:accounts-updated', { detail: { source: 'router_events' } }));
+            }
+            if (sawLsRestart) {
+                const nowMs = Date.now();
+                if (nowMs - _lastLsRestartReqAt >= 10000) {
+                    _lastLsRestartReqAt = nowMs;
+                    try {
+                        void window.antigravityMultiAccount?.restartLanguageServer?.({ force: true });
+                    } catch (_) {}
+                }
+            }
             if (failoverTarget) {
                 const effAct = getActive();
                 if (effAct?.email && effAct.email !== "Account") lastActiveEmail = effAct.email;

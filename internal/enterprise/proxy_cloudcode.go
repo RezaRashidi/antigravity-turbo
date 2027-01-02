@@ -22,7 +22,7 @@ func (h *Hub) handleCloudCodeProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := h.GetConfig()
 
-	p := r.URL.Path
+	p := normalizeCloudCodeRPCPath(r.URL.Path)
 	switch p {
 	case "/enterprise/v1internal:loadCodeAssist":
 		h.serveSyntheticLoadCodeAssist(w, cfg, user)
@@ -75,6 +75,16 @@ func (h *Hub) handleCloudCodeProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	h.hubLog.Warn("rpc", "unsupported enterprise CloudCode RPC", map[string]any{"user": user.Username, "method": r.Method, "path": p})
 	writeJSON(w, http.StatusNotFound, map[string]any{"error": "unsupported_rpc"})
+}
+
+func normalizeCloudCodeRPCPath(p string) string {
+	if strings.HasPrefix(p, "/enterprise/v1main:") {
+		return "/enterprise/v1internal:" + strings.TrimPrefix(p, "/enterprise/v1main:")
+	}
+	if strings.HasPrefix(p, "/enterprise/v1main/") {
+		return "/enterprise/v1internal/" + strings.TrimPrefix(p, "/enterprise/v1main/")
+	}
+	return p
 }
 
 func (h *Hub) serveCountTokensProxy(w http.ResponseWriter, r *http.Request, cfg Config, user *User) {

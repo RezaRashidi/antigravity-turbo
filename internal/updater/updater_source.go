@@ -32,6 +32,63 @@ var allowedUpdateHosts = map[string]bool{
 
 type updateProxyCtxKey struct{}
 type updateCustomDNSCtxKey struct{}
+type updateMirrorOriginCtxKey struct{}
+
+type allowedMirrorOrigin struct {
+	scheme string
+	host   string
+}
+
+func rewriteSinkholeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "10.10.34.34") || strings.Contains(msg, "10.10.34.35") || strings.Contains(msg, "10.10.34.36") {
+		return fmt.Errorf("international internet unreachable (ISP sinkhole): %w", err)
+	}
+	return err
+}
+
+func normalizeMirrorBaseURL(raw string, allowLANHTTP bool) (baseURL, scheme, hostPort string, err error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return "", "", "", fmt.Errorf("empty mirror base URL")
+	}
+	u, pErr := url.Parse(trimmed)
+	if pErr != nil || u.Hostname() == "" {
+		return "", "", "", fmt.Errorf("invalid mirror base URL")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", "", "", fmt.Errorf("mirror base URL must not include credentials, query, or fragment")
+	}
+	sch := strings.ToLower(strings.TrimSpace(u.Scheme))
+	h := strings.Trim(strings.ToLower(strings.TrimSpace(u.Hostname())), "[]")
+	isTestLoopback := flag.Lookup("test.v") != nil && h == "127.0.0.1"
+	if sch != "https" && !(sch == "http" && (allowLANHTTP || isTestLoopback)) {
+		return "", "", "", fmt.Errorf("refusing non-HTTPS mirror URL scheme %q", u.Scheme)
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+			return "", "", "", fmt.Errorf("refusing link-local/unspecified mirror IP %s", ip.String())
+		}
+	}
+	return trimmed, sch, u.Host, nil
+}
+
+func matchesAllowedMirrorOrigin(ctx context.Context, u *url.URL) bool {
+	if ctx == nil || u == nil || u.User != nil {
+		return false
+	}
+	m, ok := ctx.Value(updateMirrorOriginCtxKey{}).(allowedMirrorOrigin)
+	if !ok || m.host == "" || m.scheme == "" {
+		return false
+	}
+	if !strings.EqualFold(u.Scheme, m.scheme) || !strings.EqualFold(u.Host, m.host) {
+		return false
+	}
+	return strings.HasPrefix(u.Path, "/enterprise/api/client/update/")
+}
 
 func hasExplicitProxyURL(proxyURL string) bool {
 	p := strings.TrimSpace(proxyURL)
@@ -56,6 +113,11 @@ func withUpdateTransportContext(ctx context.Context, opts Options) context.Conte
 	ctx = withUpdateProxyContext(ctx, opts.ProxyURL)
 	if len(opts.DNSServers) > 0 || strings.TrimSpace(opts.HostIP) != "" || len(opts.HostRules) > 0 {
 		ctx = context.WithValue(ctx, updateCustomDNSCtxKey{}, true)
+	}
+	if strings.TrimSpace(opts.MirrorBaseURL) != "" {
+		if _, sch, hostPort, err := normalizeMirrorBaseURL(opts.MirrorBaseURL, opts.MirrorAllowLANHTTP); err == nil {
+			ctx = context.WithValue(ctx, updateMirrorOriginCtxKey{}, allowedMirrorOrigin{scheme: sch, host: hostPort})
+		}
 	}
 	return ctx
 }
@@ -83,6 +145,9 @@ func validateUpdateFetchURLWithProxy(ctx context.Context, rawURL, proxyURL strin
 	if host == "" {
 		return fmt.Errorf("URL %q missing hostname", rawURL)
 	}
+	if matchesAllowedMirrorOrigin(ctx, u) {
+		return nil
+	}
 	if flag.Lookup("test.v") != nil && host == "127.0.0.1" && (scheme == "http" || scheme == "https") {
 		return nil
 	}
@@ -106,7 +171,7 @@ func validateUpdateFetchURLWithProxy(ctx context.Context, rawURL, proxyURL strin
 	if customDNS, _ := ctx.Value(updateCustomDNSCtxKey{}).(bool); customDNS {
 		return nil
 	}
-	return netprobe.ValidatePublicHTTPSURL(ctx, rawURL)
+	return rewriteSinkholeError(netprobe.ValidatePublicHTTPSURL(ctx, rawURL))
 }
 
 func newDownloadRedirectChecker(proxyURL string) func(r *http.Request, via []*http.Request) error {
@@ -305,7 +370,7 @@ func (s *safeGitHubSource) ListReleases(ctx context.Context, repository selfupda
 	}
 	resp, err := s.apiClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, rewriteSinkholeError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
@@ -364,7 +429,7 @@ func (s *safeGitHubSource) DownloadReleaseAsset(ctx context.Context, rel *selfup
 	}
 	resp, err := s.downloadClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, rewriteSinkholeError(err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_ = resp.Body.Close()

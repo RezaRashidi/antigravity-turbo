@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -162,5 +163,18 @@ func TestResolveTargetDowngradeCacheFallback(t *testing.T) {
 	}
 	if _, err := ResolveTarget(t.Context(), "app", "downgrade", "0.0.1"); err == nil {
 		t.Fatalf("expected downgrade from oldest 0.0.1 to fail cleanly")
+	}
+}
+
+func TestInstallerRewriteSinkholeError(t *testing.T) {
+	for _, ip := range []string{"10.10.34.34", "10.10.34.35", "10.10.34.36"} {
+		err := rewriteSinkholeError(errors.New("hostname \"api.github.com\" resolves to disallowed IP " + ip))
+		if err == nil || !strings.Contains(err.Error(), "international internet unreachable (ISP sinkhole)") {
+			t.Fatalf("expected sinkhole rewrite for %s, got %v", ip, err)
+		}
+	}
+	normal := errors.New("connection refused")
+	if got := rewriteSinkholeError(normal); got != normal {
+		t.Fatalf("expected normal error unchanged, got %v", got)
 	}
 }

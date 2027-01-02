@@ -550,4 +550,83 @@ describe('Enterprise Web UI & Antigravity Patch UI Hardening', () => {
             'Enterprise Hub badge must not hardcode light-theme-failing #60a5fa'
         );
     });
+
+    test('Phase 6 offline-resilience: bundled PDF/RTL fonts, chained CSP hooks, IDE bridge, banner & updater fixes', async () => {
+        // 1. response_exporter omits Google Fonts <link> when bundled Vazirmatn base64 is embedded.
+        const exporter = require(path.join(ROOT, 'bin', 'lib', 'patch', 'response_export', 'response_exporter.js'));
+        const htmlWithFont = exporter.markdownToPrintableHtml('سلام دنیا', { title: 'Test', fontBase64: 'AAAA' });
+        assert.equal(htmlWithFont.includes('fonts.googleapis.com'), false, 'Bundled base64 font must omit Google Fonts stylesheet');
+        const htmlNoFont = exporter.markdownToPrintableHtml('سلام دنیا', { title: 'Test', fontBase64: '' });
+        assert.equal(htmlNoFont.includes('fonts.googleapis.com'), true, 'Empty fontBase64 may fall back to Google Fonts stylesheet');
+
+        // 2. rtl_styles guards Google Fonts fallback when bundled font or offline/Enterprise mode is active.
+        const rtlStyles = require(path.join(ROOT, 'bin', 'lib', 'patch', 'rtl', 'rtl_styles.js'));
+        assert.equal(rtlStyles.ensureGoogleFontLink({ createElement: () => { throw new Error('must not create link'); } }, 'AAAA'), false);
+        const origAct = globalThis.__antigravityActiveAccount;
+        try {
+            globalThis.__antigravityActiveAccount = { provider: 'enterprise_hub', email: 'enterprise-alice-1234' };
+            assert.equal(rtlStyles.buildBaseFontCSS('').includes('fonts.googleapis.com'), false, 'Enterprise mode must suppress @import Google Fonts');
+            assert.equal(rtlStyles.buildDynamicCSS({}, '').includes('fonts.googleapis.com'), false, 'Enterprise mode must suppress dynamic @import Google Fonts');
+            assert.equal(rtlStyles.ensureGoogleFontLink({ createElement: () => { throw new Error('must not create link'); } }, ''), false);
+        } finally {
+            globalThis.__antigravityActiveAccount = origAct;
+        }
+
+        // 3. Chained globalThis.__agyRegisterHeadersHook composes router-csp and rtl-fonts-csp without clobbering.
+        const rtlAppSrc = fs.readFileSync(path.join(ROOT, 'bin', 'lib', 'patch', 'rtl', 'rtl_app_hook.js'), 'utf8');
+        const rtlIdeSrc = fs.readFileSync(path.join(ROOT, 'bin', 'lib', 'patch', 'rtl', 'rtl_ide_main.js'), 'utf8');
+        const updMainSrc = fs.readFileSync(path.join(ROOT, 'bin', 'lib', 'patch', 'auto_updater_ide_main.js'), 'utf8');
+        const ideMainSrc = fs.readFileSync(path.join(ROOT, 'bin', 'lib', 'patch', 'antigravity-multi-account-ide.js'), 'utf8');
+        for (const [name, src] of [['rtl_app_hook.js', rtlAppSrc], ['rtl_ide_main.js', rtlIdeSrc], ['auto_updater_ide_main.js', updMainSrc], ['antigravity-multi-account-ide.js', ideMainSrc]]) {
+            assert.match(src, /globalThis\.__agyRegisterHeadersHook/, `${name} must use shared __agyRegisterHeadersHook chain`);
+        }
+        const hookCtx = { globalThis: {}, Map };
+        hookCtx.globalThis = hookCtx;
+        vm.runInNewContext(`${extractFunction(ideMainSrc, 'registerChainedHeadersHook')}\nthis.reg = registerChainedHeadersHook;`, hookCtx);
+        let registeredFn = null;
+        const fakeSes = { webRequest: { onHeadersReceived: (fn) => { registeredFn = fn; } } };
+        hookCtx.reg(fakeSes, 'router-csp', (_d, h) => ({ ...h, 'content-security-policy': [h['content-security-policy'][0].replace('connect-src ', 'connect-src http://127.0.0.1:41999 ')] }));
+        hookCtx.reg(fakeSes, 'rtl-fonts-csp', (_d, h) => ({ ...h, 'content-security-policy': [h['content-security-policy'][0] + '; font-src data:'] }));
+        let finalOut = null;
+        registeredFn({ responseHeaders: { 'content-security-policy': ["default-src 'self'; connect-src 'self'"] } }, (res) => { finalOut = res; });
+        assert.match(finalOut.responseHeaders['content-security-policy'][0], /127\.0\.0\.1:41999/);
+        assert.match(finalOut.responseHeaders['content-security-policy'][0], /font-src data:/);
+
+        // 4. IDE main hook env sanitization, NO_PROXY '*' strip, 5000ms daemon wait, and LS restart bridge.
+        assert.match(ideMainSrc, /rawParts\.filter\(s => s !== '\*'\)/);
+        assert.match(ideMainSrc, /GOOGLE_GEMINI_BASE_URL/);
+        assert.match(ideMainSrc, /BAICODE_ENDPOINT_URL/);
+        assert.match(ideMainSrc, /AICODE_PREDICTION_ENDPOINT_URL/);
+        assert.match(ideMainSrc, /process\.env\.SSL_CERT_FILE === '\/etc\/ssl\/cert\.pem'/);
+        assert.match(ideMainSrc, /ensureGoDaemonRunning\(rPort,\s*5000\)/);
+        assert.match(ideMainSrc, /restartLanguageServer:\s*async/);
+        assert.match(ideMainSrc, /relaunchApp:\s*async/);
+
+        // 5. Selector, events, mount, vpn_banner, and auto_updater_parts fixes.
+        const selRenderSrc = fs.readFileSync(path.join(PATCH_UI_DIR, 'multi_account_parts', '02_selector_render.js'), 'utf8');
+        assert.equal(selRenderSrc.includes('executeLogoutAccount'), false, 'Undefined executeLogoutAccount must be replaced with doLogout');
+        const eventsSrc = fs.readFileSync(path.join(PATCH_UI_DIR, 'multi_account_parts', '03_events_and_lifecycle.js'), 'utf8');
+        assert.match(eventsSrc, /ls_restart_requested/);
+        assert.match(eventsSrc, /accounts_updated/);
+        const mountSrc = fs.readFileSync(path.join(PATCH_UI_DIR, 'mount.js'), 'utf8');
+        assert.match(mountSrc, /startsWith\('enterprise-'\)/);
+        assert.match(mountSrc, /targetProv === 'enterprise_hub'/);
+        assert.match(mountSrc, /new AbortController\(\)/);
+        const vpnSrc = fs.readFileSync(path.join(PATCH_UI_DIR, 'vpn_banner.js'), 'utf8');
+        assert.match(vpnSrc, /st\.accountsCount === 0/);
+        assert.match(vpnSrc, /antigravity:account-switched/);
+        assert.match(vpnSrc, /Enterprise Hub Direct/);
+        const accTabSrc = fs.readFileSync(path.join(PATCH_UI_DIR, 'auto_updater_parts', '03_accounts_and_guards.js'), 'utf8');
+        assert.match(accTabSrc, /prov === 'enterprise_hub' \? 'ENTERPRISE'/);
+        assert.match(accTabSrc, /\/api\/enterprise\/client\/refresh/);
+        const provTabSrc = fs.readFileSync(path.join(PATCH_UI_DIR, 'auto_updater_parts', '05_providers_and_patches_tabs.js'), 'utf8');
+        assert.equal(provTabSrc.includes('turbo-auto-updater-overlay'), false, 'Old overlay ID typo must be replaced with suite-turbo-modal-backdrop');
+        assert.match(provTabSrc, /await fetchCheck\(false\);[\s\S]{0,300}antigravity:account-switched/);
+        const coreApiSrc = fs.readFileSync(path.join(PATCH_UI_DIR, 'auto_updater_parts', '01_core_theme_and_api.js'), 'utf8');
+        assert.match(coreApiSrc, /agyFetchWithTimeout[\s\S]{0,300}12000/);
+        const ctrlTabSrc = fs.readFileSync(path.join(PATCH_UI_DIR, 'auto_updater_parts', '02_control_tab.js'), 'utf8');
+        assert.match(ctrlTabSrc, /discoveryError/);
+        const netTabSrc = fs.readFileSync(path.join(PATCH_UI_DIR, 'auto_updater_parts', '06_system_tabs_and_modal.js'), 'utf8');
+        assert.match(netTabSrc, /Enterprise Hub Direct/);
+    });
 });

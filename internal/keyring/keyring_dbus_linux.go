@@ -3,6 +3,8 @@
 package keyring
 
 import (
+	"flag"
+	"fmt"
 	"os"
 	"strings"
 
@@ -14,23 +16,68 @@ const (
 	secretObjectPath = dbus.ObjectPath("/org/freedesktop/secrets")
 )
 
-func connectSecretBus() (*dbus.Conn, bool) {
-	if strings.TrimSpace(os.Getenv("DBUS_SESSION_BUS_ADDRESS")) == "" {
-		return nil, false
+func isKeyringTestBinary() bool {
+	if os.Getenv("ANTIGRAVITY_TEST") == "1" || flag.Lookup("test.v") != nil {
+		return true
 	}
-	conn, err := dbus.SessionBus()
+	if len(os.Args) == 0 {
+		return false
+	}
+	low := strings.ToLower(os.Args[0])
+	return strings.HasSuffix(low, ".test") || strings.HasSuffix(low, ".test.exe")
+}
+
+func resolveLinuxSessionBusAddr() (addr string, fromEnv bool) {
+	if v, ok := os.LookupEnv("DBUS_SESSION_BUS_ADDRESS"); ok {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed, true
+		}
+		// Respect explicit DBUS_SESSION_BUS_ADDRESS="" during isolated tests.
+		if isKeyringTestBinary() {
+			return "", false
+		}
+	}
+	sock := fmt.Sprintf("/run/user/%d/bus", os.Getuid())
+	if st, err := os.Stat(sock); err == nil && !st.IsDir() {
+		return "unix:path=" + sock, false
+	}
+	return "", false
+}
+
+func connectSecretBus() (*dbus.Conn, func(), bool) {
+	addr, fromEnv := resolveLinuxSessionBusAddr()
+	if addr == "" {
+		return nil, func() {}, false
+	}
+	if fromEnv {
+		conn, err := dbus.SessionBus()
+		if err != nil || conn == nil {
+			return nil, func() {}, false
+		}
+		return conn, func() {}, true
+	}
+	conn, err := dbus.Dial(addr)
 	if err != nil || conn == nil {
-		return nil, false
+		return nil, func() {}, false
 	}
-	return conn, true
+	if err := conn.Auth(nil); err != nil {
+		_ = conn.Close()
+		return nil, func() {}, false
+	}
+	if err := conn.Hello(); err != nil {
+		_ = conn.Close()
+		return nil, func() {}, false
+	}
+	return conn, func() { _ = conn.Close() }, true
 }
 
 // ServiceAvailable reports whether org.freedesktop.secrets is reachable on the session D-Bus.
 func ServiceAvailable() bool {
-	conn, ok := connectSecretBus()
+	conn, closeFn, ok := connectSecretBus()
 	if !ok {
 		return false
 	}
+	defer closeFn()
 	var names []string
 	if err := conn.BusObject().Call("org.freedesktop.DBus.ListNames", 0).Store(&names); err != nil {
 		return false
@@ -45,10 +92,11 @@ func ServiceAvailable() bool {
 
 // ListItems lists all Antigravity credential entries in the GNOME Secret Service.
 func ListItems() []Item {
-	conn, ok := connectSecretBus()
+	conn, closeFn, ok := connectSecretBus()
 	if !ok {
 		return nil
 	}
+	defer closeFn()
 	obj := conn.Object(secretBusName, secretObjectPath)
 	v, err := obj.GetProperty("org.freedesktop.Secret.Service.Collections")
 	if err != nil {
@@ -103,10 +151,11 @@ func isAntigravitySecretItem(label string, attrs map[string]string) bool {
 
 // GetToken retrieves the raw Antigravity OAuth JSON payload stored in GNOME Keyring.
 func GetToken() string {
-	conn, ok := connectSecretBus()
+	conn, closeFn, ok := connectSecretBus()
 	if !ok {
 		return ""
 	}
+	defer closeFn()
 	svc := conn.Object(secretBusName, secretObjectPath)
 	var outVal dbus.Variant
 	var session dbus.ObjectPath
@@ -143,10 +192,11 @@ func GetToken() string {
 
 // PurgeItems deletes all Antigravity credential items from GNOME Secret Service and returns deleted count.
 func PurgeItems() int {
-	conn, ok := connectSecretBus()
+	conn, closeFn, ok := connectSecretBus()
 	if !ok {
 		return 0
 	}
+	defer closeFn()
 	items := ListItems()
 	deleted := 0
 	for _, it := range items {

@@ -49,18 +49,20 @@ type DiagResult struct {
 }
 
 type physicalNICInfo struct {
-	IfName       string
-	IfIndex      int
-	IPv4         net.IP
-	LANUp        bool
-	DefaultRoute bool
-	GatewayIP    string
+	IfName         string
+	IfIndex        int
+	IPv4           net.IP
+	LANUp          bool
+	DefaultRoute   bool
+	HasUnicastAddr bool
+	GatewayIP      string
 }
 
 type diagProberDeps struct {
-	checkLAN   func() physicalNICInfo
-	checkProxy func(addr string) bool
-	probeWAN   func(ctx context.Context, nic physicalNICInfo, tunActive bool) (bool, string)
+	checkLAN       func() physicalNICInfo
+	checkAirGapNIC func() bool
+	checkProxy     func(addr string) bool
+	probeWAN       func(ctx context.Context, nic physicalNICInfo, tunActive bool) (bool, string)
 }
 
 var (
@@ -70,9 +72,10 @@ var (
 	diagCacheAt  time.Time
 
 	defaultDiagDeps = diagProberDeps{
-		checkLAN:   inspectPhysicalLAN,
-		checkProxy: dialLoopbackProxyTCP,
-		probeWAN:   probeDirectWAN,
+		checkLAN:       inspectPhysicalLAN,
+		checkAirGapNIC: hasAnyUpUnicastInterface,
+		checkProxy:     dialLoopbackProxyTCP,
+		probeWAN:       probeDirectWAN,
 	}
 )
 
@@ -148,18 +151,20 @@ func inspectPhysicalLAN() physicalNICInfo {
 			}
 			if ip4 := ipNet.IP.To4(); ip4 != nil {
 				chosen = physicalNICInfo{
-					IfName:  iface.Name,
-					IfIndex: iface.Index,
-					IPv4:    append(net.IP(nil), ip4...),
-					LANUp:   true,
+					IfName:         iface.Name,
+					IfIndex:        iface.Index,
+					IPv4:           append(net.IP(nil), ip4...),
+					LANUp:          true,
+					HasUnicastAddr: true,
 				}
 				break
 			}
 			if !chosen.LANUp {
 				chosen = physicalNICInfo{
-					IfName:  iface.Name,
-					IfIndex: iface.Index,
-					LANUp:   true,
+					IfName:         iface.Name,
+					IfIndex:        iface.Index,
+					LANUp:          true,
+					HasUnicastAddr: true,
 				}
 			}
 		}
@@ -177,6 +182,32 @@ func inspectPhysicalLAN() physicalNICInfo {
 		chosen.LANUp = false
 	}
 	return chosen
+}
+
+// hasAnyUpUnicastInterface reports whether any non-loopback UP interface carries a valid
+// unicast IPv4/IPv6 address, supporting air-gapped corporate LANs without a 0.0.0.0/0 default route.
+func hasAnyUpUnicastInterface() bool {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return false
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		if isTunInterfaceName(strings.ToLower(strings.TrimSpace(iface.Name))) {
+			continue
+		}
+		addrs, _ := iface.Addrs()
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok || ipNet == nil || isFakeOrLinkLocalIP(ipNet.IP) {
+				continue
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func extractLoopbackProxyHostPort(rawProxy string) (string, bool) {
@@ -255,7 +286,7 @@ func DiagnoseConnectivity(ctx context.Context, in DiagInput) DiagResult {
 			CheckedAt:     time.Now().UnixMilli(),
 		}
 	}
-	key := fmt.Sprintf("%s|%s|%v|%v|%d", strings.ToLower(strings.TrimSpace(in.Mode)), RedactProxyURL(in.ActiveProxy), in.Report.TunActive, in.Blocked403, in.UpstreamCode)
+	key := fmt.Sprintf("%s|%s|%v|%v|%d|%v", strings.ToLower(strings.TrimSpace(in.Mode)), RedactProxyURL(in.ActiveProxy), in.Report.TunActive, in.Blocked403, in.UpstreamCode, in.SkipExternalWAN)
 	diagCacheMu.Lock()
 	if diagCacheKey == key && time.Since(diagCacheAt) < diagCacheTTL {
 		res := diagCacheRes
@@ -279,6 +310,9 @@ func diagnoseWithDeps(ctx context.Context, in DiagInput, deps diagProberDeps) Di
 		return DiagResult{State: DiagOK, Summary: "Connected", LANUp: true, WANUp: true, CheckedAt: nowMs}
 	}
 	nic := deps.checkLAN()
+	if !nic.LANUp && in.SkipExternalWAN && (nic.HasUnicastAddr || (deps.checkAirGapNIC != nil && deps.checkAirGapNIC())) {
+		nic.LANUp = true
+	}
 	if !nic.LANUp {
 		return DiagResult{
 			State:     DiagLocalNetworkDown,
@@ -296,7 +330,7 @@ func diagnoseWithDeps(ctx context.Context, in DiagInput, deps diagProberDeps) Di
 	var wanSrc string
 
 	var wg sync.WaitGroup
-	if expectsLocalProxy {
+	if expectsLocalProxy && !in.SkipExternalWAN {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -304,17 +338,19 @@ func diagnoseWithDeps(ctx context.Context, in DiagInput, deps diagProberDeps) Di
 		}()
 	}
 
-	if in.Blocked403 {
-		wanUp = true
-		wanSrc = "google_http_403"
-	} else if !in.SkipExternalWAN {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			pCtx, cancel := context.WithTimeout(ctx, 1300*time.Millisecond)
-			defer cancel()
-			wanUp, wanSrc = deps.probeWAN(pCtx, nic, in.Report.TunActive)
-		}()
+	if !in.SkipExternalWAN {
+		if in.Blocked403 {
+			wanUp = true
+			wanSrc = "google_http_403"
+		} else {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				pCtx, cancel := context.WithTimeout(ctx, 1300*time.Millisecond)
+				defer cancel()
+				wanUp, wanSrc = deps.probeWAN(pCtx, nic, in.Report.TunActive)
+			}()
+		}
 	}
 	wg.Wait()
 
@@ -334,6 +370,16 @@ func classifyConnectivity(in DiagInput, lanUp, wanUp bool, wanSrc string, expect
 		res.State = DiagLocalNetworkDown
 		res.SubReason = "no_physical_network"
 		res.Summary = "No Wi-Fi / LAN connection detected"
+		return res
+	}
+	if in.SkipExternalWAN {
+		res.State = DiagInternetDown
+		res.SubReason = "enterprise_hub_unreachable"
+		res.Summary = "Enterprise Hub unreachable — check Hub URL, network/intranet link, or server health"
+		if msg := strings.TrimSpace(in.UpstreamError); msg != "" {
+			res.Summary = "Enterprise Hub unreachable (" + msg + ")"
+		}
+		res.WANProbeSource = "skipped_enterprise"
 		return res
 	}
 	if !wanUp && !in.SkipExternalWAN {

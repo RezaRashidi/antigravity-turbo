@@ -130,3 +130,94 @@ func TestElectronBrowserFlagPersistence(t *testing.T) {
 		t.Fatal("expected readSavedElectronBrowserFlag() == true after saving electronBrowser=true")
 	}
 }
+
+func envSliceToMap(env []string) map[string]string {
+	m := make(map[string]string, len(env))
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			m[k] = v
+		}
+	}
+	return m
+}
+
+func TestAppendEnterpriseBridgeEnv3OSContract(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "cfg")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+
+	caCert := filepath.Join(cfgDir, "local_ca.pem")
+	caBundle := filepath.Join(cfgDir, "local_ca_bundle.pem")
+	corpCA := filepath.Join(tmp, "corp_ca.pem")
+	_ = os.WriteFile(caCert, []byte("-----BEGIN CERTIFICATE-----\nLOCALCA\n-----END CERTIFICATE-----\n"), 0o644)
+	_ = os.WriteFile(caBundle, []byte("-----BEGIN CERTIFICATE-----\nSYSCA\n-----END CERTIFICATE-----\n"), 0o644)
+	_ = os.WriteFile(corpCA, []byte("-----BEGIN CERTIFICATE-----\nCORPCA\n-----END CERTIFICATE-----\n"), 0o644)
+
+	// 1. Windows: strips NO_PROXY=*, NEVER sets SSL_CERT_FILE, sets all 12 endpoints, merges custom AGY_CA_CERT.
+	winEnv := envSliceToMap(appendEnterpriseBridgeEnvForOS([]string{
+		"NO_PROXY=*,corp.example.org",
+		"no_proxy=*",
+		"HTTPS_PROXY=http://proxy.example.org:8080",
+		"AGY_CA_CERT=" + corpCA,
+		"CLOUD_CODE_URL=https://daily-cloudcode-pa.googleapis.com",
+	}, 41999, "windows"))
+	if _, hasSSL := winEnv["SSL_CERT_FILE"]; hasSSL {
+		t.Fatalf("Windows supervisor env MUST NOT set SSL_CERT_FILE, got %q", winEnv["SSL_CERT_FILE"])
+	}
+	if winEnv["NO_PROXY"] != "corp.example.org,127.0.0.1,localhost,::1" || winEnv["no_proxy"] != winEnv["NO_PROXY"] {
+		t.Fatalf("expected * stripped from NO_PROXY/no_proxy, got NO_PROXY=%q no_proxy=%q", winEnv["NO_PROXY"], winEnv["no_proxy"])
+	}
+	if winEnv["HTTPS_PROXY"] != "http://127.0.0.1:41999" || winEnv["ANTIGRAVITY_UPSTREAM_PROXY"] != "http://proxy.example.org:8080" {
+		t.Fatalf("unexpected proxy routing: %+v", winEnv)
+	}
+	mergedPath := filepath.Join(cfgDir, "local_ca_merged.pem")
+	if winEnv["AGY_CA_CERT"] != mergedPath || winEnv["AGY_LLM_GATEWAY_CA_CERT"] != mergedPath || winEnv["NODE_EXTRA_CA_CERTS"] != mergedPath {
+		t.Fatalf("expected merged CA cert on Windows, got AGY=%q GW=%q NODE=%q", winEnv["AGY_CA_CERT"], winEnv["AGY_LLM_GATEWAY_CA_CERT"], winEnv["NODE_EXTRA_CA_CERTS"])
+	}
+	mergedRaw, err := os.ReadFile(mergedPath)
+	if err != nil || !strings.Contains(string(mergedRaw), "CORPCA") || !strings.Contains(string(mergedRaw), "LOCALCA") {
+		t.Fatalf("merged CA missing corporate or local cert: err=%v raw=%q", err, string(mergedRaw))
+	}
+	for _, k := range supervisorEndpointKeys {
+		if winEnv[k] == "" || strings.Contains(winEnv[k], "googleapis.com") {
+			t.Fatalf("expected %s overridden to local router, got %q", k, winEnv[k])
+		}
+	}
+
+	// 2. macOS: deletes default /etc/ssl/cert.pem SSL_CERT_FILE and replaces default NODE_EXTRA_CA_CERTS.
+	macEnv := envSliceToMap(appendEnterpriseBridgeEnvForOS([]string{
+		"SSL_CERT_FILE=/etc/ssl/cert.pem",
+		"NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem",
+		"NO_PROXY=*",
+	}, 41999, "darwin"))
+	if _, hasSSL := macEnv["SSL_CERT_FILE"]; hasSSL {
+		t.Fatalf("macOS supervisor env must delete default /etc/ssl/cert.pem SSL_CERT_FILE, got %q", macEnv["SSL_CERT_FILE"])
+	}
+	if macEnv["AGY_CA_CERT"] != caCert || macEnv["NODE_EXTRA_CA_CERTS"] != caCert {
+		t.Fatalf("macOS CA env mismatch: AGY=%q NODE=%q", macEnv["AGY_CA_CERT"], macEnv["NODE_EXTRA_CA_CERTS"])
+	}
+	if macEnv["NO_PROXY"] != "127.0.0.1,localhost,::1" {
+		t.Fatalf("macOS NO_PROXY=%q, want 127.0.0.1,localhost,::1", macEnv["NO_PROXY"])
+	}
+
+	// 3. Linux: overwrites default system bundle with local_ca_bundle.pem and preserves custom corporate SSL_CERT_FILE.
+	linEnv := envSliceToMap(appendEnterpriseBridgeEnvForOS([]string{
+		"SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
+		"NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt",
+		"NO_PROXY=*",
+	}, 41999, "linux"))
+	if linEnv["SSL_CERT_FILE"] != caBundle || linEnv["AGY_CA_CERT"] != caCert || linEnv["NODE_EXTRA_CA_CERTS"] != caCert {
+		t.Fatalf("Linux CA env mismatch: SSL=%q AGY=%q NODE=%q", linEnv["SSL_CERT_FILE"], linEnv["AGY_CA_CERT"], linEnv["NODE_EXTRA_CA_CERTS"])
+	}
+	linCustom := envSliceToMap(appendEnterpriseBridgeEnvForOS([]string{
+		"SSL_CERT_FILE=" + corpCA,
+	}, 41999, "linux"))
+	if linCustom["SSL_CERT_FILE"] != corpCA {
+		t.Fatalf("Linux custom SSL_CERT_FILE must be preserved, got %q", linCustom["SSL_CERT_FILE"])
+	}
+}

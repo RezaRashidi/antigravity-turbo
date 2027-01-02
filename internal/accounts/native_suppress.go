@@ -118,6 +118,9 @@ func isNativeCandidateSuppressed(c nativeAccountCandidate, store map[string]remo
 	if c.ExpiryTimestamp > 0 && entry.RemovedAt > 0 && c.ExpiryTimestamp <= entry.RemovedAt {
 		return true
 	}
+	if c.ExpiryTimestamp == 0 && entry.RemovedAt > 0 {
+		return true
+	}
 	if fp == "" && entry.RemovedAt > 0 {
 		return true
 	}

@@ -21,11 +21,52 @@ const (
 	EnterpriseBridgeIdentityEmail = "bridge@enterprise.antigravity.local"
 )
 
-var postOnboardingSteps = []string{
-	"POST_ONBOARDING_STEP_TYPE_MANAGER_WELCOME",
-	"POST_ONBOARDING_STEP_TYPE_USAGE_MODE",
-	"POST_ONBOARDING_STEP_TYPE_AGENT_CONFIGURATION",
-	"POST_ONBOARDING_STEP_TYPE_ADD_WORKSPACE",
+var (
+	postOnboardingSteps = []string{
+		"POST_ONBOARDING_STEP_TYPE_MANAGER_WELCOME",
+		"POST_ONBOARDING_STEP_TYPE_USAGE_MODE",
+		"POST_ONBOARDING_STEP_TYPE_AGENT_CONFIGURATION",
+		"POST_ONBOARDING_STEP_TYPE_ADD_WORKSPACE",
+	}
+	osKeyringCandidatesHook func() []nativeAccountCandidate
+)
+
+func getOSKeyringCandidates() []nativeAccountCandidate {
+	if osKeyringCandidatesHook != nil {
+		return osKeyringCandidatesHook()
+	}
+	return discoverOSKeyringCandidates()
+}
+
+// IsEnterpriseHubActive reports whether any active target (default, App, or IDE) in snap
+// is an enterprise_hub account.
+func IsEnterpriseHubActive(snap Snapshot) bool {
+	activeTargets := map[string]bool{}
+	for _, em := range []string{snap.ActiveDefault, snap.ActiveApp, snap.ActiveIde} {
+		if low := strings.ToLower(strings.TrimSpace(em)); low != "" {
+			activeTargets[low] = true
+		}
+	}
+	for _, acc := range snap.Accounts {
+		if !strings.EqualFold(strings.TrimSpace(acc.Provider), "enterprise_hub") {
+			continue
+		}
+		if len(activeTargets) == 0 || activeTargets[strings.ToLower(strings.TrimSpace(acc.Email))] {
+			return true
+		}
+	}
+	return false
+}
+
+// HasEnterpriseAccountConfigured reports whether at least one enterprise_hub account exists on disk.
+func HasEnterpriseAccountConfigured() bool {
+	snap := ReadDiskSnapshot()
+	for _, acc := range snap.Accounts {
+		if strings.EqualFold(strings.TrimSpace(acc.Provider), "enterprise_hub") {
+			return true
+		}
+	}
+	return false
 }
 
 // IsEnterpriseBridgeEmail reports whether email belongs to the synthetic local bridge identity.
@@ -217,8 +258,27 @@ func hasCustomModelsConfigOnDisk() bool {
 	return json.Unmarshal(raw, &arr) == nil && len(arr) > 0
 }
 
+func hasNullTombstoneTokenFile() bool {
+	for _, h := range nativeHomes() {
+		for _, fp := range bridgeTokenFilePaths(h) {
+			raw, err := os.ReadFile(fp)
+			if err != nil {
+				continue
+			}
+			if isTomb, _ := isNullTokenTombstone(raw); isTomb {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func hasRealNativeGoogleToken() bool {
-	badEmails := badAuthEmailSet(ReadDiskSnapshot())
+	return hasRealNativeGoogleTokenForSnap(ReadDiskSnapshot())
+}
+
+func hasRealNativeGoogleTokenForSnap(snap Snapshot) bool {
+	badEmails := badAuthEmailSet(snap)
 	for _, h := range nativeHomes() {
 		for _, fp := range bridgeTokenFilePaths(h) {
 			if isEnterpriseBridgeFile(fp) {
@@ -229,8 +289,13 @@ func hasRealNativeGoogleToken() bool {
 			}
 		}
 	}
+	// Scenario B: if a null tombstone exists on disk while Enterprise Hub is active,
+	// do not let stale OS keyring/WinCred entries block activating the local bridge file.
+	if IsEnterpriseHubActive(snap) && hasNullTombstoneTokenFile() {
+		return false
+	}
 	if !isLanguageServerKeyringDisabled() {
-		for _, c := range discoverOSKeyringCandidates() {
+		for _, c := range getOSKeyringCandidates() {
 			if isHealthyNativeCandidate(c, badEmails) {
 				return true
 			}
@@ -334,19 +399,28 @@ func EnsureSmartOnboardingBridge() (bool, error) {
 	if shouldSkipNativeSyncForIsolatedTest() && os.Getenv("ANTIGRAVITY_ENABLE_BRIDGE_IN_TEST") != "1" {
 		return false, nil
 	}
-	if hasRealNativeGoogleToken() {
+	snap := ReadDiskSnapshot()
+	hasConfigured := len(snap.Accounts) > 0 || hasCustomModelsConfigOnDisk()
+	home := strings.TrimSpace(paths.HomeDir())
+	var gemDir string
+	if home != "" {
+		gemDir = filepath.Join(home, ".gemini")
+	}
+	if hasConfigured && gemDir != "" {
+		if os.MkdirAll(gemDir, 0o700) == nil {
+			ensurePostOnboardingCompleted(gemDir)
+		}
+	}
+	if hasRealNativeGoogleTokenForSnap(snap) {
 		return false, nil
 	}
-	snap := ReadDiskSnapshot()
-	if len(snap.Accounts) == 0 && !hasCustomModelsConfigOnDisk() {
+	if !hasConfigured {
 		CleanupEnterpriseBridgeToken()
 		return false, nil
 	}
-	home := strings.TrimSpace(paths.HomeDir())
 	if home == "" {
 		return false, nil
 	}
-	gemDir := filepath.Join(home, ".gemini")
 	if err := os.MkdirAll(gemDir, 0o700); err != nil {
 		return false, err
 	}

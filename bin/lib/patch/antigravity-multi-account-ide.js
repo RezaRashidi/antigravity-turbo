@@ -1,4 +1,5 @@
 // Antigravity Multi-Account IDE Main-Process Injection Hook
+import crypto from 'crypto';
 import * as electronModule from 'electron';
 import fs from 'fs';
 import net from 'net';
@@ -33,6 +34,8 @@ if (!app || !webContents) {
 
 const ROUTER_PORT = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
 const ROUTER_BASE = `http://127.0.0.1:${ROUTER_PORT}`;
+const IDE_BRIDGE_TOKEN = crypto.randomBytes(16).toString('hex');
+let _lastIdeLsRestartAt = 0;
 
 function getRouterEndpoint() {
     return process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT || `http://127.0.0.1:${Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999}`;
@@ -41,9 +44,10 @@ function getRouterEndpoint() {
 function ensureLoopbackNoProxy() {
     for (const key of ['NO_PROXY', 'no_proxy']) {
         const cur = String(process.env[key] || '');
-        const parts = cur.split(',').map(s => s.trim()).filter(Boolean);
-        let changed = false;
-        for (const host of ['127.0.0.1', 'localhost']) {
+        const rawParts = cur.split(',').map(s => s.trim()).filter(Boolean);
+        let changed = rawParts.includes('*');
+        const parts = rawParts.filter(s => s !== '*');
+        for (const host of ['127.0.0.1', 'localhost', '::1']) {
             if (!parts.includes(host)) {
                 parts.push(host);
                 changed = true;
@@ -60,22 +64,43 @@ function syncRouterProcessEnv(rPort = ROUTER_PORT) {
     process.env.ANTIGRAVITY_ROUTER_PORT = String(port);
     process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT = ep;
     process.env.CLOUD_CODE_URL = ep;
+    process.env.GOOGLE_GEMINI_BASE_URL = ep;
     const tlsEp = String(ep || '').replace(/^http:\/\/127\.0\.0\.1:/, 'https://localhost:');
     process.env.AICODE_ENDPOINT_URL = tlsEp;
+    process.env.AICODE_PREDICTION_ENDPOINT_URL = tlsEp;
+    process.env.AICODE_MANAGEMENT_ENDPOINT_URL = tlsEp;
+    process.env.AICODE_REMOTE_AGENT_ENDPOINT_URL = tlsEp;
+    process.env.AICODE_TELEMETRY_ENDPOINT_URL = tlsEp;
+    process.env.BAICODE_ENDPOINT_URL = tlsEp;
     process.env.BAICODE_PREDICTION_ENDPOINT_URL = tlsEp;
     process.env.BAICODE_MANAGEMENT_ENDPOINT_URL = tlsEp;
+    process.env.BAICODE_REMOTE_AGENT_ENDPOINT_URL = tlsEp;
+    process.env.BAICODE_TELEMETRY_ENDPOINT_URL = tlsEp;
     process.env.ANTIGRAVITY_ROUTER_ALIVE = '1';
-    const cfgDir = process.env.ANTIGRAVITY_CONFIG_DIR || path.join(os.homedir(), '.config', 'antigravity');
+    const home = process.env.ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS === '1'
+        ? os.homedir()
+        : (process.env.REAL_HOME || (process.platform === 'win32' ? (process.env.USERPROFILE || os.homedir()) : os.homedir()));
+    const cfgDir = process.env.ANTIGRAVITY_CONFIG_DIR || path.join(home, '.config', 'antigravity');
     try {
         const caCert = path.join(cfgDir, 'local_ca.pem');
         if (fs.existsSync(caCert)) {
-            if (!process.env.AGY_CA_CERT) process.env.AGY_CA_CERT = caCert;
-            if (!process.env.AGY_LLM_GATEWAY_CA_CERT) process.env.AGY_LLM_GATEWAY_CA_CERT = caCert;
-            if (!process.env.NODE_EXTRA_CA_CERTS) process.env.NODE_EXTRA_CA_CERTS = caCert;
+            process.env.AGY_CA_CERT = caCert;
+            process.env.AGY_LLM_GATEWAY_CA_CERT = caCert;
+            const curNodeCa = String(process.env.NODE_EXTRA_CA_CERTS || '').trim();
+            if (!curNodeCa || curNodeCa === '/etc/ssl/cert.pem' || curNodeCa === '/etc/ssl/certs/ca-certificates.crt') {
+                process.env.NODE_EXTRA_CA_CERTS = caCert;
+            }
         }
         const caBundle = path.join(cfgDir, 'local_ca_bundle.pem');
-        if (process.platform !== 'win32' && !process.env.SSL_CERT_FILE && fs.existsSync(caBundle)) {
-            process.env.SSL_CERT_FILE = caBundle;
+        if (process.platform === 'darwin') {
+            if (process.env.SSL_CERT_FILE === '/etc/ssl/cert.pem') {
+                delete process.env.SSL_CERT_FILE;
+            }
+        } else if (process.platform === 'linux') {
+            const curSsl = String(process.env.SSL_CERT_FILE || '').trim();
+            if ((!curSsl || curSsl === '/etc/ssl/certs/ca-certificates.crt') && fs.existsSync(caBundle)) {
+                process.env.SSL_CERT_FILE = caBundle;
+            }
         }
     } catch (_) {}
     // Do NOT mutate global Electron process.env.HTTPS_PROXY here — agy_router_env.js and ide_hooks.go
@@ -122,28 +147,63 @@ globalThis.__agySelectCloudCodeUrl = (baseUrl, _rpcPath) => {
     return globalThis.__agyResolveCloudCodeUrl(baseUrl) || routerEndpoint;
 };
 
+function registerChainedHeadersHook(ses, id, fn) {
+    if (!ses?.webRequest?.onHeadersReceived || typeof fn !== 'function') return;
+    if (typeof globalThis.__agyRegisterHeadersHook !== 'function') {
+        globalThis.__agyRegisterHeadersHook = (targetSes, hookId, hookFn) => {
+            if (!targetSes?.webRequest?.onHeadersReceived || typeof hookFn !== 'function') return;
+            if (!targetSes.__agyHeaderHooks) {
+                targetSes.__agyHeaderHooks = new Map();
+                targetSes.webRequest.onHeadersReceived((details, callback) => {
+                    let headers = details?.responseHeaders ? { ...details.responseHeaders } : null;
+                    let changed = false;
+                    if (headers) {
+                        for (const handler of targetSes.__agyHeaderHooks.values()) {
+                            try {
+                                const next = handler(details, headers);
+                                if (next && typeof next === 'object') {
+                                    headers = next;
+                                    changed = true;
+                                }
+                            } catch (_) {}
+                        }
+                    }
+                    callback(changed ? { responseHeaders: headers } : { cancel: false });
+                });
+            }
+            targetSes.__agyHeaderHooks.set(String(hookId), hookFn);
+        };
+    }
+    globalThis.__agyRegisterHeadersHook(ses, id, fn);
+}
+
 function relaxCsp(ses) {
     if (!ses?.webRequest?.onHeadersReceived || ses._agyCspRelaxed) return;
     ses._agyCspRelaxed = true;
     try {
-        ses.webRequest.onHeadersReceived((details, callback) => {
-            const responseHeaders = { ...details.responseHeaders };
+        registerChainedHeadersHook(ses, 'router-csp', (_details, responseHeaders) => {
+            let changed = false;
+            const originPair = `http://127.0.0.1:${ROUTER_PORT} http://localhost:${ROUTER_PORT}`;
             for (const key of Object.keys(responseHeaders)) {
                 if (key.toLowerCase() === 'content-security-policy') {
                     const cspList = responseHeaders[key];
                     const arr = Array.isArray(cspList) ? cspList : [cspList];
                     responseHeaders[key] = arr.map(csp => {
-                        if (/connect-src/i.test(csp)) {
-                            return csp.replace(/connect-src\s+/i, `connect-src http://127.0.0.1:${ROUTER_PORT} http://localhost:${ROUTER_PORT} `);
+                        const s = String(csp || '');
+                        if (s.includes(`http://127.0.0.1:${ROUTER_PORT}`)) return s;
+                        if (/connect-src/i.test(s)) {
+                            changed = true;
+                            return s.replace(/connect-src\s+/i, `connect-src ${originPair} `);
                         }
-                        if (/\bdefault-src\b/i.test(csp) && !/\bconnect-src\s+'none'/i.test(csp)) {
-                            return csp.replace(/\bdefault-src\s+/i, `default-src http://127.0.0.1:${ROUTER_PORT} http://localhost:${ROUTER_PORT} `);
+                        if (/\bdefault-src\b/i.test(s) && !/\bconnect-src\s+'none'/i.test(s)) {
+                            changed = true;
+                            return s.replace(/\bdefault-src\s+/i, `default-src ${originPair} `);
                         }
-                        return csp;
+                        return s;
                     });
                 }
             }
-            callback({ responseHeaders });
+            return changed ? responseHeaders : null;
         });
     } catch (_) {}
 }
@@ -189,7 +249,7 @@ async function ensureIdeRouterAlive() {
     const rPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || ROUTER_PORT) || ROUTER_PORT;
     const cli = getTurboClient();
     if (cli) {
-        const res = await cli.ensureGoDaemonRunning(rPort, 2500);
+        const res = await cli.ensureGoDaemonRunning(rPort, 5000);
         if (res && res.ok) {
             syncRouterProcessEnv(rPort);
             return true;
@@ -198,6 +258,41 @@ async function ensureIdeRouterAlive() {
     const ok = await probeLocalPort(rPort, 150);
     if (ok) syncRouterProcessEnv(rPort);
     return ok;
+}
+
+async function restartIdeLanguageServer(opts = {}) {
+    const cli = getTurboClient();
+    const res = cli
+        ? await cli.daemonFetch('/api/multi-account/ls-restart', opts || {}, ROUTER_PORT).catch(() => ({ ok: false }))
+        : { ok: false };
+    syncRouterProcessEnv(ROUTER_PORT);
+    const force = Boolean(opts && opts.force);
+    const now = Date.now();
+    let reloaded = false;
+    if (force && now - _lastIdeLsRestartAt >= 5000) {
+        _lastIdeLsRestartAt = now;
+        try {
+            const wins = BrowserWindow?.getAllWindows?.() || [];
+            for (const w of wins) {
+                if (w && !w.isDestroyed?.() && w.webContents && !w.webContents.isDestroyed?.()) {
+                    w.webContents.reloadIgnoringCache?.();
+                    reloaded = true;
+                }
+            }
+        } catch (_) {}
+    }
+    return Object.assign({ ok: true, reloaded }, res || {});
+}
+
+function relaunchIdeApp() {
+    try {
+        if (app?.relaunch) {
+            app.relaunch();
+            app.exit(0);
+            return { ok: true };
+        }
+    } catch (_) {}
+    return { ok: false };
 }
 
 let _probeTimer = null;
@@ -225,7 +320,8 @@ function registerIpc() {
         ipcMain.handle('multi-account:reorder', (_e, order) => call('/api/multi-account/reorder', { order }).then((r) => Boolean(r?.ok)).catch(() => false));
         ipcMain.handle('multi-account:remove-account', (_e, em) => call('/api/multi-account/remove', { email: em }).then(() => true).catch(() => false));
         ipcMain.handle('multi-account:start-login', () => call('/api/multi-account/login', { openBrowser: true }).then((r) => Boolean(r?.ok)).catch(() => false));
-        ipcMain.handle('multi-account:restart-language-server', (_e, opts) => call('/api/multi-account/ls-restart', opts || {}).catch(() => ({ ok: false })));
+        ipcMain.handle('multi-account:restart-language-server', (_e, opts) => restartIdeLanguageServer(opts || {}));
+        ipcMain.handle('suite:relaunch-app', () => relaunchIdeApp());
     } catch (_) {}
 }
 registerIpc();
@@ -269,7 +365,30 @@ function getInjectionScripts(initialState = null) {
             setPrimary: (e) => fetch(__rb + '/api/multi-account/set-primary', {method:'POST',headers:__agyHdr({'Content-Type':'application/json'}),body:JSON.stringify({email:e})}).then(r => r.json()),
             reorder: (o) => fetch(__rb + '/api/multi-account/reorder', {method:'POST',headers:__agyHdr({'Content-Type':'application/json'}),body:JSON.stringify({order:o})}).then(r => r.json()),
             removeAccount: (e) => fetch(__rb + '/api/multi-account/remove', {method:'POST',headers:__agyHdr({'Content-Type':'application/json'}),body:JSON.stringify({email:e})}).then(r => r.json()),
-            startLogin: (opts) => fetch(__rb + '/api/multi-account/login', {method:'POST',headers:__agyHdr({'Content-Type':'application/json'}),body:JSON.stringify({remote:Boolean(opts&&opts.remote),copyUrl:Boolean(opts&&opts.copyUrl)})}).then(r => r.json())
+            startLogin: (opts) => fetch(__rb + '/api/multi-account/login', {method:'POST',headers:__agyHdr({'Content-Type':'application/json'}),body:JSON.stringify({remote:Boolean(opts&&opts.remote),copyUrl:Boolean(opts&&opts.copyUrl)})}).then(r => r.json()),
+            restartLanguageServer: async (opts) => {
+                try {
+                    const ipc = window.ipcRenderer || window.electron?.ipcRenderer || window.vscode?.ipcRenderer;
+                    if (ipc && typeof ipc.invoke === 'function') {
+                        return await ipc.invoke('multi-account:restart-language-server', opts || {});
+                    }
+                } catch (_) {}
+                const res = await fetch(__rb + '/api/multi-account/ls-restart', {method:'POST',headers:__agyHdr({'Content-Type':'application/json'}),body:JSON.stringify(opts || {})}).then(r => r.json()).catch(() => ({ ok: false }));
+                if (opts && opts.force) {
+                    try { console.info('AGY_MA_IDE|' + ${JSON.stringify(IDE_BRIDGE_TOKEN)} + '|restart_ls'); } catch (_) {}
+                }
+                return res;
+            },
+            relaunchApp: async () => {
+                try {
+                    const ipc = window.ipcRenderer || window.electron?.ipcRenderer || window.vscode?.ipcRenderer;
+                    if (ipc && typeof ipc.invoke === 'function') {
+                        return await ipc.invoke('suite:relaunch-app');
+                    }
+                } catch (_) {}
+                try { console.info('AGY_MA_IDE|' + ${JSON.stringify(IDE_BRIDGE_TOKEN)} + '|relaunch_app'); } catch (_) {}
+                return { ok: true };
+            }
         };
     };`;
     const scripts = [];
@@ -443,6 +562,17 @@ if (app) {
             for (const f of collectAllFramesFromWc(wc)) {
                 if (f && f !== wc.mainFrame) { f._agyInjected = false; f._agyInjecting = false; }
             }
+        });
+        wc.on('console-message', (_e, ...args) => {
+            const msg = (args.length === 1 && typeof args[0] === 'object' && args[0] !== null)
+                ? args[0].message
+                : args[1];
+            if (typeof msg !== 'string') return;
+            const prefix = `AGY_MA_IDE|${IDE_BRIDGE_TOKEN}|`;
+            if (!msg.startsWith(prefix)) return;
+            const action = msg.slice(prefix.length);
+            if (action === 'restart_ls') void restartIdeLanguageServer({ force: true });
+            else if (action === 'relaunch_app') relaunchIdeApp();
         });
         wc.on('did-finish-load', () => {
             processWebContents(wc);

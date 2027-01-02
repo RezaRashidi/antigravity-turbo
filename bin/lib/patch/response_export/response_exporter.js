@@ -239,14 +239,18 @@ function markdownToPrintableHtml(markdown, opts = {}) {
     const fontFaceCss = fontB64
         ? `@font-face { font-family: 'Vazirmatn'; src: url('data:font/woff2;base64,${fontB64}') format('woff2'); font-weight: 100 900; font-style: normal; font-display: block; }\n`
         : '';
+    // Only emit external Google Fonts stylesheet when bundled base64 font is unavailable,
+    // preventing 30-127s Chromium PDF hangs in offline / zero-international-internet environments.
+    const googleFontLink = fontB64
+        ? ''
+        : '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@100..900&display=swap">\n';
 
     return `<!DOCTYPE html>
 <html dir="${docDir}">
 <head>
 <meta charset="utf-8">
 <title>${escapeHtml(title)}</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@100..900&display=swap">
-<style>
+${googleFontLink}<style>
 ${fontFaceCss}
 * { box-sizing: border-box; }
 html, body {

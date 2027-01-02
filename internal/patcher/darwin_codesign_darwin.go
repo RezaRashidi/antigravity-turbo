@@ -37,9 +37,14 @@ func codesignAppBundle(appDir string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "codesign", "--force", "--deep", "--sign", "-", "--", appDir).CombinedOutput()
+	out, err := exec.CommandContext(ctx, "codesign", "--force", "--deep", "--preserve-metadata=entitlements", "--sign", "-", "--", appDir).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("codesign ad-hoc re-sign failed for %s: %w (%s)", appDir, err, strings.TrimSpace(string(out)))
+	}
+	if _, xErr := exec.LookPath("xattr"); xErr == nil {
+		xCtx, xCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer xCancel()
+		_ = exec.CommandContext(xCtx, "xattr", "-dr", "com.apple.quarantine", "--", appDir).Run()
 	}
 	return nil
 }

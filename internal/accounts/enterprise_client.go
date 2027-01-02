@@ -87,9 +87,10 @@ func ParseEnterpriseConnectLink(raw string) (serverURL, token, org string, err e
 	return serverURL, token, org, nil
 }
 
-// ValidateEnterpriseServerURL enforces HTTPS for public Internet hosts and blocks cloud metadata/SSRF.
+// ValidateEnterpriseServerURL enforces HTTPS for non-LAN hosts and blocks cloud metadata/SSRF.
 // Plain HTTP is allowed only for loopback or RFC1918 LAN targets with allowLANHTTP=true.
-// DNS-rebinding SSRF for public hostnames is enforced at TCP dial time via netprobe.NewSafeDialContext.
+// Corporate intranet HTTPS domains resolving to RFC1918 private IPs are permitted at dial time
+// while link-local metadata, loopback (unless LAN), unspecified, and multicast remain blocked.
 func ValidateEnterpriseServerURL(_ context.Context, rawURL string, allowLANHTTP bool) (string, bool, error) {
 	trimmed := strings.TrimRight(strings.TrimSpace(rawURL), "/")
 	u, err := url.Parse(trimmed)

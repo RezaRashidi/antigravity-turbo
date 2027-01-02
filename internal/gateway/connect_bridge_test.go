@@ -1,10 +1,12 @@
 package gateway
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 )
@@ -194,7 +197,8 @@ func TestConnectBridgeEnterpriseActiveWithoutBridgeToken(t *testing.T) {
 		t.Fatalf("expected local 200 refresh token response, got %d %s", respTok.StatusCode, string(bTok))
 	}
 
-	// Userinfo with stale non-bridge Google bearer must also be synthesized locally while Enterprise is active.
+	// Userinfo with stale non-bridge Google bearer must preserve stored id_token_email (Scenario B)
+	// so LS never evicts the real Google account while Enterprise Hub is active.
 	reqUI, _ := http.NewRequest(http.MethodGet, "https://www.googleapis.com/oauth2/v2/userinfo", nil)
 	reqUI.Header.Set("Authorization", "Bearer real_expired_google_tok")
 	respUI, err := cli.Do(reqUI)
@@ -203,8 +207,189 @@ func TestConnectBridgeEnterpriseActiveWithoutBridgeToken(t *testing.T) {
 	}
 	bUI, _ := io.ReadAll(respUI.Body)
 	_ = respUI.Body.Close()
-	if respUI.StatusCode != http.StatusOK || !strings.Contains(string(bUI), accounts.EnterpriseBridgeIdentityEmail) {
-		t.Fatalf("expected local 200 userinfo response, got %d %s", respUI.StatusCode, string(bUI))
+	if respUI.StatusCode != http.StatusOK || !strings.Contains(string(bUI), "user1@example.com") {
+		t.Fatalf("expected Scenario B preserved email user1@example.com, got %d %s", respUI.StatusCode, string(bUI))
+	}
+}
+
+func TestConnectBridge_ZeroIntlInternet_ScenarioA_And_B(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
+	t.Setenv("HOME", tmp)
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, ".config"))
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, ".config", "antigravity"))
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(tmp, ".config", "antigravity", "accounts"))
+	accDir := filepath.Join(tmp, ".config", "antigravity", "accounts")
+	if err := os.MkdirAll(accDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tmp, ".gemini"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Seed Scenario B native Google token file + active Enterprise Hub account.
+	_ = os.WriteFile(filepath.Join(tmp, ".gemini", "jetski-standalone-oauth-token-unified"),
+		[]byte(`{"token":{"access_token":"real_stale_tok","refresh_token":"real_rt"},"id_token_email":"user2@example.com"}`), 0o600)
+	_ = os.WriteFile(filepath.Join(accDir, "enterprise-alice-hub.json"),
+		[]byte(`{"email":"enterprise-alice-hub","provider":"enterprise_hub","base_url":"https://hub.example.org","token":{"access_token":"agy_ent_tok"},"license_status":"ok"}`), 0o600)
+	if err := accounts.SetActiveTarget("enterprise-alice-hub", "both"); err != nil {
+		t.Fatalf("SetActiveTarget failed: %v", err)
+	}
+	accounts.InvalidateCache()
+	t.Cleanup(accounts.InvalidateCache)
+
+	d := NewDaemonServer(DaemonOptions{})
+	baseURL, err := d.Start(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pxURL, _ := url.Parse(baseURL)
+	_, caPath := BridgeTLSBundlePaths()
+	caPEM, err := os.ReadFile(caPath)
+	if err != nil {
+		t.Fatalf("missing local_ca.pem: %v", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		t.Fatal("failed to parse local_ca.pem")
+	}
+	cli := &http.Client{
+		Timeout: 4 * time.Second,
+		Transport: &http.Transport{
+			Proxy:               http.ProxyURL(pxURL),
+			TLSClientConfig:     &tls.Config{RootCAs: pool},
+			MaxIdleConnsPerHost: 2,
+		},
+	}
+
+	// 1. Auth synthesis endpoints across oauth2.googleapis.com, www.googleapis.com, people.googleapis.com
+	//    Verify Scenario B returns stored native email (user2@example.com) and bridge token returns EnterpriseBridgeIdentityEmail.
+	authChecks := []struct {
+		method    string
+		url       string
+		bearer    string
+		body      string
+		wantSub   string
+		wantEmail string
+	}{
+		{http.MethodGet, "https://oauth2.googleapis.com/tokeninfo?access_token=stale", "", "", `"expires_in"`, "user2@example.com"},
+		{http.MethodPost, "https://oauth2.googleapis.com/tokeninfo", "real_stale_tok", "access_token=real_stale_tok", `"expires_in"`, "user2@example.com"},
+		{http.MethodGet, "https://www.googleapis.com/oauth2/v1/userinfo", "real_stale_tok", "", `"verified_email"`, "user2@example.com"},
+		{http.MethodGet, "https://www.googleapis.com/oauth2/v3/userinfo", "real_stale_tok", "", `"verified_email"`, "user2@example.com"},
+		{http.MethodGet, "https://www.googleapis.com/userinfo/v2/me", "real_stale_tok", "", `"verified_email"`, "user2@example.com"},
+		{http.MethodGet, "https://www.googleapis.com/oauth2/v2/tokeninfo?access_token=real_stale_tok", "", "", `"expires_in"`, "user2@example.com"},
+		{http.MethodGet, "https://people.googleapis.com/v1/people/me", "real_stale_tok", "", `"people/0"`, "user2@example.com"},
+		{http.MethodGet, "https://www.googleapis.com/userinfo/v2/me", accounts.EnterpriseBridgeAccessToken, "", `"verified_email"`, accounts.EnterpriseBridgeIdentityEmail},
+		{http.MethodGet, "https://oauth2.googleapis.com/tokeninfo?access_token=" + accounts.EnterpriseBridgeAccessToken, "", "", `"expires_in"`, accounts.EnterpriseBridgeIdentityEmail},
+	}
+	for _, tc := range authChecks {
+		var bodyR io.Reader
+		if tc.body != "" {
+			bodyR = strings.NewReader(tc.body)
+		}
+		req, _ := http.NewRequest(tc.method, tc.url, bodyR)
+		if tc.bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.bearer)
+		}
+		resp, err := cli.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", tc.method, tc.url, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), tc.wantSub) || !strings.Contains(string(raw), tc.wantEmail) {
+			t.Fatalf("%s %s: got %d %s (want %q & %q)", tc.method, tc.url, resp.StatusCode, string(raw), tc.wantSub, tc.wantEmail)
+		}
+	}
+
+	// 2. Keep-alive connection reuse: send two consecutive requests on www.googleapis.com using MaxConnsPerHost=1.
+	kaCli := &http.Client{
+		Timeout: 4 * time.Second,
+		Transport: &http.Transport{
+			Proxy:               http.ProxyURL(pxURL),
+			TLSClientConfig:     &tls.Config{RootCAs: pool},
+			MaxIdleConnsPerHost: 1,
+			MaxConnsPerHost:     1,
+		},
+	}
+	for i := 0; i < 2; i++ {
+		resp, err := kaCli.Get("https://www.googleapis.com/oauth2/v2/userinfo")
+		if err != nil {
+			t.Fatalf("keep-alive request %d failed: %v", i, err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("keep-alive request %d status=%d", i, resp.StatusCode)
+		}
+	}
+
+	// 3. Telemetry & metadata fast-sink hosts (when Enterprise Hub active) -> instant <50ms, 0 outbound Google dials.
+	telemetryChecks := []struct {
+		method   string
+		url      string
+		wantCode int
+		wantSub  string
+	}{
+		{http.MethodPost, "https://play.googleapis.com/log", http.StatusOK, "{}"},
+		{http.MethodPost, "https://safebrowsing.googleapis.com/v4/threatMatches:find", http.StatusOK, "{}"},
+		{http.MethodGet, "https://clients2.google.com/service/update2/crx", http.StatusNoContent, ""},
+		{http.MethodGet, "https://antigravity.google/api/releases.json", http.StatusOK, "{}"},
+		{http.MethodGet, "https://antigravity.google/api/learning-index.json", http.StatusOK, "{}"},
+		{http.MethodGet, "https://antigravity.google/oauth/client-metadata.json", http.StatusOK, `"client_id"`},
+	}
+	for _, tc := range telemetryChecks {
+		start := time.Now()
+		req, _ := http.NewRequest(tc.method, tc.url, strings.NewReader("{}"))
+		resp, err := cli.Do(req)
+		if err != nil {
+			t.Fatalf("telemetry sink %s %s failed: %v", tc.method, tc.url, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.wantCode || (tc.wantSub != "" && !strings.Contains(string(raw), tc.wantSub)) {
+			t.Fatalf("telemetry sink %s %s: got %d %s (want %d %q)", tc.method, tc.url, resp.StatusCode, string(raw), tc.wantCode, tc.wantSub)
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("telemetry sink %s took too long: %v", tc.url, elapsed)
+		}
+	}
+
+	// 4. grant_type=authorization_code must NEVER be synthesized (passes through for interactive Google login).
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	authCodeReq, _ := http.NewRequest(http.MethodPost, "https://oauth2.googleapis.com/token", strings.NewReader("grant_type=authorization_code&code=abc123"))
+	handled, bodyBuf, _ := d.tryServeSyntheticGoogleAuth(c1, authCodeReq, "oauth2.googleapis.com", true, true)
+	if handled || !strings.Contains(string(bodyBuf), "authorization_code") {
+		t.Fatalf("authorization_code must not be hijacked: handled=%v body=%q", handled, string(bodyBuf))
+	}
+
+	// 5. ISP sinkhole guard (10.10.34.34-36) rejects immediately before TCP dial.
+	origLookup := connectLookupIPAddr
+	connectLookupIPAddr = func(_ context.Context, _ string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("10.10.34.35")}}, nil
+	}
+	t.Cleanup(func() { connectLookupIPAddr = origLookup })
+	t0 := time.Now()
+	if _, err := d.dialConnectUpstream(context.Background(), "blocked.example.org:443"); err == nil || !strings.Contains(err.Error(), "ISP sinkhole") {
+		t.Fatalf("expected immediate ISP sinkhole rejection, got err=%v", err)
+	}
+	if time.Since(t0) > 200*time.Millisecond {
+		t.Fatalf("sinkhole rejection took too long: %v", time.Since(t0))
+	}
+	if _, err := d.dialConnectUpstream(context.Background(), "10.10.34.36:443"); err == nil || !strings.Contains(err.Error(), "ISP sinkhole") {
+		t.Fatalf("expected literal sinkhole IP rejection, got err=%v", err)
+	}
+
+	// 6. Telemetry hosts must NOT be intercepted when Enterprise Hub is inactive.
+	_ = os.WriteFile(filepath.Join(accDir, "user1@example.com.json"),
+		[]byte(`{"email":"user1@example.com","provider":"google_oauth","license_status":"ok","token":{"access_token":"tok"}}`), 0o600)
+	_ = accounts.SetActiveTarget("user1@example.com", "both")
+	accounts.InvalidateCache()
+	if d.shouldInterceptGoogleAuthBridge("play.googleapis.com", 443) || d.shouldInterceptGoogleAuthBridge("antigravity.google", 443) {
+		t.Fatal("telemetry hosts must NOT be intercepted when Enterprise Hub is inactive")
 	}
 }
 

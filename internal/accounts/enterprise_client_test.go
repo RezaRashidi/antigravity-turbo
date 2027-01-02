@@ -502,3 +502,120 @@ func TestSOCKS5ProxyDialTimeSSRFGuard(t *testing.T) {
 		t.Fatalf("expected loopback SOCKS5 proxy listener to receive connection")
 	}
 }
+
+func TestEnterpriseDialContextAllowsRFC1918IntranetAndBlocksMetadataLoopback(t *testing.T) {
+	// RFC1918 intranet IPs must pass IP policy for non-LAN HTTPS Enterprise Hub domains.
+	for _, allowed := range []string{"192.168.10.5", "10.20.30.40", "172.16.5.9", "203.0.113.10"} {
+		if err := checkEnterpriseDialIP(net.ParseIP(allowed), false); err != nil {
+			t.Fatalf("expected HTTPS Enterprise Hub IP %s allowed, got error: %v", allowed, err)
+		}
+	}
+	// Cloud metadata, loopback (when !isLAN), unspecified, multicast, broadcast MUST stay strictly blocked.
+	for _, blocked := range []string{"169.254.169.254", "fe80::1", "127.0.0.1", "::1", "0.0.0.0", "::", "224.0.0.1", "255.255.255.255"} {
+		if err := checkEnterpriseDialIP(net.ParseIP(blocked), false); err == nil {
+			t.Fatalf("expected HTTPS Enterprise Hub IP %s strictly blocked", blocked)
+		}
+	}
+	// Loopback IS allowed when isLAN == true, while metadata & public IPs remain blocked.
+	if err := checkEnterpriseDialIP(net.ParseIP("127.0.0.1"), true); err != nil {
+		t.Fatalf("expected 127.0.0.1 allowed when isLAN=true, got: %v", err)
+	}
+	if err := checkEnterpriseDialIP(net.ParseIP("169.254.169.254"), true); err == nil {
+		t.Fatal("expected 169.254.169.254 blocked even when isLAN=true")
+	}
+	if err := checkEnterpriseDialIP(net.ParseIP("203.0.113.10"), true); err == nil {
+		t.Fatal("expected public IP blocked when isLAN=true")
+	}
+
+	// Verify safeEnterpriseDialContext resolves corporate intranet HTTPS hostnames to RFC1918 without SSRF refusal,
+	// while still refusing hosts resolving to metadata or loopback.
+	prevLookup := enterpriseHostLookup
+	t.Cleanup(func() { enterpriseHostLookup = prevLookup })
+
+	dialNonLAN := safeEnterpriseDialContext(150*time.Millisecond, false)
+	enterpriseHostLookup = func(_ context.Context, host string) ([]net.IPAddr, error) {
+		switch host {
+		case "hub.company.example":
+			return []net.IPAddr{{IP: net.ParseIP("192.168.10.5")}}, nil
+		case "meta.company.example":
+			return []net.IPAddr{{IP: net.ParseIP("169.254.169.254")}}, nil
+		case "loop.company.example":
+			return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
+		default:
+			return nil, net.UnknownNetworkError("not found")
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	conn, err := dialNonLAN(ctx, "tcp", "hub.company.example:443")
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if err != nil && (strings.Contains(err.Error(), "refusing") || strings.Contains(err.Error(), "blocked")) {
+		t.Fatalf("corporate intranet HTTPS hub resolving to RFC1918 must NOT be blocked as SSRF: %v", err)
+	}
+	if _, err := dialNonLAN(ctx, "tcp", "meta.company.example:443"); err == nil || !strings.Contains(err.Error(), "blocked IP") {
+		t.Fatalf("expected metadata IP rejected, got: %v", err)
+	}
+	if _, err := dialNonLAN(ctx, "tcp", "loop.company.example:443"); err == nil || !strings.Contains(err.Error(), "blocked IP") {
+		t.Fatalf("expected loopback IP rejected for non-LAN HTTPS hub, got: %v", err)
+	}
+}
+
+func TestRefreshLiveAccountsSkipsNonEnterpriseWhenEnterpriseActive(t *testing.T) {
+	accDir := setupEnterpriseTestEnv(t)
+	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "59999")
+	t.Setenv("ANTIGRAVITY_LIVE_QUOTA_TEST", "1")
+
+	var entHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/enterprise/api/me/quota" {
+			entHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"quota":{"username":"alice","org_name":"Example","allowed_models":["gemini-2.5-pro"],"quotas":[{"family":"gemini","remaining_pct":91}]}}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	// Seed an enterprise account + a dead Google account (with proxy pointing to closed port so any dial would fail/stall).
+	acc, err := EnterpriseClientLogin(context.Background(), EnterpriseLoginRequest{
+		ServerURL: srv.URL,
+		Token:     "agy_ent_refresh_only",
+	})
+	if err != nil {
+		t.Fatalf("EnterpriseClientLogin failed: %v", err)
+	}
+	googleDoc := `{"email":"user1@example.com","provider":"google_oauth","license_status":"ok","token":{"access_token":"ya29.dead_google","refresh_token":"1//dead_google_rt","expiry":"2020-01-01T00:00:00Z"}}`
+	if err := os.WriteFile(filepath.Join(accDir, "user1@example.com.json"), []byte(googleDoc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Configure blackhole proxy for non-enterprise accounts to prove Google is NOT dialed at all.
+	_ = os.WriteFile(filepath.Join(filepath.Dir(accDir), "proxy.json"), []byte(`{"enabled":true,"mode":"http","url":"http://127.0.0.1:1"}`), 0o600)
+	if err := SetActiveTarget(acc.Email, "both"); err != nil {
+		t.Fatal(err)
+	}
+	InvalidateCache()
+	entHits.Store(0)
+
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := RefreshLiveAccounts(ctx, "", true); err != nil {
+		t.Fatalf("RefreshLiveAccounts failed: %v", err)
+	}
+	elapsed := time.Since(start)
+	if entHits.Load() != 1 {
+		t.Fatalf("expected exactly 1 enterprise quota refresh hit, got %d", entHits.Load())
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("expected Enterprise-only sweep to finish quickly without dialing Google, took %v", elapsed)
+	}
+	// Verify Google account was untouched (not marked auth_failed/network_error by a skipped refresh).
+	rawG, _ := os.ReadFile(filepath.Join(accDir, "user1@example.com.json"))
+	if !strings.Contains(string(rawG), `"license_status":"ok"`) {
+		t.Fatalf("expected skipped Google account untouched during Enterprise-active sweep, got: %s", string(rawG))
+	}
+}

@@ -47,14 +47,18 @@ type tlsPeekListener struct {
 	closeOnce sync.Once
 }
 
-var systemCABundleCandidates = []string{
-	"/etc/ssl/certs/ca-certificates.crt",
-	"/etc/pki/tls/certs/ca-bundle.crt",
-	"/etc/ssl/ca-bundle.pem",
-	"/etc/pki/tls/cacert.pem",
-	"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
-	"/etc/ssl/cert.pem",
-}
+var (
+	loopbackCAMu sync.Mutex
+
+	systemCABundleCandidates = []string{
+		"/etc/ssl/certs/ca-certificates.crt",
+		"/etc/pki/tls/certs/ca-bundle.crt",
+		"/etc/ssl/ca-bundle.pem",
+		"/etc/pki/tls/cacert.pem",
+		"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+		"/etc/ssl/cert.pem",
+	}
+)
 
 func subjectKeyIDForECDSA(pub *ecdsa.PublicKey) []byte {
 	spki, err := x509.MarshalPKIXPublicKey(pub)
@@ -100,6 +104,9 @@ func tryLoadLoopbackCA(certPath, keyPath string) (*x509.Certificate, *ecdsa.Priv
 }
 
 func loadOrCreateLoopbackCA(cfgDir string) (*x509.Certificate, *ecdsa.PrivateKey, []byte, error) {
+	loopbackCAMu.Lock()
+	defer loopbackCAMu.Unlock()
+
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
 		return nil, nil, nil, err
 	}
@@ -196,30 +203,48 @@ func writeCombinedCABundle(cfgDir string, caPEM []byte) error {
 	return safefs.WriteFileAtomic(bundlePath, out.Bytes(), 0o644)
 }
 
-func generateLoopbackTLSConfig() (*tls.Config, error) {
+// EnsureLoopbackCAFiles guarantees local_ca.pem, local_ca_key.pem, and local_ca_bundle.pem
+// exist on disk under paths.ConfigDir() so Antigravity can trust the local bridge on first launch.
+func EnsureLoopbackCAFiles() error {
 	cfgDir := paths.ConfigDir()
+	_, _, caPEM, err := loadOrCreateLoopbackCA(cfgDir)
+	if err != nil {
+		return err
+	}
+	return writeCombinedCABundle(cfgDir, caPEM)
+}
+
+type loopbackLeafRotator struct {
+	mu       sync.Mutex
+	cfgDir   string
+	cert     *tls.Certificate
+	notAfter time.Time
+}
+
+func mintLoopbackLeafCert(cfgDir string) (*tls.Certificate, time.Time, error) {
 	caCert, caKey, caPEM, err := loadOrCreateLoopbackCA(cfgDir)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	if err := writeCombinedCABundle(cfgDir, caPEM); err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 
 	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 62))
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	now := time.Now().Add(-time.Hour)
+	notAfter := now.Add(30 * 24 * time.Hour)
 	leafTmpl := &x509.Certificate{
 		SerialNumber:          serial,
 		Subject:               pkix.Name{CommonName: "localhost"},
 		NotBefore:             now,
-		NotAfter:              now.Add(365 * 24 * time.Hour),
+		NotAfter:              notAfter,
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
@@ -230,16 +255,48 @@ func generateLoopbackTLSConfig() (*tls.Config, error) {
 	}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
-	cert := tls.Certificate{
+	leafCert, _ := x509.ParseCertificate(leafDER)
+	cert := &tls.Certificate{
 		Certificate: [][]byte{leafDER, caCert.Raw},
 		PrivateKey:  leafKey,
+		Leaf:        leafCert,
+	}
+	return cert, notAfter, nil
+}
+
+func (r *loopbackLeafRotator) getCertificate(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	cfgDir := paths.ConfigDir()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.cert != nil && r.cfgDir == cfgDir && time.Until(r.notAfter) >= 24*time.Hour {
+		return r.cert, nil
+	}
+	cert, notAfter, err := mintLoopbackLeafCert(cfgDir)
+	if err != nil {
+		if r.cert != nil {
+			return r.cert, nil
+		}
+		return nil, err
+	}
+	r.cfgDir = cfgDir
+	r.cert = cert
+	r.notAfter = notAfter
+	return cert, nil
+}
+
+func generateLoopbackTLSConfig() (*tls.Config, error) {
+	rotator := &loopbackLeafRotator{}
+	cert, err := rotator.getCertificate(nil)
+	if err != nil {
+		return nil, err
 	}
 	return &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		NextProtos:   []string{"h2", "http/1.1"},
-		MinVersion:   tls.VersionTLS12,
+		Certificates:   []tls.Certificate{*cert},
+		GetCertificate: rotator.getCertificate,
+		NextProtos:     []string{"h2", "http/1.1"},
+		MinVersion:     tls.VersionTLS12,
 	}, nil
 }
 

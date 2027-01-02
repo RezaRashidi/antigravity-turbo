@@ -55,12 +55,16 @@ func RefreshLiveAccounts(ctx context.Context, targetEmail string, force bool) er
 		return nil
 	}
 	targetLow := strings.ToLower(strings.TrimSpace(targetEmail))
+	enterpriseOnly := targetLow == "" && IsEnterpriseHubActive(store.Snapshot)
 	g, gCtx := errgroup.WithContext(ctx)
 	g.SetLimit(2)
 	googleIdx := 0
 	for _, rec := range store.Ordered {
 		r := rec
 		if targetLow != "" && strings.ToLower(r.Email) != targetLow {
+			continue
+		}
+		if enterpriseOnly && !strings.EqualFold(strings.TrimSpace(r.Provider), "enterprise_hub") {
 			continue
 		}
 		if r.Provider == "google_oauth" || r.Provider == "" {

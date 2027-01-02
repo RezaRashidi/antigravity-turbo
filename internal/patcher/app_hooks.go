@@ -158,7 +158,7 @@ func patchAppSelector(distDir, ver string) error {
 		code = reRouterWaitBlock.ReplaceAllString(code, "")
 		code = reAiCodeEnvBlock.ReplaceAllString(code, "")
 		code = reLsByokBlock.ReplaceAllString(code, "")
-		const bootSnippet = "/* AGY_ROUTER_BOOT_START */ try { globalThis.__agyRouterStartPromise = (async () => { try { const rp = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999; const cli = require('./agy_turbo_client.js'); await cli.ensureGoDaemonRunning(rp, 2500); if (!globalThis.__agyRouterTakeoverTimer) { globalThis.__agyRouterTakeoverTimer = setInterval(() => { try { if (globalThis.__agyHostQuitting) return; void cli.ensureGoDaemonRunning(rp, 1500).catch(() => {}); } catch (_) {} }, 5000); if (globalThis.__agyRouterTakeoverTimer.unref) globalThis.__agyRouterTakeoverTimer.unref(); } if (!globalThis.__agyHostQuitBound) { globalThis.__agyHostQuitBound = true; try { const el = require('electron'); if (el && el.app && typeof el.app.once === 'function') { el.app.once('will-quit', () => { globalThis.__agyHostQuitting = true; try { if (globalThis.__agyRouterTakeoverTimer) { clearInterval(globalThis.__agyRouterTakeoverTimer); globalThis.__agyRouterTakeoverTimer = null; } } catch (_) {} try { cli.notifyHostExit(rp); } catch (_) {} }); } } catch (_) {} } } catch (_) {} })(); } catch (_) {} /* AGY_ROUTER_BOOT_END */\n"
+		const bootSnippet = "/* AGY_ROUTER_BOOT_START */ try { globalThis.__agyRouterStartPromise = (async () => { try { const rp = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999; const cli = require('./agy_turbo_client.js'); await cli.ensureGoDaemonRunning(rp, 5000); if (!globalThis.__agyRouterTakeoverTimer) { globalThis.__agyRouterTakeoverTimer = setInterval(() => { try { if (globalThis.__agyHostQuitting) return; void cli.ensureGoDaemonRunning(rp, 1500).catch(() => {}); } catch (_) {} }, 5000); if (globalThis.__agyRouterTakeoverTimer.unref) globalThis.__agyRouterTakeoverTimer.unref(); } if (!globalThis.__agyHostQuitBound) { globalThis.__agyHostQuitBound = true; try { const el = require('electron'); if (el && el.app && typeof el.app.once === 'function') { el.app.once('will-quit', () => { globalThis.__agyHostQuitting = true; try { if (globalThis.__agyRouterTakeoverTimer) { clearInterval(globalThis.__agyRouterTakeoverTimer); globalThis.__agyRouterTakeoverTimer = null; } } catch (_) {} try { cli.notifyHostExit(rp); } catch (_) {} }); } } catch (_) {} } } catch (_) {} })(); } catch (_) {} /* AGY_ROUTER_BOOT_END */\n"
 		code = bootSnippet + code
 		if reLsFnAnchor.MatchString(code) {
 			waitSnippet := "$1\n    /* AGY_ROUTER_WAIT_START */\n    try { globalThis.__agyLsLastArgs = { port, csrf, options }; globalThis.__agyLsLastCsrf = csrf || ''; if (port) globalThis.__agyLsLastPort = port; if (globalThis.__agyRouterStartPromise) await globalThis.__agyRouterStartPromise; } catch (_) {}\n    /* AGY_ROUTER_WAIT_END */"
@@ -166,7 +166,7 @@ func patchAppSelector(distDir, ver string) error {
 		}
 		code = reCloudCodeEndpointFlag.ReplaceAllString(code, `'--cloud_code_endpoint',\n            (process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT || 'http://127.0.0.1:41999')`)
 		if reLsEnvAnchor.MatchString(code) {
-			code = replaceFirstSubmatch(reLsEnvAnchor, code, "$1\n        /* AGY_AICODE_ENDPOINT_START */\n        const __agyEp = (process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT || ('http://127.0.0.1:' + (Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999)));\n        const __agyTlsEp = __agyEp.replace(/^http:\\/\\/127\\.0\\.0\\.1:/, 'https://localhost:');\n        if (!env['AICODE_ENDPOINT_URL']) env['AICODE_ENDPOINT_URL'] = __agyTlsEp;\n        if (!env['BAICODE_PREDICTION_ENDPOINT_URL']) env['BAICODE_PREDICTION_ENDPOINT_URL'] = __agyTlsEp;\n        if (!env['BAICODE_MANAGEMENT_ENDPOINT_URL']) env['BAICODE_MANAGEMENT_ENDPOINT_URL'] = __agyTlsEp;\n        if (!env['GOOGLE_GEMINI_BASE_URL']) env['GOOGLE_GEMINI_BASE_URL'] = __agyEp.replace(/\\/+$/, '') + '/gemini-native';\n        try { const __fs = require('fs'); const __path = require('path'); const __home = require('os').homedir(); const __cfgDir = process.env.ANTIGRAVITY_CONFIG_DIR || __path.join(__home, '.config', 'antigravity'); const __caB = __path.join(__cfgDir, 'local_ca_bundle.pem'); const __caC = __path.join(__cfgDir, 'local_ca.pem'); if (__fs.existsSync(__caC)) { if (!env['AGY_CA_CERT']) env['AGY_CA_CERT'] = __caC; if (!env['AGY_LLM_GATEWAY_CA_CERT']) env['AGY_LLM_GATEWAY_CA_CERT'] = __caC; if (!env['NODE_EXTRA_CA_CERTS']) env['NODE_EXTRA_CA_CERTS'] = __caC; } if (process.platform !== 'win32' && !env['SSL_CERT_FILE'] && __fs.existsSync(__caB)) env['SSL_CERT_FILE'] = __caB; const __gem = __path.join(__home, '.gemini'); let __br = false; for (const __fn of ['jetski-standalone-oauth-token', 'jetski-standalone-oauth-token-unified']) { const __fp = __path.join(__gem, __fn); if (__fs.existsSync(__fp)) { const __raw = String(__fs.readFileSync(__fp, 'utf8') || ''); if (__raw.includes('antigravity-enterprise-bridge') || __raw.includes('agy-enterprise-bridge-token')) { __br = true; break; } } } let __ent = false; try { const __accDir = process.env.ANTIGRAVITY_ACCOUNTS_DIR || __path.join(__cfgDir, 'accounts'); if (__fs.existsSync(__accDir)) { for (const __f of __fs.readdirSync(__accDir)) { if (!__f.endsWith('.json') || __f === 'state.json' || __f === 'bindings.json' || __f === 'account_bindings.json') continue; if (__f.startsWith('enterprise-')) { __ent = true; break; } const __rawA = String(__fs.readFileSync(__path.join(__accDir, __f), 'utf8') || ''); if (__rawA.includes('\"enterprise_hub\"')) { __ent = true; break; } } } } catch (_) {} if (__br) { env['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'] = '1'; } if (__br || __ent) { const __prevPx = String(env['HTTPS_PROXY'] || env['https_proxy'] || '').trim(); if (__prevPx && !__prevPx.includes(__agyEp)) env['ANTIGRAVITY_UPSTREAM_PROXY'] = __prevPx; env['HTTPS_PROXY'] = __agyEp; env['https_proxy'] = __agyEp; const __np = String(env['NO_PROXY'] || env['no_proxy'] || ''); const __npParts = __np.split(',').map(s => s.trim()).filter(Boolean); for (const __h of ['127.0.0.1', 'localhost', '::1']) { if (!__npParts.includes(__h)) __npParts.push(__h); } env['NO_PROXY'] = __npParts.join(','); env['no_proxy'] = env['NO_PROXY']; } } catch (_) {}\n        try { let __t = 0; const __iv = setInterval(() => { __t++; const p = (typeof getLsPort === 'function' ? getLsPort() : 0) || globalThis.__agyLsLastPort || port || 0; if (p > 0) { globalThis.__agyLsLastPort = p; try { require('./agy_turbo_client.js').recordLsRuntimeInfo({ port: p, csrf }); } catch (_) {} clearInterval(__iv); } else if (__t >= 30) { clearInterval(__iv); } }, 300); if (__iv && __iv.unref) __iv.unref(); } catch (_) {}\n        /* AGY_AICODE_ENDPOINT_END */")
+			code = replaceFirstSubmatch(reLsEnvAnchor, code, "$1\n"+buildAppLsRouterEnvSnippet())
 		}
 		code += "\n/* AGY_LS_BYOK_START */\ntry {\n    exports.getLsCsrf = () => globalThis.__agyLsLastCsrf || '';\n    exports.getLsRuntimeInfo = () => ({ port: (typeof getLsPort === 'function' ? getLsPort() : 0) || globalThis.__agyLsLastPort || 0, csrf: globalThis.__agyLsLastCsrf || '' });\n    exports.restartLanguageServer = async function restartLanguageServer(opts) {\n        if (globalThis.__agyLsRestarting) return { ok: false, busy: true };\n        const now = Date.now();\n        const force = Boolean(opts && opts.force);\n        if (!force && globalThis.__agyLsLastRestartAt && (now - globalThis.__agyLsLastRestartAt) < 30000) {\n            return { ok: false, cooldown: true, error: 'Language server restart in cooldown (30s)' };\n        }\n        const st = globalThis.__agyLsLastArgs;\n        if (!st || typeof startAndMonitorLanguageServer !== 'function') return { ok: false, error: 'Language server not started yet' };\n        globalThis.__agyLsRestarting = true;\n        globalThis.__agyLsLastRestartAt = now;\n        try {\n            if (typeof setIntentionalTermination === 'function') setIntentionalTermination(true);\n            if (typeof killLanguageServer === 'function') await killLanguageServer();\n            if (typeof setIntentionalTermination === 'function') setIntentionalTermination(false);\n            const h = await startAndMonitorLanguageServer(0, st.csrf, st.options || {});\n            const np = (h && h.port) || (typeof getLsPort === 'function' ? getLsPort() : 0);\n            if (np) globalThis.__agyLsLastPort = np;\n            try { require('./agy_turbo_client.js').recordLsRuntimeInfo({ port: np, csrf: st.csrf, pid: h?.process?.pid || 0 }); } catch (_) {}\n            return { ok: true, port: np };\n        } catch (e) {\n            return { ok: false, error: e && e.message ? e.message : String(e) };\n        } finally {\n            globalThis.__agyLsRestarting = false;\n        }\n    };\n} catch (_) {}\n/* AGY_LS_BYOK_END */\n"
 		if err := os.WriteFile(lsPath, []byte(code), 0o644); err != nil {
@@ -221,6 +221,80 @@ func patchAppSelector(distDir, ver string) error {
 
 	_ = os.WriteFile(filepath.Join(distDir, "antigravity_selector_patch.marker"), []byte("ANTIGRAVITY_SUITE_SELECTOR_PATCH_V1|VER="+ver+"\n"), 0o644)
 	return RecordManifestApplied("app", distDir, "selector", ver)
+}
+
+func buildAppLsRouterEnvSnippet() string {
+	return strings.Join([]string{
+		"        /* AGY_AICODE_ENDPOINT_START */",
+		"        const __agyEp = (process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT || ('http://127.0.0.1:' + (Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999))).replace(/\\/+$/, '');",
+		"        const __agyTlsEp = __agyEp.replace(/^http:\\/\\/127\\.0\\.0\\.1:/, 'https://localhost:');",
+		"        const __agyGoogleRe = /^https?:\\/\\/(?:daily-|autopush-|preprod-daily-)?(?:cloudcode-pa|b?aicode|generativelanguage)(?:\\.sandbox)?\\.googleapis\\.com(?:$|[/?#])/i;",
+		"        const __agySetEp = (k, v) => { const cur = String(env[k] || '').trim(); if (!cur || __agyGoogleRe.test(cur)) env[k] = v; };",
+		"        __agySetEp('CLOUD_CODE_URL', __agyEp);",
+		"        for (const __k of ['AICODE_ENDPOINT_URL','AICODE_PREDICTION_ENDPOINT_URL','AICODE_MANAGEMENT_ENDPOINT_URL','AICODE_REMOTE_AGENT_ENDPOINT_URL','AICODE_TELEMETRY_ENDPOINT_URL','BAICODE_ENDPOINT_URL','BAICODE_PREDICTION_ENDPOINT_URL','BAICODE_MANAGEMENT_ENDPOINT_URL','BAICODE_REMOTE_AGENT_ENDPOINT_URL','BAICODE_TELEMETRY_ENDPOINT_URL']) __agySetEp(__k, __agyTlsEp);",
+		"        __agySetEp('GOOGLE_GEMINI_BASE_URL', __agyEp + '/gemini-native');",
+		"        try {",
+		"            const __fs = require('fs'); const __path = require('path'); const __os = require('os');",
+		"            const __home = String(env['REAL_HOME'] || process.env.REAL_HOME || __os.homedir());",
+		"            const __cfgDir = env['ANTIGRAVITY_CONFIG_DIR'] || process.env.ANTIGRAVITY_CONFIG_DIR || __path.join(__home, '.config', 'antigravity');",
+		"            const __caB = __path.join(__cfgDir, 'local_ca_bundle.pem'); const __caC = __path.join(__cfgDir, 'local_ca.pem'); const __caM = __path.join(__cfgDir, 'local_ca_merged.pem');",
+		"            const __isDefCa = (p) => { const s = String(p || '').trim(); return !s || s === '/etc/ssl/cert.pem' || s === '/etc/ssl/certs/ca-certificates.crt' || s === '/etc/ssl/ca-bundle.pem' || s.startsWith('/etc/pki/'); };",
+		"            if (__fs.existsSync(__caC)) {",
+		"                let __effCa = __caC;",
+		"                const __curAgy = String(env['AGY_CA_CERT'] || '').trim();",
+		"                if (__curAgy && __curAgy !== __caC && __curAgy !== __caM && !__isDefCa(__curAgy) && __fs.existsSync(__curAgy)) {",
+		"                    try {",
+		"                        const __a = String(__fs.readFileSync(__curAgy, 'utf8') || '').trim();",
+		"                        const __b = String(__fs.readFileSync(__caC, 'utf8') || '').trim();",
+		"                        const __m = __a.includes(__b) ? (__a + '\\n') : (__a + '\\n' + __b + '\\n');",
+		"                        __fs.writeFileSync(__caM, __m, { mode: 0o644 });",
+		"                        __effCa = __caM;",
+		"                    } catch (_) {}",
+		"                }",
+		"                env['AGY_CA_CERT'] = __effCa;",
+		"                env['AGY_LLM_GATEWAY_CA_CERT'] = __effCa;",
+		"                if (process.platform === 'win32') {",
+		"                    if (__isDefCa(env['NODE_EXTRA_CA_CERTS'])) env['NODE_EXTRA_CA_CERTS'] = __effCa;",
+		"                } else if (process.platform === 'darwin') {",
+		"                    if (String(env['SSL_CERT_FILE'] || '').trim() === '/etc/ssl/cert.pem') delete env['SSL_CERT_FILE'];",
+		"                    if (!env['NODE_EXTRA_CA_CERTS'] || String(env['NODE_EXTRA_CA_CERTS']).trim() === '/etc/ssl/cert.pem') env['NODE_EXTRA_CA_CERTS'] = __effCa;",
+		"                } else {",
+		"                    if (__isDefCa(env['SSL_CERT_FILE']) && __fs.existsSync(__caB)) env['SSL_CERT_FILE'] = __caB;",
+		"                    if (__isDefCa(env['NODE_EXTRA_CA_CERTS'])) env['NODE_EXTRA_CA_CERTS'] = __effCa;",
+		"                }",
+		"            }",
+		"            const __gem = __path.join(__home, '.gemini'); let __br = false;",
+		"            for (const __fn of ['jetski-standalone-oauth-token', 'jetski-standalone-oauth-token-unified']) {",
+		"                const __fp = __path.join(__gem, __fn);",
+		"                if (__fs.existsSync(__fp)) { const __raw = String(__fs.readFileSync(__fp, 'utf8') || ''); if (__raw.includes('antigravity-enterprise-bridge') || __raw.includes('agy-enterprise-bridge-token')) { __br = true; break; } }",
+		"            }",
+		"            let __ent = false;",
+		"            try {",
+		"                const __accDir = env['ANTIGRAVITY_ACCOUNTS_DIR'] || process.env.ANTIGRAVITY_ACCOUNTS_DIR || __path.join(__cfgDir, 'accounts');",
+		"                if (__fs.existsSync(__accDir)) {",
+		"                    for (const __f of __fs.readdirSync(__accDir)) {",
+		"                        if (!__f.endsWith('.json') || __f === 'state.json' || __f === 'bindings.json' || __f === 'account_bindings.json') continue;",
+		"                        if (__f.startsWith('enterprise-')) { __ent = true; break; }",
+		"                        const __rawA = String(__fs.readFileSync(__path.join(__accDir, __f), 'utf8') || '');",
+		"                        if (__rawA.includes('\"enterprise_hub\"')) { __ent = true; break; }",
+		"                    }",
+		"                }",
+		"            } catch (_) {}",
+		"            if (__br) { env['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'] = '1'; }",
+		"            if (__br || __ent) {",
+		"                const __prevPx = String(env['HTTPS_PROXY'] || env['https_proxy'] || '').trim();",
+		"                if (__prevPx && !__prevPx.includes(__agyEp)) env['ANTIGRAVITY_UPSTREAM_PROXY'] = __prevPx;",
+		"                env['HTTPS_PROXY'] = __agyEp; env['https_proxy'] = __agyEp;",
+		"                const __np = String(env['NO_PROXY'] || env['no_proxy'] || '');",
+		"                const __npParts = __np.split(',').map(s => s.trim()).filter(s => s && s !== '*');",
+		"                const __npSeen = new Set(__npParts.map(s => s.toLowerCase()));",
+		"                for (const __h of ['127.0.0.1', 'localhost', '::1']) { if (!__npSeen.has(__h)) { __npSeen.add(__h); __npParts.push(__h); } }",
+		"                env['NO_PROXY'] = __npParts.join(','); env['no_proxy'] = env['NO_PROXY'];",
+		"            }",
+		"        } catch (_) {}",
+		"        try { let __t = 0; const __iv = setInterval(() => { __t++; const p = (typeof getLsPort === 'function' ? getLsPort() : 0) || globalThis.__agyLsLastPort || port || 0; if (p > 0) { globalThis.__agyLsLastPort = p; try { require('./agy_turbo_client.js').recordLsRuntimeInfo({ port: p, csrf }); } catch (_) {} clearInterval(__iv); } else if (__t >= 30) { clearInterval(__iv); } }, 300); if (__iv && __iv.unref) __iv.unref(); } catch (_) {}",
+		"        /* AGY_AICODE_ENDPOINT_END */",
+	}, "\n")
 }
 
 func patchAppCodex(distDir, ver string) error {

@@ -1,12 +1,14 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
@@ -78,8 +80,31 @@ func (d *DaemonServer) handleTurboState(w http.ResponseWriter, r *http.Request) 
 	for i := range rep.Candidates {
 		rep.Candidates[i].URL = redact.ProxyURL(rep.Candidates[i].URL)
 	}
-	appUpd := d.buildTargetUpdateCheckWithData(r.Context(), "app", appInfo, appPatches, force)
-	ideUpd := d.buildTargetUpdateCheckWithData(r.Context(), "ide", ideInfo, idePatches, force)
+	exe := d.admin().TurboExecutable()
+	var appUpd, ideUpd, turboMeta map[string]any
+	if force {
+		checkCtx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+		defer cancel()
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			appUpd = d.buildTargetUpdateCheckWithData(checkCtx, "app", appInfo, appPatches, true)
+		}()
+		go func() {
+			defer wg.Done()
+			ideUpd = d.buildTargetUpdateCheckWithData(checkCtx, "ide", ideInfo, idePatches, true)
+		}()
+		go func() {
+			defer wg.Done()
+			turboMeta = d.buildTurboSelfMeta(checkCtx, exe, true)
+		}()
+		wg.Wait()
+	} else {
+		appUpd = d.buildTargetUpdateCheckWithData(r.Context(), "app", appInfo, appPatches, false)
+		ideUpd = d.buildTargetUpdateCheckWithData(r.Context(), "ide", ideInfo, idePatches, false)
+		turboMeta = d.buildTurboSelfMeta(r.Context(), exe, false)
+	}
 	updaterSel := appUpd
 	if target == "ide" {
 		updaterSel = ideUpd
@@ -89,7 +114,6 @@ func (d *DaemonServer) handleTurboState(w http.ResponseWriter, r *http.Request) 
 		usage7d = d.usageStore.Dashboard("7d", "all", "", "")
 		todayUsage = d.usageStore.Dashboard("today", "all", "", "")
 	}
-	exe := d.admin().TurboExecutable()
 	bkManifest, _ := d.admin().BackupCategories()
 	if bkManifest == nil {
 		bkManifest = []any{}
@@ -100,7 +124,7 @@ func (d *DaemonServer) handleTurboState(w http.ResponseWriter, r *http.Request) 
 		"version":         version.Current(),
 		"turboAvailable":  exe != "",
 		"turboBin":        exe,
-		"turbo":           d.buildTurboSelfMeta(r.Context(), exe, force),
+		"turbo":           turboMeta,
 		"app":             appInfo,
 		"ide":             ideInfo,
 		"patches":         map[string]any{"app": appPatches, "ide": idePatches},

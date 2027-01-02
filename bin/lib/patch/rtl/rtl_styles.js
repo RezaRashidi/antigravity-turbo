@@ -152,9 +152,19 @@
         }).join('\n');
     }
 
+    function isOfflineOrEnterpriseFontGuard() {
+        try {
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+            if (root && root.__agyEnterpriseOfflineMode) return true;
+            const act = root && root.__antigravityActiveAccount;
+            if (act && (act.provider === 'enterprise_hub' || String(act.email || '').startsWith('enterprise-'))) return true;
+        } catch (_) {}
+        return false;
+    }
+
     function buildBaseFontCSS(fontBase64) {
         const embeddedSrc = `local('Vazirmatn'), local('Vazirmatn Variable'), local('Vazirmatn-Regular'), local('Vazir')${buildEmbeddedFontUrl(fontBase64)}`;
-        const importRule = fontBase64 ? '' : `@import url('${VAZIRMATN_GOOGLE_FONTS_URL}');\n`;
+        const importRule = (fontBase64 || isOfflineOrEnterpriseFontGuard()) ? '' : `@import url('${VAZIRMATN_GOOGLE_FONTS_URL}');\n`;
         return `${importRule}
             @font-face {
                 font-family: 'PersianOnlyFont';
@@ -217,7 +227,7 @@
         const codeFontRule = buildDirectUserFaces('UserCodeFont', codeFont, assetsObj.code);
         const faFontName = faFont ? "'UserPersianFont', 'PersianOnlyFont', 'Vazirmatn'" : "'PersianOnlyFont', 'Vazirmatn'";
         // Base @font-face lives in #antigravity-rtl-base-font; avoid duplicating it inside the dynamic stylesheet.
-        const inlineFontFace = fontBase64 ? '' : `@import url('${VAZIRMATN_GOOGLE_FONTS_URL}');\n`;
+        const inlineFontFace = (fontBase64 || isOfflineOrEnterpriseFontGuard()) ? '' : `@import url('${VAZIRMATN_GOOGLE_FONTS_URL}');\n`;
 
         const enFontStr = enFont
             ? (enFontRule ? `'UserEnglishFont', '${enFont}', ui-sans-serif, system-ui, sans-serif` : `'${enFont}', ui-sans-serif, system-ui, sans-serif`)
@@ -896,10 +906,13 @@
         return out;
     }
 
-    function ensureGoogleFontLink(doc) {
+    function ensureGoogleFontLink(doc, fontBase64) {
         try {
+            if (fontBase64 || isOfflineOrEnterpriseFontGuard()) return false;
             const d = doc || (typeof document !== 'undefined' ? document : null);
             if (!d || typeof d.createElement !== 'function') return false;
+            const baseStyle = d.getElementById && d.getElementById('antigravity-rtl-base-font');
+            if (baseStyle && /data:font\/woff2;base64,/i.test(String(baseStyle.textContent || ''))) return false;
             if (d.getElementById && d.getElementById('ag-rtl-google-vazirmatn')) return true;
             const target = d.head || d.documentElement;
             if (!target || typeof target.appendChild !== 'function') return false;

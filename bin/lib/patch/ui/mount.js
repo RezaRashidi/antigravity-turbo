@@ -247,6 +247,7 @@
         if (!acc || typeof acc !== 'object') return '';
         if (acc.provider) return acc.provider;
         const em = String(acc.email || '');
+        if (em.startsWith('enterprise-')) return 'enterprise_hub';
         if (em.startsWith('codex-')) return 'codex_oauth';
         if (em.startsWith('gemini-key-')) return 'gemini_api_key';
         if (em.startsWith('custom-')) return 'custom_endpoint';
@@ -732,6 +733,24 @@
                             if (hasForeign) return false;
                             return cfgs.some((c) => /gemini/i.test(String(c?.label || ''))) && (grpCount > 0 || cfgs.some((c) => /\((low|medium|high|extra high)\)/i.test(String(c?.label || ''))));
                         }
+                        if (targetProv === 'enterprise_hub') {
+                            const normE = (v) => String(v || '').trim().toLowerCase().replace(/^models\//, '').replace(/[^a-z0-9]/g, '');
+                            const allowedRaw = Array.isArray(activeAcc?.available_models) ? activeAcc.available_models.filter(Boolean) : [];
+                            if (allowedRaw.length > 0) {
+                                const allowedSet = new Set(allowedRaw.map(normE).filter(Boolean));
+                                const hasForeign = cfgs.some((c) => /\bgpt-6\b|\bgpt-5\.6|\bastra\b|\bcodex\b/i.test(String(c?.label || '')) && !allowedSet.has(normE(c?.label)) && !allowedSet.has(normE(c?.modelOrAlias?.model || c?.model)));
+                                if (hasForeign) return false;
+                                if (cfgs.length > allowedSet.size + 4) return false;
+                                const hasMatch = cfgs.some((c) => {
+                                    const id = normE(c?.modelOrAlias?.model || c?.model);
+                                    const lbl = normE(c?.label);
+                                    return (id && allowedSet.has(id)) || (lbl && allowedSet.has(lbl));
+                                });
+                                if (hasMatch) return true;
+                                return cfgs.some((c) => /gemini|claude/i.test(String(c?.label || '')));
+                            }
+                            return !cfgs.some((c) => /\bgpt-6\b|\bgpt-5\.6|\bastra\b/i.test(String(c?.label || ''))) && cfgs.some((c) => /gemini|claude/i.test(String(c?.label || '')));
+                        }
                         return !cfgs.some((c) => /\bgpt-6\b|\bgpt-5\.6|\bastra\b/i.test(String(c?.label || ''))) && cfgs.some((c) => /gemini|claude/i.test(String(c?.label || '')));
                     };
                     const retryDelays = [120, 260, 450, 750];
@@ -1174,11 +1193,19 @@
                 setMsg('Connecting to Enterprise Hub...', '');
                 try {
                     const tokVal = resolveOnboardingSessionToken();
-                    const resp = await fetch(`${routerHost}/api/enterprise/client/login`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', ...(tokVal ? { 'X-Agy-Session-Token': tokVal } : {}) },
-                        body: JSON.stringify(payload),
-                    });
+                    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                    const tid = ac ? setTimeout(() => ac.abort(), 15000) : null;
+                    let resp;
+                    try {
+                        resp = await fetch(`${routerHost}/api/enterprise/client/login`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', ...(tokVal ? { 'X-Agy-Session-Token': tokVal } : {}) },
+                            body: JSON.stringify(payload),
+                            ...(ac ? { signal: ac.signal } : {}),
+                        });
+                    } finally {
+                        if (tid) clearTimeout(tid);
+                    }
                     const data = await resp.json().catch(() => ({}));
                     if (!resp.ok || !data.ok || !data.account?.email) {
                         setMsg(data.error || `Connection failed (HTTP ${resp.status})`, 'err');
@@ -1198,7 +1225,10 @@
                     }
                     setTimeout(() => { closeModal(); try { window.location.reload(); } catch (_) {} }, data.bridge_activated ? 900 : 400);
                 } catch (e) {
-                    setMsg(String(e?.message || e || 'Failed to reach local Antigravity daemon'), 'err');
+                    const errTxt = e?.name === 'AbortError'
+                        ? 'Enterprise Hub login timed out after 15s — check Hub URL & reachability'
+                        : String(e?.message || e || 'Failed to reach local Antigravity daemon');
+                    setMsg(errTxt, 'err');
                     submitBtn.disabled = false;
                 }
             });
@@ -1216,8 +1246,8 @@
             if (onboardAutoBypassChecked) return;
             onboardAutoBypassChecked = true;
             try {
-                const routerHost = window.__AGY_ROUTER_HOST__ || 'http://127.0.0.1:41999';
-                const tokVal = window.__AGY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN__ || '';
+                const routerHost = window.__AGY_ROUTER_HOST__ || (typeof localStorage !== 'undefined' && localStorage.getItem('agy_router_host')) || 'http://127.0.0.1:41999';
+                const tokVal = resolveOnboardingSessionToken();
                 const res = await fetch(`${routerHost}/api/multi-account/state`, {
                     headers: tokVal ? { 'X-Agy-Session-Token': tokVal } : {},
                 });
@@ -1266,17 +1296,33 @@
 
         const injectOnboardingEnterpriseBtn = () => {
             try {
-                if (document.querySelector('[data-testid="conversation-view"], [data-testid="chat-composer-send-wrapper"]')) {
+                if (document.querySelector('[data-testid="conversation-view"], [data-testid="chat-composer-send-wrapper"], [data-testid="input-box-bottom-toolbar"], [data-testid="agent-input-box"]')) {
                     if (onboardObs) { try { onboardObs.disconnect(); } catch (_) {} onboardObs = null; }
                     return;
                 }
                 if (document.getElementById('agy-onboarding-enterprise-btn')) return;
                 const btns = Array.from(document.querySelectorAll('button'));
                 const googleBtn = btns.find((b) => /sign\s*in\s*with\s*google|continue\s*with\s*google/i.test(String(b.textContent || '').trim()));
-                if (!googleBtn || !googleBtn.parentElement) return;
+                let anchorBtn = googleBtn;
+                let fallbackHost = null;
+                if (!anchorBtn) {
+                    const bodyText = String(document.body?.textContent || '');
+                    const looksLikeOfflineOnboard = /offline|unreachable|connection|network|sign\s*in|authenticate|welcome\s+to\s+antigravity|couldn.?t\s+connect|failed\s+to\s+connect/i.test(bodyText);
+                    if (looksLikeOfflineOnboard) {
+                        anchorBtn = btns.find((b) => /retry|try\s*again|reconnect|sign\s*in|get\s*started|continue/i.test(String(b.textContent || '').trim()));
+                        if (!anchorBtn && document.body) {
+                            fallbackHost = document.body;
+                        }
+                    }
+                }
+                const targetParent = anchorBtn?.parentElement || fallbackHost;
+                if (!targetParent) return;
                 const wrap = document.createElement('div');
                 wrap.id = 'agy-onboarding-enterprise-wrap';
                 wrap.className = 'agy-onboard-ent-wrap';
+                if (fallbackHost && !anchorBtn) {
+                    wrap.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:2147483000;max-width:340px;width:calc(100vw - 32px);';
+                }
                 const divider = document.createElement('div');
                 divider.className = 'agy-onboard-ent-divider';
                 divider.textContent = 'or';
@@ -1284,23 +1330,25 @@
                 entBtn.id = 'agy-onboarding-enterprise-btn';
                 entBtn.type = 'button';
                 entBtn.className = 'agy-onboard-ent-btn';
-                try {
-                    const cs = window.getComputedStyle(googleBtn);
-                    if (cs.borderRadius) entBtn.style.borderRadius = cs.borderRadius;
-                    const rect = googleBtn.getBoundingClientRect();
-                    if (rect.height >= 32 && rect.height <= 56) entBtn.style.minHeight = `${Math.round(rect.height)}px`;
-                    if (rect.width >= 180 && rect.width <= 460) {
-                        entBtn.style.maxWidth = `${Math.round(rect.width)}px`;
-                        divider.style.maxWidth = `${Math.round(rect.width)}px`;
-                    }
-                } catch (_) {}
+                if (anchorBtn) {
+                    try {
+                        const cs = window.getComputedStyle(anchorBtn);
+                        if (cs.borderRadius) entBtn.style.borderRadius = cs.borderRadius;
+                        const rect = anchorBtn.getBoundingClientRect();
+                        if (rect.height >= 32 && rect.height <= 56) entBtn.style.minHeight = `${Math.round(rect.height)}px`;
+                        if (rect.width >= 180 && rect.width <= 460) {
+                            entBtn.style.maxWidth = `${Math.round(rect.width)}px`;
+                            divider.style.maxWidth = `${Math.round(rect.width)}px`;
+                        }
+                    } catch (_) {}
+                }
                 entBtn.appendChild(buildEnterpriseShieldSvg());
                 entBtn.appendChild(document.createTextNode('Sign in with Enterprise Hub'));
                 entBtn.addEventListener('click', openOnboardingEnterpriseModal);
                 wrap.appendChild(divider);
                 wrap.appendChild(entBtn);
-                googleBtn.parentElement.appendChild(wrap);
-                void maybeAutoRecoverExistingAccount(googleBtn.parentElement, wrap);
+                targetParent.appendChild(wrap);
+                void maybeAutoRecoverExistingAccount(targetParent, wrap);
             } catch (_) {}
         };
         injectOnboardingEnterpriseBtn();

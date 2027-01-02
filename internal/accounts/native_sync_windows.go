@@ -34,6 +34,9 @@ type winCredential struct {
 }
 
 func discoverOSKeyringCandidates() []nativeAccountCandidate {
+	if os.Getenv("ANTIGRAVITY_TEST") == "1" || shouldSkipNativeSyncForIsolatedTest() {
+		return nil
+	}
 	roots := nativeConfigRoots()
 	if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
 		roots = append([]string{appData}, roots...)

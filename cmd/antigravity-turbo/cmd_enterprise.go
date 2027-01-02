@@ -13,6 +13,7 @@ import (
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/enterprise"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/gateway"
 	"github.com/spf13/cobra"
 )
 
@@ -359,7 +360,7 @@ func newEnterpriseCmd() *cobra.Command {
 
 	// client login
 	var lLink, lURL, lUser, lPass, lTOTP, lTok, lPin string
-	var lLAN bool
+	var lLAN, lNoActivate bool
 	loginCmd := &cobra.Command{
 		Use:   "login",
 		Short: "Connect this Antigravity client to an Enterprise Hub server",
@@ -380,7 +381,13 @@ func newEnterpriseCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			printJSON(map[string]any{"ok": true, "account": acc})
+			if !lNoActivate && acc != nil && acc.Email != "" {
+				_ = accounts.SetActiveTarget(acc.Email, "both")
+				accounts.InvalidateCache()
+				_, _ = accounts.EnsureSmartOnboardingBridge()
+			}
+			_ = gateway.EnsureLoopbackCAFiles()
+			printJSON(map[string]any{"ok": true, "account": acc, "activated": !lNoActivate})
 			return nil
 		},
 	}
@@ -392,6 +399,7 @@ func newEnterpriseCmd() *cobra.Command {
 	loginCmd.Flags().StringVar(&lTok, "token", "", "Direct agy_ent_ bearer token")
 	loginCmd.Flags().StringVar(&lPin, "tls-pin", "", "Optional LAN SPKI SHA-256 certificate pin")
 	loginCmd.Flags().BoolVar(&lLAN, "allow-lan-http", false, "Allow plain HTTP strictly on RFC1918 LAN")
+	loginCmd.Flags().BoolVar(&lNoActivate, "no-activate", false, "Do not set this Enterprise account as the active default")
 
 	// admin subcommand (disable-2fa)
 	adminCmd := &cobra.Command{Use: "admin", Short: "Admin security maintenance"}
@@ -432,7 +440,9 @@ func newEnterpriseCmd() *cobra.Command {
 			if !cNoActivate && acc != nil && acc.Email != "" {
 				_ = accounts.SetActiveTarget(acc.Email, "both")
 				accounts.InvalidateCache()
+				_, _ = accounts.EnsureSmartOnboardingBridge()
 			}
+			_ = gateway.EnsureLoopbackCAFiles()
 			printJSON(map[string]any{"ok": true, "account": acc, "activated": !cNoActivate})
 			return nil
 		},

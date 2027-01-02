@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Masterminds/semver/v3"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/dlog"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/errlog"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
@@ -25,6 +24,7 @@ const selfUpdateCheckTTL = 5 * time.Minute
 type selfCheckCacheEntry struct {
 	fetchedAt time.Time
 	data      map[string]any
+	err       error
 }
 
 func selfUpdateStatusPath() string {
@@ -100,65 +100,62 @@ func (d *DaemonServer) markBootedAfterRestart() {
 	writeSelfUpdateStatus(parsed)
 }
 
-func normalizeSelfCheckPayload(res any) map[string]any {
-	cur := version.Current()
-	out := map[string]any{
-		"currentVersion":  cur,
-		"latestVersion":   cur,
-		"updateAvailable": false,
-	}
-	if b, err := json.Marshal(res); err == nil {
-		var parsed map[string]any
-		if json.Unmarshal(b, &parsed) == nil && parsed != nil {
-			for k, v := range parsed {
-				out[k] = v
-			}
-		}
-	}
-	if cv, _ := out["currentVersion"].(string); strings.TrimSpace(cv) == "" {
-		out["currentVersion"] = cur
-	}
-	if lv, _ := out["latestVersion"].(string); strings.TrimSpace(lv) == "" {
-		out["latestVersion"] = cur
-	} else if ua, hasUA := out["updateAvailable"].(bool); !hasUA || !ua {
-		curV, err1 := semver.NewVersion(strings.TrimPrefix(cur, "v"))
-		latV, err2 := semver.NewVersion(strings.TrimPrefix(lv, "v"))
-		if err1 == nil && err2 == nil && latV.GreaterThan(curV) {
-			out["updateAvailable"] = true
-		}
-	}
-	return out
-}
-
 func (d *DaemonServer) cachedSelfCheck(ctx context.Context, force bool) (map[string]any, error) {
-	if !force {
+	d.selfUpdateMu.Lock()
+	if !force && d.selfUpdateCache != nil && time.Since(d.selfUpdateCache.fetchedAt) < selfUpdateCheckTTL {
+		c := d.selfUpdateCache
+		d.selfUpdateMu.Unlock()
+		return c.data, c.err
+	}
+	if d.selfCheckInFlight && d.selfCheckDone != nil {
+		ch := d.selfCheckDone
+		d.selfUpdateMu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 		d.selfUpdateMu.Lock()
 		c := d.selfUpdateCache
 		d.selfUpdateMu.Unlock()
-		if c != nil && time.Since(c.fetchedAt) < selfUpdateCheckTTL {
-			return c.data, nil
+		if c != nil {
+			return c.data, c.err
 		}
+		return nil, context.Canceled
 	}
-	chkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	res, err := d.admin().CheckSelfUpdate(chkCtx)
-	if err != nil {
-		return nil, err
-	}
-	norm := normalizeSelfCheckPayload(res)
-	norm["checkedAt"] = time.Now().UTC().Format(time.RFC3339)
-	d.selfUpdateMu.Lock()
-	d.selfUpdateCache = &selfCheckCacheEntry{fetchedAt: time.Now(), data: norm}
+	ch := make(chan struct{})
+	d.selfCheckInFlight = true
+	d.selfCheckDone = ch
 	d.selfUpdateMu.Unlock()
-	return norm, nil
+
+	chkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	res, err := d.checkSelfUpdateWithMirror(chkCtx)
+	cancel()
+
+	var entry *selfCheckCacheEntry
+	if err != nil {
+		entry = &selfCheckCacheEntry{fetchedAt: time.Now(), err: err}
+	} else {
+		norm := normalizeSelfCheckPayload(res)
+		norm["checkedAt"] = time.Now().UTC().Format(time.RFC3339)
+		entry = &selfCheckCacheEntry{fetchedAt: time.Now(), data: norm}
+	}
+	d.selfUpdateMu.Lock()
+	d.selfUpdateCache = entry
+	d.selfCheckInFlight = false
+	d.selfCheckDone = nil
+	d.selfUpdateMu.Unlock()
+	close(ch)
+	return entry.data, entry.err
 }
 
 func (d *DaemonServer) refreshSelfCheckAsync() {
 	d.selfUpdateMu.Lock()
 	c := d.selfUpdateCache
 	running := d.selfUpdateRunning
+	inFlight := d.selfCheckInFlight
 	d.selfUpdateMu.Unlock()
-	if running || (c != nil && time.Since(c.fetchedAt) < selfUpdateCheckTTL) {
+	if running || inFlight || (c != nil && time.Since(c.fetchedAt) < selfUpdateCheckTTL) {
 		return
 	}
 	go func() {
@@ -200,7 +197,7 @@ func (d *DaemonServer) buildTurboSelfMeta(ctx context.Context, exe string, force
 }
 
 func mergeSelfCheckMeta(dst, chk map[string]any) {
-	for _, k := range []string{"updateAvailable", "releaseAvailable", "latestVersion", "repoVersion", "releaseUrl", "assetName", "reason", "error", "checkedAt"} {
+	for _, k := range []string{"updateAvailable", "releaseAvailable", "latestVersion", "repoVersion", "releaseUrl", "assetName", "downloadUrl", "sha256", "source", "reason", "error", "checkedAt"} {
 		if v, ok := chk[k]; ok {
 			dst[k] = v
 		}

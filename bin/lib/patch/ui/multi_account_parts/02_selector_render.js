@@ -307,7 +307,7 @@ function render() {
                     outB.textContent = 'Confirm Log Out';
                     return;
                 }
-                await executeLogoutAccount(em, outB);
+                await doLogout(em, outB);
             });
             actRow.appendChild(outB);
             panel.appendChild(actRow);

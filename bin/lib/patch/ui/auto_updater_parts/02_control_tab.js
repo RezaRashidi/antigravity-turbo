@@ -154,9 +154,24 @@ function renderControlCenterTab(info, turboState, nodes) {
     const checkAllBtn = domEl('button', { className: updAllAccent ? 'tb-btn sec' : 'tb-btn', type: 'button', text: '↻ Check All Updates' });
     checkAllBtn.addEventListener('click', async () => {
         checkAllBtn.disabled = true;
-        await fetchCheck(true);
+        const info = await fetchCheck(true);
         checkAllBtn.disabled = false;
-        showToast('Checked App, IDE, Patches & Quotas', 'ok');
+        const checkErr = String(
+            info?.discoveryError ||
+            lastTurboState?.updaters?.app?.discoveryError ||
+            lastTurboState?.updaters?.ide?.discoveryError ||
+            lastTurboState?.turbo?.check?.error ||
+            lastTurboState?.turbo?.checkError ||
+            lastTurboState?.turbo?.error ||
+            ''
+        ).trim();
+        if (!info && !lastTurboState) {
+            showToast('Update check failed — daemon or network unreachable', 'err');
+        } else if (checkErr) {
+            showToast(`Update check incomplete (offline?): ${checkErr}`, 'warn');
+        } else {
+            showToast('Checked App, IDE, Patches & Quotas', 'ok');
+        }
     });
     const guiBtn = isRemoteServerBrowser ? null : domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Open Turbo Manager' });
     if (guiBtn) {
@@ -275,6 +290,7 @@ function renderControlCenterTab(info, turboState, nodes) {
     const curTurboVer = turboMeta.version || turboState?.version || '?';
     const latTurboVer = turboMeta.latestVersion || curTurboVer;
     const turboHasUpd = Boolean(turboMeta.updateAvailable);
+    const turboCheckErr = String(turboMeta?.check?.error || turboMeta?.checkError || turboMeta?.error || '').trim();
 
     const suCheckBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: '↻ Check', disabled: suBusy });
     suCheckBtn.addEventListener('click', async () => {
@@ -318,8 +334,8 @@ function renderControlCenterTab(info, turboState, nodes) {
                     domEl('span', { className: 'tb-badge', text: `v${curTurboVer}` }),
                     domEl('span', {
                         className: turboHasUpd ? 'tb-badge sel' : 'tb-badge',
-                        text: turboHasUpd ? `Update -> v${latTurboVer}` : 'Up to date',
-                        style: turboHasUpd ? '' : 'color:var(--tb-green);',
+                        text: turboHasUpd ? `Update -> v${latTurboVer}` : (turboCheckErr ? 'Check failed (offline)' : 'Up to date'),
+                        style: turboHasUpd ? '' : (turboCheckErr ? 'color:var(--tb-amber);' : 'color:var(--tb-green);'),
                     }),
                     domEl('span', { className: 'tb-badge', text: svcModeLabel }),
                 ]),

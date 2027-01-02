@@ -16,6 +16,7 @@ import (
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 )
 
 // SupervisorOptions configures headless Server Mode process supervision.
@@ -108,7 +109,7 @@ func SuperviseHeadlessAppWithOptions(ctx context.Context, opts SupervisorOptions
 		}
 		cmd := exec.Command(bin, args...)
 		prepareSupervisorCmd(cmd)
-		if accounts.IsEnterpriseBridgeTokenActive() {
+		if accounts.IsEnterpriseBridgeTokenActive() || accounts.HasEnterpriseAccountConfigured() {
 			cmd.Env = appendEnterpriseBridgeEnv(os.Environ(), routerPort)
 		} else {
 			cmd.Env = appendHeadlessFileStorageEnv(os.Environ())
@@ -241,45 +242,209 @@ func buildHeadlessAppCommand(appExe string) (string, []string) {
 	return appExe, appArgs
 }
 
-func appendEnterpriseBridgeEnv(baseEnv []string, routerPort int) []string {
-	out := make([]string, 0, len(baseEnv)+8)
-	var prevHTTPS string
-	for _, kv := range baseEnv {
-		if strings.HasPrefix(kv, "HTTPS_PROXY=") {
-			prevHTTPS = strings.TrimPrefix(kv, "HTTPS_PROXY=")
+func isDefaultSystemCABundle(p string) bool {
+	s := strings.TrimSpace(p)
+	if s == "" {
+		return true
+	}
+	switch s {
+	case "/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/ca-bundle.pem":
+		return true
+	}
+	return strings.HasPrefix(s, "/etc/pki/")
+}
+
+func sanitizeEnterpriseNoProxy(raw string) string {
+	var parts []string
+	seen := map[string]bool{}
+	for _, seg := range strings.Split(raw, ",") {
+		item := strings.TrimSpace(seg)
+		if item == "" || item == "*" {
 			continue
 		}
-		if strings.HasPrefix(kv, "https_proxy=") {
+		low := strings.ToLower(item)
+		if !seen[low] {
+			seen[low] = true
+			parts = append(parts, item)
+		}
+	}
+	for _, h := range []string{"127.0.0.1", "localhost", "::1"} {
+		if !seen[h] {
+			seen[h] = true
+			parts = append(parts, h)
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+func shouldOverrideEndpointEnv(val string) bool {
+	s := strings.TrimSpace(val)
+	return s == "" || strings.Contains(strings.ToLower(s), ".googleapis.com")
+}
+
+func mergeCustomAndLocalCA(cfgDir, customPath, localCAPath string) string {
+	cur := strings.TrimSpace(customPath)
+	mergedPath := filepath.Join(cfgDir, "local_ca_merged.pem")
+	if cur == "" || cur == localCAPath || cur == mergedPath || isDefaultSystemCABundle(cur) {
+		return localCAPath
+	}
+	customRaw, err1 := os.ReadFile(cur)
+	localRaw, err2 := os.ReadFile(localCAPath)
+	if err1 != nil || err2 != nil {
+		return localCAPath
+	}
+	a := strings.TrimSpace(string(customRaw))
+	b := strings.TrimSpace(string(localRaw))
+	content := a + "\n"
+	if !strings.Contains(a, b) {
+		content += b + "\n"
+	}
+	if safefs.WriteFileAtomic(mergedPath, []byte(content), 0o644) == nil {
+		return mergedPath
+	}
+	return localCAPath
+}
+
+var supervisorEndpointKeys = []string{
+	"CLOUD_CODE_URL",
+	"AICODE_ENDPOINT_URL",
+	"AICODE_PREDICTION_ENDPOINT_URL",
+	"AICODE_MANAGEMENT_ENDPOINT_URL",
+	"AICODE_REMOTE_AGENT_ENDPOINT_URL",
+	"AICODE_TELEMETRY_ENDPOINT_URL",
+	"BAICODE_ENDPOINT_URL",
+	"BAICODE_PREDICTION_ENDPOINT_URL",
+	"BAICODE_MANAGEMENT_ENDPOINT_URL",
+	"BAICODE_REMOTE_AGENT_ENDPOINT_URL",
+	"BAICODE_TELEMETRY_ENDPOINT_URL",
+	"GOOGLE_GEMINI_BASE_URL",
+}
+
+func appendEnterpriseBridgeEnv(baseEnv []string, routerPort int) []string {
+	return appendEnterpriseBridgeEnvForOS(baseEnv, routerPort, runtime.GOOS)
+}
+
+func appendEnterpriseBridgeEnvForOS(baseEnv []string, routerPort int, goos string) []string {
+	epKeySet := make(map[string]bool, len(supervisorEndpointKeys))
+	for _, k := range supervisorEndpointKeys {
+		epKeySet[k] = true
+	}
+
+	out := make([]string, 0, len(baseEnv)+24)
+	existingEp := map[string]string{}
+	var prevHTTPS, prevNoProxy, prevAgyCA, prevSSLCert, prevNodeExtraCA string
+	for _, kv := range baseEnv {
+		k, v, hasEq := strings.Cut(kv, "=")
+		if !hasEq {
+			out = append(out, kv)
+			continue
+		}
+		switch k {
+		case "HTTPS_PROXY":
+			prevHTTPS = v
+			continue
+		case "https_proxy":
 			if prevHTTPS == "" {
-				prevHTTPS = strings.TrimPrefix(kv, "https_proxy=")
+				prevHTTPS = v
 			}
 			continue
+		case "NO_PROXY":
+			prevNoProxy = v
+			continue
+		case "no_proxy":
+			if prevNoProxy == "" {
+				prevNoProxy = v
+			}
+			continue
+		case "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "AGY_LLM_GATEWAY_CA_CERT":
+			continue
+		case "AGY_CA_CERT":
+			prevAgyCA = v
+			continue
+		case "SSL_CERT_FILE":
+			prevSSLCert = v
+			continue
+		case "NODE_EXTRA_CA_CERTS":
+			prevNodeExtraCA = v
+			continue
 		}
-		if strings.HasPrefix(kv, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=") ||
-			strings.HasPrefix(kv, "NO_PROXY=") || strings.HasPrefix(kv, "no_proxy=") {
+		if epKeySet[k] {
+			existingEp[k] = v
 			continue
 		}
 		out = append(out, kv)
 	}
 	ep := fmt.Sprintf("http://127.0.0.1:%d", routerPort)
+	tlsEp := fmt.Sprintf("https://localhost:%d", routerPort)
 	if prevHTTPS != "" && !strings.Contains(prevHTTPS, ep) {
 		out = append(out, "ANTIGRAVITY_UPSTREAM_PROXY="+prevHTTPS)
 	}
+	cleanNP := sanitizeEnterpriseNoProxy(prevNoProxy)
 	out = append(out,
 		"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1",
 		"HTTPS_PROXY="+ep,
 		"https_proxy="+ep,
-		"NO_PROXY=127.0.0.1,localhost,::1",
-		"no_proxy=127.0.0.1,localhost,::1",
+		"NO_PROXY="+cleanNP,
+		"no_proxy="+cleanNP,
 	)
-	cfgDir := paths.ConfigDir()
+	for _, k := range supervisorEndpointKeys {
+		target := tlsEp
+		if k == "CLOUD_CODE_URL" {
+			target = ep
+		} else if k == "GOOGLE_GEMINI_BASE_URL" {
+			target = ep + "/gemini-native"
+		}
+		if cur := existingEp[k]; !shouldOverrideEndpointEnv(cur) {
+			out = append(out, k+"="+cur)
+		} else {
+			out = append(out, k+"="+target)
+		}
+	}
+	return appendSupervisorCATrustEnv(out, paths.ConfigDir(), goos, prevAgyCA, prevSSLCert, prevNodeExtraCA)
+}
+
+func appendSupervisorCATrustEnv(out []string, cfgDir, goos, prevAgyCA, prevSSLCert, prevNodeExtraCA string) []string {
 	caBundle := filepath.Join(cfgDir, "local_ca_bundle.pem")
 	caCert := filepath.Join(cfgDir, "local_ca.pem")
-	if _, err := os.Stat(caBundle); err == nil {
-		out = append(out, "SSL_CERT_FILE="+caBundle)
+	if _, err := os.Stat(caCert); err != nil {
+		for _, pair := range [][2]string{{"AGY_CA_CERT", prevAgyCA}, {"SSL_CERT_FILE", prevSSLCert}, {"NODE_EXTRA_CA_CERTS", prevNodeExtraCA}} {
+			if pair[1] != "" {
+				out = append(out, pair[0]+"="+pair[1])
+			}
+		}
+		return out
 	}
-	if _, err := os.Stat(caCert); err == nil {
-		out = append(out, "NODE_EXTRA_CA_CERTS="+caCert)
+	effCA := mergeCustomAndLocalCA(cfgDir, prevAgyCA, caCert)
+	out = append(out, "AGY_CA_CERT="+effCA, "AGY_LLM_GATEWAY_CA_CERT="+effCA)
+	switch goos {
+	case "windows":
+		if prevSSLCert != "" {
+			out = append(out, "SSL_CERT_FILE="+prevSSLCert)
+		}
+		if isDefaultSystemCABundle(prevNodeExtraCA) {
+			prevNodeExtraCA = effCA
+		}
+		out = append(out, "NODE_EXTRA_CA_CERTS="+prevNodeExtraCA)
+	case "darwin":
+		if s := strings.TrimSpace(prevSSLCert); s != "" && s != "/etc/ssl/cert.pem" {
+			out = append(out, "SSL_CERT_FILE="+prevSSLCert)
+		}
+		if s := strings.TrimSpace(prevNodeExtraCA); s == "" || s == "/etc/ssl/cert.pem" {
+			prevNodeExtraCA = effCA
+		}
+		out = append(out, "NODE_EXTRA_CA_CERTS="+prevNodeExtraCA)
+	default:
+		if isDefaultSystemCABundle(prevSSLCert) {
+			if _, bErr := os.Stat(caBundle); bErr == nil {
+				out = append(out, "SSL_CERT_FILE="+caBundle)
+			}
+		} else {
+			out = append(out, "SSL_CERT_FILE="+prevSSLCert)
+		}
+		if isDefaultSystemCABundle(prevNodeExtraCA) {
+			prevNodeExtraCA = effCA
+		}
+		out = append(out, "NODE_EXTRA_CA_CERTS="+prevNodeExtraCA)
 	}
 	return out
 }

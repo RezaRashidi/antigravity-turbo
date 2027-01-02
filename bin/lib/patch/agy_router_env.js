@@ -15,7 +15,40 @@ const { spawn } = require('child_process');
 const DEFAULT_ROUTER_PORT = 41999;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const CLOUD_CODE_GOOGLE_RE = /^https?:\/\/(?:daily-|autopush-|preprod-daily-)?cloudcode-pa(?:\.sandbox)?\.googleapis\.com(?:$|[/?#])/i;
-const AICODE_GOOGLE_RE = /^https?:\/\/(?:autopush-|daily-)?aicode(?:\.sandbox)?\.googleapis\.com(?:$|[/?#])/i;
+const AICODE_GOOGLE_RE = /^https?:\/\/(?:autopush-|daily-|preprod-daily-)?b?aicode(?:\.sandbox)?\.googleapis\.com(?:$|[/?#])/i;
+const GEMINI_GOOGLE_RE = /^https?:\/\/generativelanguage\.googleapis\.com(?:$|[/?#])/i;
+const AICODE_ENDPOINT_KEYS = [
+    'AICODE_ENDPOINT_URL',
+    'AICODE_PREDICTION_ENDPOINT_URL',
+    'AICODE_MANAGEMENT_ENDPOINT_URL',
+    'AICODE_REMOTE_AGENT_ENDPOINT_URL',
+    'AICODE_TELEMETRY_ENDPOINT_URL',
+    'BAICODE_ENDPOINT_URL',
+    'BAICODE_PREDICTION_ENDPOINT_URL',
+    'BAICODE_MANAGEMENT_ENDPOINT_URL',
+    'BAICODE_REMOTE_AGENT_ENDPOINT_URL',
+    'BAICODE_TELEMETRY_ENDPOINT_URL',
+];
+
+function resolveEffectiveHome(env, fallbackEnv = process.env, platform = process.platform) {
+    const srcEnv = env || {};
+    const fbEnv = fallbackEnv || {};
+    if (srcEnv.REAL_HOME && String(srcEnv.REAL_HOME).trim()) return String(srcEnv.REAL_HOME).trim();
+    if (fbEnv.REAL_HOME && String(fbEnv.REAL_HOME).trim()) return String(fbEnv.REAL_HOME).trim();
+    if (platform === 'win32') {
+        return String(srcEnv.USERPROFILE || fbEnv.USERPROFILE || os.homedir());
+    }
+    return String(srcEnv.HOME || fbEnv.HOME || os.homedir());
+}
+
+function isDefaultSystemCABundle(p) {
+    const s = String(p || '').trim();
+    if (!s) return true;
+    return s === '/etc/ssl/cert.pem' ||
+        s === '/etc/ssl/certs/ca-certificates.crt' ||
+        s === '/etc/ssl/ca-bundle.pem' ||
+        s.startsWith('/etc/pki/');
+}
 
 /**
  * Parses and bounds a TCP port number, falling back to DEFAULT_ROUTER_PORT.
@@ -62,23 +95,33 @@ function resolveRouterTarget(env, fallbackEnv = process.env) {
 
 /**
  * Ensures localhost addresses bypass any upstream HTTP(S) proxy in NO_PROXY / no_proxy.
+ * When stripWildcard is true (e.g. routing HTTPS_PROXY to local loopback bridge),
+ * strips `*` so Go's http.ProxyFromEnvironment never bypasses the local bridge.
  */
-function ensureLoopbackNoProxy(env) {
+function ensureLoopbackNoProxy(env, options = {}) {
     if (!env || typeof env !== 'object') return env;
+    const stripWildcard = Boolean(options && options.stripWildcard);
     for (const key of ['NO_PROXY', 'no_proxy']) {
         const cur = String(env[key] || '').trim();
-        if (cur === '*') continue;
-        const parts = cur ? cur.split(',').map((s) => s.trim()).filter(Boolean) : [];
-        const seen = new Set(parts.map((s) => s.toLowerCase()));
-        let changed = false;
-        for (const host of ['localhost', '127.0.0.1', '::1']) {
+        if (cur === '*' && !stripWildcard) continue;
+        const rawParts = cur ? cur.split(',').map((s) => s.trim()).filter(Boolean) : [];
+        const parts = [];
+        const seen = new Set();
+        for (const p of rawParts) {
+            if (stripWildcard && p === '*') continue;
+            const low = p.toLowerCase();
+            if (!seen.has(low)) {
+                seen.add(low);
+                parts.push(p);
+            }
+        }
+        for (const host of ['127.0.0.1', 'localhost', '::1']) {
             if (!seen.has(host)) {
                 seen.add(host);
                 parts.push(host);
-                changed = true;
             }
         }
-        if (changed) env[key] = parts.join(',');
+        env[key] = parts.join(',');
     }
     return env;
 }
@@ -94,9 +137,9 @@ function normalizeGoProxyScheme(urlStr) {
 /**
  * Reads suite `proxy.json` if enabled, returning a Go-compatible proxy URL or null.
  */
-function readConfiguredProxyUrl(env, fsModule = fs) {
+function readConfiguredProxyUrl(env, fsModule = fs, options = {}) {
     const srcEnv = env || {};
-    const home = srcEnv.REAL_HOME || srcEnv.HOME || process.env.REAL_HOME || process.env.HOME || os.homedir();
+    const home = resolveEffectiveHome(srcEnv, options.baseProcessEnv || process.env, options.platform || process.platform);
     const proxyFile = srcEnv.ANTIGRAVITY_PROXY_FILE || path.join(home, '.config', 'antigravity', 'proxy.json');
     try {
         if (!proxyFile || !fsModule.existsSync(proxyFile)) return null;
@@ -115,7 +158,7 @@ function readConfiguredProxyUrl(env, fsModule = fs) {
 /**
  * Normalizes proxy env schemes for Go and applies suite proxy.json when no proxy is active.
  */
-function injectGoProxyIfConfigured(env, fsModule = fs) {
+function injectGoProxyIfConfigured(env, fsModule = fs, options = {}) {
     if (!env || typeof env !== 'object') return env;
     for (const key of ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy']) {
         if (typeof env[key] === 'string' && /^socks5h:\/\//i.test(env[key].trim())) {
@@ -133,7 +176,7 @@ function injectGoProxyIfConfigured(env, fsModule = fs) {
     );
     if (hasExplicitProxy) return env;
 
-    const cfgUrl = readConfiguredProxyUrl(env, fsModule);
+    const cfgUrl = readConfiguredProxyUrl(env, fsModule, options);
     if (cfgUrl) {
         env.HTTP_PROXY = cfgUrl;
         env.http_proxy = cfgUrl;
@@ -151,10 +194,19 @@ function shouldOverrideEndpoint(curVal, googleRe) {
     return !trimmed || googleRe.test(trimmed);
 }
 
-function isEnterpriseBridgeActive(fsModule = fs) {
+function isEnterpriseBridgeActive(envOrFs = fs, maybeFs = null, options = {}) {
+    let env = {};
+    let fsModule = fs;
+    if (envOrFs && typeof envOrFs.existsSync === 'function') {
+        fsModule = envOrFs;
+    } else {
+        env = envOrFs || {};
+        fsModule = maybeFs || fs;
+    }
     try {
         if (!fsModule || typeof fsModule.existsSync !== 'function' || typeof fsModule.readFileSync !== 'function') return false;
-        const gemDir = path.join(os.homedir(), '.gemini');
+        const home = resolveEffectiveHome(env, options.baseProcessEnv || process.env, options.platform || process.platform);
+        const gemDir = path.join(home, '.gemini');
         for (const name of ['jetski-standalone-oauth-token', 'jetski-standalone-oauth-token-unified']) {
             const fp = path.join(gemDir, name);
             if (!fsModule.existsSync(fp)) continue;
@@ -165,11 +217,12 @@ function isEnterpriseBridgeActive(fsModule = fs) {
     return false;
 }
 
-function hasEnterpriseAccountConfigured(env, fsModule = fs) {
+function hasEnterpriseAccountConfigured(env, fsModule = fs, options = {}) {
     try {
         if (!fsModule || typeof fsModule.existsSync !== 'function' || typeof fsModule.readdirSync !== 'function') return false;
-        const cfgDir = (env && env.ANTIGRAVITY_CONFIG_DIR) || process.env.ANTIGRAVITY_CONFIG_DIR || path.join(os.homedir(), '.config', 'antigravity');
-        const accDir = (env && env.ANTIGRAVITY_ACCOUNTS_DIR) || process.env.ANTIGRAVITY_ACCOUNTS_DIR || path.join(cfgDir, 'accounts');
+        const home = resolveEffectiveHome(env, options.baseProcessEnv || process.env, options.platform || process.platform);
+        const cfgDir = (env && env.ANTIGRAVITY_CONFIG_DIR) || (options.baseProcessEnv || process.env).ANTIGRAVITY_CONFIG_DIR || path.join(home, '.config', 'antigravity');
+        const accDir = (env && env.ANTIGRAVITY_ACCOUNTS_DIR) || (options.baseProcessEnv || process.env).ANTIGRAVITY_ACCOUNTS_DIR || path.join(cfgDir, 'accounts');
         if (!fsModule.existsSync(accDir)) return false;
         for (const name of fsModule.readdirSync(accDir)) {
             if (!name.endsWith('.json') || name === 'state.json' || name === 'bindings.json' || name === 'account_bindings.json') continue;
@@ -183,56 +236,105 @@ function hasEnterpriseAccountConfigured(env, fsModule = fs) {
     return false;
 }
 
+function applyCATrustEnv(out, cfgDir, fsModule = fs, platform = process.platform) {
+    try {
+        if (!fsModule || typeof fsModule.existsSync !== 'function') return;
+        const caCert = path.join(cfgDir, 'local_ca.pem');
+        const caBundle = path.join(cfgDir, 'local_ca_bundle.pem');
+        const caMerged = path.join(cfgDir, 'local_ca_merged.pem');
+        if (!fsModule.existsSync(caCert)) return;
+
+        let effCA = caCert;
+        const existingAgyCA = String(out.AGY_CA_CERT || '').trim();
+        if (
+            existingAgyCA &&
+            existingAgyCA !== caCert &&
+            existingAgyCA !== caMerged &&
+            !isDefaultSystemCABundle(existingAgyCA) &&
+            fsModule.existsSync(existingAgyCA) &&
+            typeof fsModule.readFileSync === 'function' &&
+            typeof fsModule.writeFileSync === 'function'
+        ) {
+            try {
+                const a = String(fsModule.readFileSync(existingAgyCA, 'utf8') || '').trim();
+                const b = String(fsModule.readFileSync(caCert, 'utf8') || '').trim();
+                const merged = a.includes(b) ? `${a}\n` : `${a}\n${b}\n`;
+                fsModule.writeFileSync(caMerged, merged, { mode: 0o644 });
+                effCA = caMerged;
+            } catch (_) {}
+        }
+
+        out.AGY_CA_CERT = effCA;
+        out.AGY_LLM_GATEWAY_CA_CERT = effCA;
+
+        if (platform === 'win32') {
+            if (isDefaultSystemCABundle(out.NODE_EXTRA_CA_CERTS)) {
+                out.NODE_EXTRA_CA_CERTS = effCA;
+            }
+            return;
+        }
+        if (platform === 'darwin') {
+            if (String(out.SSL_CERT_FILE || '').trim() === '/etc/ssl/cert.pem') {
+                delete out.SSL_CERT_FILE;
+            }
+            if (!out.NODE_EXTRA_CA_CERTS || String(out.NODE_EXTRA_CA_CERTS).trim() === '/etc/ssl/cert.pem') {
+                out.NODE_EXTRA_CA_CERTS = effCA;
+            }
+            return;
+        }
+        if (isDefaultSystemCABundle(out.SSL_CERT_FILE) && fsModule.existsSync(caBundle)) {
+            out.SSL_CERT_FILE = caBundle;
+        }
+        if (isDefaultSystemCABundle(out.NODE_EXTRA_CA_CERTS)) {
+            out.NODE_EXTRA_CA_CERTS = effCA;
+        }
+    } catch (_) {}
+}
+
 /**
  * Returns a cloned env object with active router endpoint overrides applied.
  */
-function applyRouterEnv(env, target, fsModule = fs) {
+function applyRouterEnv(env, target, fsModule = fs, options = {}) {
+    const baseEnv = options.baseProcessEnv || process.env;
+    const platform = options.platform || process.platform;
     const out = { ...(env || {}) };
+    const cleanEp = String(target.endpoint || '').replace(/\/+$/, '');
     out.ANTIGRAVITY_ROUTER_PORT = String(target.port);
-    out.ANTIGRAVITY_CLOUD_CODE_ENDPOINT = target.endpoint;
+    out.ANTIGRAVITY_CLOUD_CODE_ENDPOINT = cleanEp;
     out.ANTIGRAVITY_ROUTER_ALIVE = '1';
-    const tlsEp = String(target.endpoint || '').replace(/^http:\/\/127\.0\.0\.1:/, 'https://localhost:');
+    const tlsEp = cleanEp.replace(/^http:\/\/127\.0\.0\.1:/, 'https://localhost:');
     if (shouldOverrideEndpoint(out.CLOUD_CODE_URL, CLOUD_CODE_GOOGLE_RE)) {
-        out.CLOUD_CODE_URL = target.endpoint;
+        out.CLOUD_CODE_URL = cleanEp;
     }
-    if (shouldOverrideEndpoint(out.AICODE_ENDPOINT_URL, AICODE_GOOGLE_RE)) {
-        out.AICODE_ENDPOINT_URL = tlsEp;
-    }
-    if (!out.BAICODE_PREDICTION_ENDPOINT_URL) {
-        out.BAICODE_PREDICTION_ENDPOINT_URL = tlsEp;
-    }
-    if (!out.BAICODE_MANAGEMENT_ENDPOINT_URL) {
-        out.BAICODE_MANAGEMENT_ENDPOINT_URL = tlsEp;
-    }
-    const cfgDir = out.ANTIGRAVITY_CONFIG_DIR || path.join(os.homedir(), '.config', 'antigravity');
-    try {
-        const caCert = path.join(cfgDir, 'local_ca.pem');
-        if (fsModule && typeof fsModule.existsSync === 'function' && fsModule.existsSync(caCert)) {
-            if (!out.AGY_CA_CERT) out.AGY_CA_CERT = caCert;
-            if (!out.AGY_LLM_GATEWAY_CA_CERT) out.AGY_LLM_GATEWAY_CA_CERT = caCert;
-            if (!out.NODE_EXTRA_CA_CERTS) out.NODE_EXTRA_CA_CERTS = caCert;
+    for (const key of AICODE_ENDPOINT_KEYS) {
+        if (shouldOverrideEndpoint(out[key], AICODE_GOOGLE_RE)) {
+            out[key] = tlsEp;
         }
-        const caBundle = path.join(cfgDir, 'local_ca_bundle.pem');
-        if (process.platform !== 'win32' && !out.SSL_CERT_FILE && fsModule && typeof fsModule.existsSync === 'function' && fsModule.existsSync(caBundle)) {
-            out.SSL_CERT_FILE = caBundle;
-        }
-    } catch (_) {}
-    ensureLoopbackNoProxy(out);
-    const bridgeActive = isEnterpriseBridgeActive(fsModule);
-    const entConfigured = hasEnterpriseAccountConfigured(out, fsModule);
+    }
+    if (shouldOverrideEndpoint(out.GOOGLE_GEMINI_BASE_URL, GEMINI_GOOGLE_RE)) {
+        out.GOOGLE_GEMINI_BASE_URL = `${cleanEp}/gemini-native`;
+    }
+    const home = resolveEffectiveHome(out, baseEnv, platform);
+    const cfgDir = out.ANTIGRAVITY_CONFIG_DIR || baseEnv.ANTIGRAVITY_CONFIG_DIR || path.join(home, '.config', 'antigravity');
+    applyCATrustEnv(out, cfgDir, fsModule, platform);
+
+    const bridgeActive = isEnterpriseBridgeActive(out, fsModule, { baseProcessEnv: baseEnv, platform });
+    const entConfigured = hasEnterpriseAccountConfigured(out, fsModule, { baseProcessEnv: baseEnv, platform });
     if (bridgeActive) {
         out.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
     }
     if (bridgeActive || entConfigured) {
         const prevHttps = String(out.HTTPS_PROXY || out.https_proxy || '').trim();
-        if (prevHttps && !prevHttps.includes(target.endpoint)) {
+        if (prevHttps && !prevHttps.includes(cleanEp)) {
             out.ANTIGRAVITY_UPSTREAM_PROXY = prevHttps;
         }
-        out.HTTPS_PROXY = target.endpoint;
-        out.https_proxy = target.endpoint;
+        out.HTTPS_PROXY = cleanEp;
+        out.https_proxy = cleanEp;
+        ensureLoopbackNoProxy(out, { stripWildcard: true });
         return out;
     }
-    injectGoProxyIfConfigured(out, fsModule);
+    ensureLoopbackNoProxy(out);
+    injectGoProxyIfConfigured(out, fsModule, { baseProcessEnv: baseEnv, platform });
     return out;
 }
 
@@ -251,10 +353,10 @@ function applySync(env, options = {}) {
 
     if (isMarkedAlive) {
         const target = resolveRouterTarget(out, baseEnv);
-        return applyRouterEnv(out, target, fsModule);
+        return applyRouterEnv(out, target, fsModule, { baseProcessEnv: baseEnv, platform: options.platform });
     }
     ensureLoopbackNoProxy(out);
-    injectGoProxyIfConfigured(out, fsModule);
+    injectGoProxyIfConfigured(out, fsModule, { baseProcessEnv: baseEnv, platform: options.platform });
     return out;
 }
 
@@ -317,15 +419,15 @@ async function ensureRouterListening(target, options = {}) {
 
     const clientPath = resolveRouterScriptPath(options.extensionDir, options.routerCandidates, fsModule);
     const isTestEnv = process.env.ANTIGRAVITY_TEST === '1' || Boolean(process.env.NODE_TEST_CONTEXT);
+    const waitMs = typeof options.waitMs === 'number' ? options.waitMs : 5000;
     if (!options.spawnFn && !isTestEnv && clientPath) {
         try {
-            const res = await require(clientPath).ensureGoDaemonRunning(target.port, options.waitMs || 2500);
+            const res = await require(clientPath).ensureGoDaemonRunning(target.port, waitMs);
             if (res && res.ok) return true;
         } catch (_) {}
     }
 
-    const maxWaitMs = typeof options.waitMs === 'number' ? options.waitMs : 1500;
-    const deadline = Date.now() + maxWaitMs;
+    const deadline = Date.now() + waitMs;
     while (Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 75));
         if (await probeFn(target.host, target.port, 120)) {
@@ -345,7 +447,7 @@ async function prepareServerEnv(serverEnv, options = {}) {
     const alive = await ensureRouterListening(target, { ...options, env: serverEnv, baseProcessEnv });
 
     if (alive) {
-        const prepared = applyRouterEnv(serverEnv, target, fsModule);
+        const prepared = applyRouterEnv(serverEnv, target, fsModule, { baseProcessEnv, platform: options.platform });
         if (!options.skipProcessEnv) {
             baseProcessEnv.ANTIGRAVITY_ROUTER_ALIVE = '1';
             baseProcessEnv.ANTIGRAVITY_ROUTER_PORT = String(target.port);
@@ -356,18 +458,20 @@ async function prepareServerEnv(serverEnv, options = {}) {
 
     const fallback = { ...(serverEnv || {}) };
     ensureLoopbackNoProxy(fallback);
-    injectGoProxyIfConfigured(fallback, fsModule);
+    injectGoProxyIfConfigured(fallback, fsModule, { baseProcessEnv, platform: options.platform });
     return fallback;
 }
 
 module.exports = {
     DEFAULT_ROUTER_PORT,
     parseRouterPort,
+    resolveEffectiveHome,
     resolveRouterTarget,
     ensureLoopbackNoProxy,
     normalizeGoProxyScheme,
     readConfiguredProxyUrl,
     injectGoProxyIfConfigured,
+    applyCATrustEnv,
     applyRouterEnv,
     applySync,
     probeTcpPort,

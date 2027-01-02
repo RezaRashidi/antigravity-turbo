@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -23,12 +24,15 @@ func (d *DaemonServer) handleEnterpriseClientLogin(w http.ResponseWriter, r *htt
 		writeJSONDaemon(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
 		return
 	}
-	var in accounts.EnterpriseLoginRequest
+	var in struct {
+		accounts.EnterpriseLoginRequest
+		Activate *bool `json:"activate,omitempty"`
+	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&in); err != nil {
 		writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid JSON"})
 		return
 	}
-	acc, err := accounts.EnterpriseClientLogin(r.Context(), in)
+	acc, err := accounts.EnterpriseClientLogin(r.Context(), in.EnterpriseLoginRequest)
 	if err != nil {
 		writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -38,13 +42,14 @@ func (d *DaemonServer) handleEnterpriseClientLogin(w http.ResponseWriter, r *htt
 	if acc != nil {
 		em = acc.Email
 	}
-	snap := d.accountsLoad()
+	shouldActivate := in.Activate == nil || *in.Activate
 	switchedToEnt := false
-	if em != "" && len(snap.Accounts) == 1 {
+	if em != "" && shouldActivate {
 		_ = accounts.SetActiveTarget(em, "both")
 		accounts.InvalidateCache()
 		switchedToEnt = true
 	}
+	snap := d.accountsLoad()
 	entCount := 0
 	for _, a := range snap.Accounts {
 		if strings.EqualFold(strings.TrimSpace(a.Provider), "enterprise_hub") {
@@ -59,6 +64,84 @@ func (d *DaemonServer) handleEnterpriseClientLogin(w http.ResponseWriter, r *htt
 		"account":          acc,
 		"bridge_activated": bridgeActivated || switchedToEnt || entCount == 1,
 	})
+}
+
+func (d *DaemonServer) refreshEnterpriseAccountsOnly(ctx context.Context, targetEmail string) bool {
+	store := accounts.GetCachedStore()
+	if store == nil {
+		return false
+	}
+	refreshed := false
+	for _, rec := range store.Ordered {
+		if rec == nil || rec.Provider != "enterprise_hub" {
+			continue
+		}
+		if targetEmail != "" && !strings.EqualFold(rec.Email, targetEmail) {
+			continue
+		}
+		rCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		_ = accounts.RefreshEnterpriseQuota(rCtx, rec)
+		cancel()
+		refreshed = true
+	}
+	if refreshed {
+		accounts.InvalidateCache()
+	}
+	return refreshed
+}
+
+func (d *DaemonServer) refreshAccountsForState(ctx context.Context, targetEmail string, force, emitNative bool) {
+	if targetEmail == "" && d.isEnterpriseHubActiveForBridge() {
+		// Zero-intl Enterprise Hub mode: refresh ONLY enterprise_hub accounts (<200ms)
+		// and skip 20s+ Google/Codex/Keyring sweeps.
+		d.refreshEnterpriseAccountsOnly(ctx, "")
+		return
+	}
+	if targetEmail != "" {
+		if store := accounts.GetCachedStore(); store != nil {
+			if rec := store.ByID[strings.ToLower(strings.TrimSpace(targetEmail))]; rec != nil && rec.Provider == "enterprise_hub" {
+				d.refreshEnterpriseAccountsOnly(ctx, targetEmail)
+				return
+			}
+		}
+	}
+	imp, _ := accounts.SyncNativeAccounts()
+	accounts.InvalidateCache()
+	d.refreshNonGoogleAccounts(ctx, targetEmail)
+	if targetEmail != "" {
+		_, _ = accounts.RefreshAccount(targetEmail, force)
+	} else {
+		_, _ = accounts.RefreshAll(force)
+	}
+	accounts.InvalidateCache()
+	if emitNative && imp > 0 {
+		d.EmitUIEvent(UIEvent{Type: "accounts_updated", Reason: "native_sync"})
+		d.getUIBridge().publish(uiBridgeEvent{Type: "accounts_updated", Provider: "google_oauth"})
+	}
+}
+
+func (d *DaemonServer) refreshAccountsForExplicitRefresh(ctx context.Context, em string) accounts.Snapshot {
+	if em == "" && d.isEnterpriseHubActiveForBridge() {
+		d.refreshEnterpriseAccountsOnly(ctx, "")
+		return d.accountsLoad()
+	}
+	if em != "" {
+		if store := accounts.GetCachedStore(); store != nil {
+			if rec := store.ByID[strings.ToLower(strings.TrimSpace(em))]; rec != nil && rec.Provider == "enterprise_hub" {
+				d.refreshEnterpriseAccountsOnly(ctx, em)
+				return d.accountsLoad()
+			}
+		}
+	}
+	d.refreshNonGoogleAccounts(ctx, em)
+	var snap accounts.Snapshot
+	if em != "" {
+		snap, _ = accounts.RefreshAccount(em, true)
+	} else {
+		snap, _ = accounts.RefreshAll(true)
+	}
+	accounts.InvalidateCache()
+	return snap
 }
 
 func (d *DaemonServer) handleEnterpriseClientRefresh(w http.ResponseWriter, r *http.Request) {

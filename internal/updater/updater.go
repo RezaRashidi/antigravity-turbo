@@ -46,6 +46,15 @@ type Options struct {
 	SkipPatchCheck bool
 	// SkipLocalRepo skips inspecting a host git checkout (used by isolated Enterprise Hub).
 	SkipLocalRepo bool
+	// MirrorBaseURL optionally points to an active Enterprise Hub origin (e.g. https://hub.example.org)
+	// serving /enterprise/api/client/update/* endpoints for zero-international-internet clients.
+	MirrorBaseURL string
+	// MirrorBearerToken authenticates mirror requests with the Enterprise client token (agy_ent_...).
+	MirrorBearerToken string
+	// MirrorAllowLANHTTP permits plain HTTP only for explicit LAN/loopback Enterprise Hubs.
+	MirrorAllowLANHTTP bool
+	// MirrorTLSPinSHA256 optionally pins the Enterprise Hub leaf certificate SHA-256 hex digest.
+	MirrorTLSPinSHA256 string
 }
 
 func fetchRemoteURLBytes(ctx context.Context, envKey, defaultURL string, maxBytes int64) ([]byte, error) {
@@ -80,7 +89,7 @@ func fetchRemoteURLBytesWithOptions(ctx context.Context, envKey, defaultURL stri
 	defer cleanup()
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, rewriteSinkholeError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -91,7 +100,16 @@ func fetchRemoteURLBytesWithOptions(ctx context.Context, envKey, defaultURL stri
 
 // FetchRemotePatchRegistry downloads the latest patch_versions.json from GitHub main.
 func FetchRemotePatchRegistry(ctx context.Context) (map[string]version.PatchMeta, error) {
-	raw, err := fetchRemoteURLBytes(ctx, "ANTIGRAVITY_PATCH_REGISTRY_URL", DefaultPatchRegistryURL, 512*1024)
+	return FetchRemotePatchRegistryWithOptions(ctx, Options{})
+}
+
+// FetchRemotePatchRegistryWithOptions downloads patch_versions.json from either an active
+// Enterprise Hub mirror (when MirrorBaseURL is set) or GitHub main.
+func FetchRemotePatchRegistryWithOptions(ctx context.Context, opts Options) (map[string]version.PatchMeta, error) {
+	if strings.TrimSpace(opts.MirrorBaseURL) != "" {
+		return fetchMirrorPatchRegistry(ctx, opts)
+	}
+	raw, err := fetchRemoteURLBytesWithOptions(ctx, "ANTIGRAVITY_PATCH_REGISTRY_URL", DefaultPatchRegistryURL, 512*1024, opts)
 	if err != nil || len(raw) == 0 {
 		return nil, err
 	}
@@ -147,7 +165,7 @@ func isVersionGreater(candidate, baseline string) bool {
 	return c > b
 }
 
-// SelfCheckResult describes available self-update metadata from GitHub Releases and main/VERSION.
+// SelfCheckResult describes available self-update metadata from GitHub Releases, main/VERSION, or an Enterprise Hub mirror.
 type SelfCheckResult struct {
 	CurrentVersion   string `json:"currentVersion"`
 	LatestVersion    string `json:"latestVersion"`
@@ -157,6 +175,9 @@ type SelfCheckResult struct {
 	Reason           string `json:"reason,omitempty"`
 	ReleaseURL       string `json:"releaseUrl,omitempty"`
 	AssetName        string `json:"assetName,omitempty"`
+	DownloadURL      string `json:"downloadUrl,omitempty"`
+	SHA256           string `json:"sha256,omitempty"`
+	Source           string `json:"source,omitempty"`
 	Error            string `json:"error,omitempty"`
 }
 
@@ -174,8 +195,11 @@ func CheckSelf(ctx context.Context) SelfCheckResult {
 	return CheckSelfWithOptions(ctx, Options{})
 }
 
-// CheckSelfWithOptions checks for newer releases using explicit proxy and isolation options.
+// CheckSelfWithOptions checks for newer releases using explicit proxy, mirror, and isolation options.
 func CheckSelfWithOptions(ctx context.Context, opts Options) SelfCheckResult {
+	if strings.TrimSpace(opts.MirrorBaseURL) != "" {
+		return checkSelfFromMirror(ctx, opts)
+	}
 	cur := version.Current()
 	res := SelfCheckResult{CurrentVersion: cur}
 

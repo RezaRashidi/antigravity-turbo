@@ -678,7 +678,7 @@ function renderPatchesAndUpdatesTab(info, turboState, nodes) {
             if (Array.isArray(data?.releases)) cachedReleasesByTarget[target] = data.releases;
         } catch (_) {}
         loadingReleasesByTarget[target] = false;
-        if (document.getElementById('turbo-auto-updater-overlay')) renderModalBody();
+        if (document.getElementById('suite-turbo-modal-backdrop')) renderModalBody();
     };
     if (!Array.isArray(cachedReleasesByTarget[target]) && !loadingReleasesByTarget[target]) {
         void loadReleasesFor(false);
@@ -864,9 +864,17 @@ function renderEnterpriseTab(turboState, nodes) {
         try {
             let resp = null;
             try {
-                const rawRes = await agyFetch(`${getRouterBase()}/api/enterprise/client/login`, {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-                });
+                const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                const tid = ac ? setTimeout(() => ac.abort(), 15000) : null;
+                let rawRes;
+                try {
+                    rawRes = await agyFetch(`${getRouterBase()}/api/enterprise/client/login`, {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+                        ...(ac ? { signal: ac.signal } : {}),
+                    });
+                } finally {
+                    if (tid) clearTimeout(tid);
+                }
                 const body = await rawRes.json().catch(() => null);
                 if (body && typeof body === 'object') {
                     resp = body;
@@ -876,18 +884,29 @@ function renderEnterpriseTab(turboState, nodes) {
                     resp = { ok: rawRes.ok, error: rawRes.ok ? '' : `HTTP ${rawRes.status} (check daemon/token)` };
                 }
             } catch (netErr) {
-                resp = { ok: false, error: netErr?.message ? `Daemon unreachable (${netErr.message})` : 'Daemon unreachable' };
+                resp = {
+                    ok: false,
+                    error: netErr?.name === 'AbortError'
+                        ? 'Enterprise Hub login timed out after 15s'
+                        : (netErr?.message ? `Daemon unreachable (${netErr.message})` : 'Daemon unreachable'),
+                };
             }
             if (resp?.ok) {
                 entState.link = ''; entState.pass = ''; entState.totp = '';
-                showToast(resp.bridge_activated ? 'Enterprise connected! Restarting workspace...' : 'Enterprise account added to Account Selector!', 'ok');
-                await fetchCheck(true);
-                const evDet = { provider: 'enterprise_hub', email: resp?.account?.email || '' };
+                const entEmail = resp?.account?.email || '';
+                if (entEmail) {
+                    await postMultiAccount('set-active', { email: entEmail, target: 'both' }).catch(() => null);
+                }
+                showToast(resp.bridge_activated ? 'Enterprise connected! Restarting workspace...' : 'Enterprise account connected & activated!', 'ok');
+                await fetchCheck(false);
+                const evDet = { provider: 'enterprise_hub', email: entEmail, account: resp?.account || null, reason: 'enterprise_login', force: true };
+                window.dispatchEvent(new CustomEvent('antigravity:account-switched', { detail: evDet }));
                 window.dispatchEvent(new CustomEvent('antigravity:accounts-updated', { detail: evDet }));
+                try { window.__antigravityRefreshModels?.(evDet); } catch (_) {}
                 void agyFetch(`${getRouterBase()}/api/turbo/ui-bridge`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ type: 'accounts_updated', ...evDet }),
+                    body: JSON.stringify({ type: 'accounts_updated', provider: 'enterprise_hub', email: entEmail }),
                 }).catch(() => {});
                 if (resp.bridge_activated) {
                     try { await window.antigravityMultiAccount?.restartLanguageServer?.({ force: true }); } catch (_) {}
@@ -950,7 +969,7 @@ function renderEnterpriseTab(turboState, nodes) {
                 const r = await postMultiAccount('remove', { email: a.email });
                 if (r?.ok) {
                     showToast(`Removed ${a.display_email || a.email}`, 'ok');
-                    await fetchCheck(true);
+                    await fetchCheck(false);
                     window.dispatchEvent(new CustomEvent('antigravity:accounts-updated', { detail: { provider: 'enterprise_hub' } }));
                 } else {
                     showToast(r?.error || 'Remove failed', 'err');

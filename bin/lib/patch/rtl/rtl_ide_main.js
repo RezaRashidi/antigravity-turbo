@@ -46,43 +46,68 @@ export function loadRtlConfig() {
     return loadSharedRtlConfig();
 }
 
+function registerChainedHeadersHook(ses, id, fn) {
+    if (!ses?.webRequest?.onHeadersReceived || typeof fn !== 'function') return;
+    if (typeof globalThis.__agyRegisterHeadersHook !== 'function') {
+        globalThis.__agyRegisterHeadersHook = (targetSes, hookId, hookFn) => {
+            if (!targetSes?.webRequest?.onHeadersReceived || typeof hookFn !== 'function') return;
+            if (!targetSes.__agyHeaderHooks) {
+                targetSes.__agyHeaderHooks = new Map();
+                targetSes.webRequest.onHeadersReceived((details, callback) => {
+                    let headers = details?.responseHeaders ? { ...details.responseHeaders } : null;
+                    let changed = false;
+                    if (headers) {
+                        for (const handler of targetSes.__agyHeaderHooks.values()) {
+                            try {
+                                const next = handler(details, headers);
+                                if (next && typeof next === 'object') {
+                                    headers = next;
+                                    changed = true;
+                                }
+                            } catch (_) {}
+                        }
+                    }
+                    callback(changed ? { responseHeaders: headers } : { cancel: false });
+                });
+            }
+            targetSes.__agyHeaderHooks.set(String(hookId), hookFn);
+        };
+    }
+    globalThis.__agyRegisterHeadersHook(ses, id, fn);
+}
+
 function relaxIdeSessionCspForRtlFonts(webContents) {
     try {
         const ses = webContents?.session;
         if (!ses || ses.__suiteRtlCspHooked || !ses.webRequest?.onHeadersReceived) return;
         ses.__suiteRtlCspHooked = true;
-        ses.webRequest.onHeadersReceived((details, cb) => {
-            try {
-                const hdrs = details?.responseHeaders;
-                if (!hdrs) return cb({ cancel: false });
-                let changed = false;
-                for (const key of Object.keys(hdrs)) {
-                    if (key.toLowerCase() !== 'content-security-policy') continue;
-                    hdrs[key] = (Array.isArray(hdrs[key]) ? hdrs[key] : [hdrs[key]]).map((val) => {
-                        let s = String(val || '');
-                        if (/\bstyle-src\b/i.test(s) && !/\bstyle-src\s+'none'/i.test(s) && !s.includes('fonts.googleapis.com')) {
-                            s = s.replace(/\bstyle-src\b([^;]*)/i, 'style-src$1 https://fonts.googleapis.com');
+        registerChainedHeadersHook(ses, 'rtl-fonts-csp', (_details, hdrs) => {
+            let changed = false;
+            for (const key of Object.keys(hdrs)) {
+                if (key.toLowerCase() !== 'content-security-policy') continue;
+                hdrs[key] = (Array.isArray(hdrs[key]) ? hdrs[key] : [hdrs[key]]).map((val) => {
+                    let s = String(val || '');
+                    if (/\bstyle-src\b/i.test(s) && !/\bstyle-src\s+'none'/i.test(s) && !s.includes('fonts.googleapis.com')) {
+                        s = s.replace(/\bstyle-src\b([^;]*)/i, 'style-src$1 https://fonts.googleapis.com');
+                        changed = true;
+                    }
+                    if (/\bfont-src\b/i.test(s) && !/\bfont-src\s+'none'/i.test(s)) {
+                        if (!s.includes('https://fonts.gstatic.com')) {
+                            s = s.replace(/\bfont-src\b([^;]*)/i, 'font-src$1 https://fonts.gstatic.com');
                             changed = true;
                         }
-                        if (/\bfont-src\b/i.test(s) && !/\bfont-src\s+'none'/i.test(s)) {
-                            if (!s.includes('https://fonts.gstatic.com')) {
-                                s = s.replace(/\bfont-src\b([^;]*)/i, 'font-src$1 https://fonts.gstatic.com');
-                                changed = true;
-                            }
-                            if (!/\bfont-src[^;]*\bdata:/i.test(s)) {
-                                s = s.replace(/\bfont-src\b([^;]*)/i, 'font-src$1 data:');
-                                changed = true;
-                            }
-                        } else if (/\bdefault-src\b/i.test(s) && !/\bfont-src\b/i.test(s) && !/\bstyle-src\s+'none'/i.test(s)) {
-                            s += "; font-src 'self' data: https://fonts.gstatic.com";
+                        if (!/\bfont-src[^;]*\bdata:/i.test(s)) {
+                            s = s.replace(/\bfont-src\b([^;]*)/i, 'font-src$1 data:');
                             changed = true;
                         }
-                        return s;
-                    });
-                }
-                if (changed) return cb({ responseHeaders: hdrs });
-            } catch (_) {}
-            cb({ cancel: false });
+                    } else if (/\bdefault-src\b/i.test(s) && !/\bfont-src\b/i.test(s) && !/\bstyle-src\s+'none'/i.test(s)) {
+                        s += "; font-src 'self' data: https://fonts.gstatic.com";
+                        changed = true;
+                    }
+                    return s;
+                });
+            }
+            return changed ? hdrs : null;
         });
     } catch (_) {}
 }

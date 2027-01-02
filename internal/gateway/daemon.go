@@ -114,6 +114,8 @@ type DaemonServer struct {
 	selfUpdateMu      sync.Mutex
 	selfUpdateRunning bool
 	selfUpdateCache   *selfCheckCacheEntry
+	selfCheckInFlight bool
+	selfCheckDone     chan struct{}
 	restartInFlight   atomic.Bool
 	ready             atomic.Bool
 	imageRR           atomic.Uint64
@@ -313,7 +315,12 @@ func (d *DaemonServer) Start(ctx context.Context) (string, error) {
 		_, _ = accounts.SyncPluginSecretsNamespaces()
 	}()
 	go d.startBridgeJanitor(ctx)
-	go func() { _ = usage.LivePricingSync(ctx) }()
+	go func() {
+		if d.isEnterpriseHubActiveForBridge() {
+			return
+		}
+		_ = usage.LivePricingSync(ctx)
+	}()
 	go d.StartSleepWatchdog(ctx)
 	go d.StartCacheJanitor(ctx)
 	if d.autoExit {

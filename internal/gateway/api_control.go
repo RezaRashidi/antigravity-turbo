@@ -72,31 +72,9 @@ func (d *DaemonServer) handleAccountState(w http.ResponseWriter, r *http.Request
 		force := r.URL.Query().Get("force") == "1"
 		em := r.URL.Query().Get("email")
 		if r.URL.Query().Get("wait") == "1" {
-			_, _ = accounts.SyncNativeAccounts()
-			accounts.InvalidateCache()
-			d.refreshNonGoogleAccounts(r.Context(), em)
-			if em != "" {
-				_, _ = accounts.RefreshAccount(em, force)
-			} else {
-				_, _ = accounts.RefreshAll(force)
-			}
-			accounts.InvalidateCache()
+			d.refreshAccountsForState(r.Context(), em, force, false)
 		} else {
-			go func(target string, f bool) {
-				imp, _ := accounts.SyncNativeAccounts()
-				accounts.InvalidateCache()
-				d.refreshNonGoogleAccounts(context.Background(), target)
-				if target != "" {
-					_, _ = accounts.RefreshAccount(target, f)
-				} else {
-					_, _ = accounts.RefreshAll(f)
-				}
-				accounts.InvalidateCache()
-				if imp > 0 {
-					d.EmitUIEvent(UIEvent{Type: "accounts_updated", Reason: "native_sync"})
-					d.getUIBridge().publish(uiBridgeEvent{Type: "accounts_updated", Provider: "google_oauth"})
-				}
-			}(em, force)
+			go d.refreshAccountsForState(context.Background(), em, force, true)
 		}
 	}
 	snap := d.accountsLoad()
@@ -393,15 +371,7 @@ func (d *DaemonServer) handleAccountRefresh(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	em := strField(m, "email")
-	d.refreshNonGoogleAccounts(r.Context(), em)
-	var snap accounts.Snapshot
-	if em != "" {
-		snap, _ = accounts.RefreshAccount(em, true)
-	} else {
-		snap, _ = accounts.RefreshAll(true)
-	}
-	accounts.InvalidateCache()
+	snap := d.refreshAccountsForExplicitRefresh(r.Context(), strField(m, "email"))
 	writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "accounts": snap.Accounts})
 }
 

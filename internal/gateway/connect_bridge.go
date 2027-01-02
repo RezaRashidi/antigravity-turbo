@@ -38,6 +38,8 @@ var (
 	googleAPIsTLSDir string
 	googleAPIsTLSExp time.Time
 	googleAPIsTLSCfg *tls.Config
+
+	connectTunnelSem = make(chan struct{}, 32)
 )
 
 func (d *DaemonServer) wrapConnectHandler(next http.Handler) http.Handler {
@@ -110,9 +112,17 @@ func loadGoogleAPIsBridgeTLSConfig() (*tls.Config, error) {
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
-		DNSNames:              []string{"www.googleapis.com", "people.googleapis.com", "oauth2.googleapis.com"},
-		SubjectKeyId:          subjectKeyIDForECDSA(&leafKey.PublicKey),
-		AuthorityKeyId:        caCert.SubjectKeyId,
+		DNSNames: []string{
+			"www.googleapis.com",
+			"people.googleapis.com",
+			"oauth2.googleapis.com",
+			"play.googleapis.com",
+			"safebrowsing.googleapis.com",
+			"clients2.google.com",
+			"antigravity.google",
+		},
+		SubjectKeyId:   subjectKeyIDForECDSA(&leafKey.PublicKey),
+		AuthorityKeyId: caCert.SubjectKeyId,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &leafKey.PublicKey, caKey)
 	if err != nil {
@@ -195,6 +205,9 @@ func dialViaUpstreamProxy(ctx context.Context, proxyRaw, targetAddr string) (net
 		if err != nil {
 			return nil, err
 		}
+		if cd, ok := d.(proxy.ContextDialer); ok {
+			return cd.DialContext(ctx, "tcp", targetAddr)
+		}
 		return d.Dial("tcp", targetAddr)
 	}
 	conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", u.Host)
@@ -242,9 +255,18 @@ func dialViaUpstreamProxy(ctx context.Context, proxyRaw, targetAddr string) (net
 }
 
 func (d *DaemonServer) dialConnectUpstream(ctx context.Context, targetAddr string) (net.Conn, error) {
-	// Enterprise Hub accounts never route through client proxies or anti-sanction custom DNS.
-	if tgt := d.activeEnterpriseProxyTarget(); tgt.Scope == "enterprise_lan" || tgt.Scope == "enterprise_domain" {
-		return (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, "tcp", targetAddr)
+	select {
+	case connectTunnelSem <- struct{}{}:
+		defer func() { <-connectTunnelSem }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	default:
+		return nil, fmt.Errorf("too many concurrent CONNECT dials")
+	}
+	// Enterprise Hub accounts never route through client proxies or anti-sanction custom DNS,
+	// reject ISP sinkhole IPs immediately, and use a fast 3s fail-fast dial timeout.
+	if d.isEnterpriseHubActiveForBridge() {
+		return dialEnterpriseDirectConnect(ctx, targetAddr)
 	}
 	if px := d.resolveBridgeUpstreamProxyURL(); px != "" {
 		return dialViaUpstreamProxy(ctx, px, targetAddr)
@@ -281,81 +303,71 @@ func (d *DaemonServer) handleScopedGoogleAPIsBridgeConn(cliConn net.Conn, target
 		return
 	}
 	tConn := tls.Server(cliConn, tlsCfg)
+	defer func() { _ = tConn.Close() }()
 	_ = tConn.SetDeadline(time.Now().Add(15 * time.Second))
 	if err := tConn.Handshake(); err != nil {
-		_ = tConn.Close()
 		return
 	}
 	_ = tConn.SetDeadline(time.Time{})
 
-	tr := &http.Transport{
-		Proxy: func(_ *http.Request) (*url.URL, error) {
-			if px := d.resolveBridgeUpstreamProxyURL(); px != "" {
-				u, uErr := url.Parse(px)
-				if uErr != nil {
-					return nil, uErr
-				}
-				if strings.EqualFold(u.Scheme, "socks5h") || strings.EqualFold(u.Scheme, "socks") {
-					u.Scheme = "socks5"
-				}
-				return u, nil
-			}
-			return nil, nil
-		},
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if d.resolveBridgeUpstreamProxyURL() == "" {
-				if dnsRes := netprobe.ActiveDNSResolver(); dnsRes != nil {
-					return dnsRes.DialContext(ctx, network, addr)
-				}
-				if hostsRes := netprobe.ActiveHostsResolver(); hostsRes != nil {
-					return hostsRes.DialContext(ctx, network, addr)
-				}
-			}
-			return (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, network, addr)
-		},
-		IdleConnTimeout: 30 * time.Second,
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-	}
-	defer tr.CloseIdleConnections()
-	upstreamClient := &http.Client{
-		Timeout:   30 * time.Second,
-		Transport: tr,
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	connCtx, connCancel := context.WithCancel(context.Background())
+	defer connCancel()
+
+	var (
+		upstreamTr     *http.Transport
+		upstreamClient *http.Client
+	)
+	defer func() {
+		if upstreamTr != nil {
+			upstreamTr.CloseIdleConnections()
+		}
+	}()
 
 	br := bufio.NewReader(tConn)
-	_ = tConn.SetReadDeadline(time.Now().Add(60 * time.Second))
-	req, rErr := http.ReadRequest(br)
-	if rErr == nil {
-		_ = tConn.SetReadDeadline(time.Time{})
-		handled, bodyBuf := d.tryServeSyntheticGoogleAuth(tConn, req, targetHost, d.isEnterpriseHubActiveForBridge())
-		if !handled {
-			outURL := "https://" + targetHost + req.URL.RequestURI()
-			var reqBody io.Reader = req.Body
-			if len(bodyBuf) > 0 {
-				reqBody = io.MultiReader(bytes.NewReader(bodyBuf), req.Body)
-			}
-			outReq, reqErr := http.NewRequestWithContext(context.Background(), req.Method, outURL, reqBody)
-			if reqErr != nil {
-				_, _ = io.WriteString(tConn, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-			} else {
-				outReq.Header = req.Header.Clone()
-				outReq.Host = targetHost
-				outReq.Close = true
-				resp, doErr := upstreamClient.Do(outReq)
-				if doErr != nil {
-					_, _ = io.WriteString(tConn, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-				} else {
-					resp.Close = true
-					_ = resp.Write(tConn)
-					_ = resp.Body.Close()
-				}
-			}
+	for {
+		_ = tConn.SetReadDeadline(time.Now().Add(30 * time.Second))
+		req, rErr := http.ReadRequest(br)
+		if rErr != nil {
+			break
 		}
+		_ = tConn.SetReadDeadline(time.Time{})
+
+		entActive := d.isEnterpriseHubActiveForBridge()
+		keepAlive := !req.Close && req.ProtoAtLeast(1, 1)
+		handled, bodyBuf, canReuse := d.tryServeSyntheticGoogleAuth(tConn, req, targetHost, entActive, keepAlive)
+		if handled {
+			if !canReuse {
+				break
+			}
+			continue
+		}
+
+		if upstreamClient == nil {
+			upstreamTr, upstreamClient = d.buildLazyBridgeUpstreamClient(entActive)
+		}
+		outURL := "https://" + targetHost + req.URL.RequestURI()
+		var reqBody io.Reader = req.Body
+		if len(bodyBuf) > 0 {
+			reqBody = io.MultiReader(bytes.NewReader(bodyBuf), req.Body)
+		}
+		outReq, reqErr := http.NewRequestWithContext(connCtx, req.Method, outURL, reqBody)
+		if reqErr != nil {
+			_, _ = io.WriteString(tConn, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+			break
+		}
+		outReq.Header = req.Header.Clone()
+		outReq.Host = targetHost
+		outReq.Close = true
+		resp, doErr := upstreamClient.Do(outReq)
+		if doErr != nil {
+			_, _ = io.WriteString(tConn, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+			break
+		}
+		resp.Close = true
+		_ = resp.Write(tConn)
+		_ = resp.Body.Close()
+		break
 	}
-	_ = tConn.Close()
 }
 
 func closeWriteConn(c net.Conn) {

@@ -18,6 +18,7 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/patchstatus"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
 
 var (
@@ -125,7 +126,9 @@ func (d *DaemonServer) buildTargetUpdateCheckWithData(ctx context.Context, t str
 	dlURL := ""
 	updateAvail := false
 	var relErr string
+	var mirrorPatches map[string]version.PatchMeta
 	if force && os.Getenv("ANTIGRAVITY_TEST") != "1" {
+		mirrorPatches = d.fetchMirrorPatchVersions(ctx)
 		rels, err := d.admin().FetchReleases(ctx, t)
 		if err != nil {
 			relErr = err.Error()
@@ -152,9 +155,19 @@ func (d *DaemonServer) buildTargetUpdateCheckWithData(ctx context.Context, t str
 			continue
 		}
 		patchedCount++
-		if st.Outdated {
+		remoteNewer := false
+		latestPatchVer := st.LatestVersion
+		if rm, ok := mirrorPatches[st.ID]; ok && rm.Version != "" {
+			if cv, e1 := semver.NewVersion(strings.TrimPrefix(st.InstalledVersion, "v")); e1 == nil {
+				if rv, e2 := semver.NewVersion(strings.TrimPrefix(rm.Version, "v")); e2 == nil && rv.GreaterThan(cv) {
+					remoteNewer = true
+					latestPatchVer = rm.Version
+				}
+			}
+		}
+		if st.Outdated || remoteNewer {
 			outdatedPatches = append(outdatedPatches, map[string]any{
-				"id": st.ID, "label": st.Label, "installedVersion": st.InstalledVersion, "latestVersion": st.LatestVersion, "remoteNewer": false,
+				"id": st.ID, "label": st.Label, "installedVersion": st.InstalledVersion, "latestVersion": latestPatchVer, "remoteNewer": remoteNewer,
 			})
 		}
 	}
@@ -195,6 +208,18 @@ var allowedDetachedUpdateHosts = map[string]bool{
 	"storage.googleapis.com":                true,
 }
 
+func (d *DaemonServer) validateDetachedUpdateURL(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if d != nil && d.isAllowedEnterpriseMirrorURL(s) {
+		u, err := url.Parse(s)
+		if err != nil || u.User != nil {
+			return "", http.ErrAbortHandler
+		}
+		return u.String(), nil
+	}
+	return validateDetachedUpdateURL(s)
+}
+
 func validateDetachedUpdateURL(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if err := netprobe.ValidatePublicHTTPSURL(context.Background(), s); err != nil {
@@ -228,7 +253,7 @@ func (d *DaemonServer) triggerTurboDetachedUpdate(target, mode, installDir, ver,
 		return http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid version parameter"}
 	}
 	if strings.TrimSpace(dlURL) != "" {
-		cleanURL, err := validateDetachedUpdateURL(dlURL)
+		cleanURL, err := d.validateDetachedUpdateURL(dlURL)
 		if err != nil {
 			return http.StatusBadRequest, map[string]any{"ok": false, "error": "disallowed update download URL"}
 		}

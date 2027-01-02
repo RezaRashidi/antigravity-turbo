@@ -82,6 +82,11 @@ func (h *Hub) buildMux(includeAdmin bool) *http.ServeMux {
 	mux.HandleFunc("/enterprise/api/me/totp/setup", h.handleMeTOTPSetup)
 	mux.HandleFunc("/enterprise/api/me/totp/enable", h.handleMeTOTPEnable)
 
+	// Authenticated Enterprise Client Update Mirror (intranet self-updates behind Bearer agy_ent_ token).
+	mux.HandleFunc("/enterprise/api/client/update/turbo", h.handleClientMirrorTurbo)
+	mux.HandleFunc("/enterprise/api/client/update/patch-versions", h.handleClientMirrorPatchVersions)
+	mux.HandleFunc("/enterprise/api/client/update/download", h.handleClientMirrorDownload)
+
 	// Embedded UI pages & static assets.
 	mux.HandleFunc("/enterprise/me", h.handleServePortalHTML)
 	mux.HandleFunc("/enterprise/assets/", h.handleServeAssets)
@@ -92,11 +97,13 @@ func (h *Hub) buildMux(includeAdmin bool) *http.ServeMux {
 		h.mountAdminRoutes(mux)
 	}
 
-	// CloudCode & LS RPC dispatcher (/enterprise/v1internal:*, /enterprise/v1alpha/*, /enterprise/v1beta/*).
+	// CloudCode & LS RPC dispatcher (/enterprise/v1internal:*, /enterprise/v1main:*, /enterprise/v1alpha/*, /enterprise/v1beta/*).
 	mux.HandleFunc("/enterprise/", func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		if strings.HasPrefix(p, "/enterprise/v1internal:") ||
 			strings.HasPrefix(p, "/enterprise/v1internal/") ||
+			strings.HasPrefix(p, "/enterprise/v1main:") ||
+			strings.HasPrefix(p, "/enterprise/v1main/") ||
 			strings.HasPrefix(p, "/enterprise/v1alpha") ||
 			strings.HasPrefix(p, "/enterprise/v1beta") {
 			h.handleCloudCodeProxy(w, r)

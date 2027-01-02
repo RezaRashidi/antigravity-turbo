@@ -117,9 +117,20 @@ func isAllowedInstallerHost(host string) bool {
 	return strings.HasSuffix(h, ".gvt1.com") || strings.HasSuffix(h, ".googleapis.com")
 }
 
+func rewriteSinkholeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "10.10.34.34") || strings.Contains(msg, "10.10.34.35") || strings.Contains(msg, "10.10.34.36") {
+		return fmt.Errorf("international internet unreachable (ISP sinkhole): %w", err)
+	}
+	return err
+}
+
 func validateOfficialInstallerURL(ctx context.Context, rawURL string) error {
 	if err := netprobe.ValidatePublicHTTPSURL(ctx, rawURL); err != nil {
-		return err
+		return rewriteSinkholeError(err)
 	}
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
@@ -174,7 +185,7 @@ func FetchReleases(ctx context.Context, target string) ([]Release, error) {
 		req.Header.Set("User-Agent", "Antigravity-Turbo")
 		resp, err := httpClient(10 * time.Second).Do(req)
 		if err != nil {
-			fetchErr = err
+			fetchErr = rewriteSinkholeError(err)
 		} else {
 			defer resp.Body.Close()
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {

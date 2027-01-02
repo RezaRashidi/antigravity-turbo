@@ -1,8 +1,10 @@
 package gateway
 
 import (
+	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/sharegw"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
@@ -225,7 +227,9 @@ func (d *DaemonServer) handleUpdaterControl(w http.ResponseWriter, r *http.Reque
 		code, out := d.triggerTurboDetachedUpdate(target, mode, strField(m, "installDir"), strField(m, "version"), strField(m, "url"), force)
 		writeJSONDaemon(w, code, out)
 	default:
-		res, _ := d.admin().CheckSelfUpdate(r.Context())
+		chkCtx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		res, _ := d.cachedSelfCheck(chkCtx, false)
 		writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "check": res, "version": version.Current()})
 	}
 }

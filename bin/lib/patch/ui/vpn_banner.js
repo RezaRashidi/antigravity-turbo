@@ -258,7 +258,7 @@
         if (!document.body) return;
         updateProxyPillIndicator(st);
         const entScope = st?.enterpriseScope || '';
-        if (entScope === 'lan') {
+        if (entScope === 'lan' || (st && typeof st.accountsCount === 'number' && st.accountsCount === 0)) {
             dismissedAtDisconnect = false;
             lastBannerSig = '';
             removeBanner();
@@ -400,6 +400,20 @@
         const updateStatusBox = (st) => {
             const ok = st?.vpnStatus === 'ok';
             const bad = st?.vpnStatus === 'vpn_disconnected';
+            const entScope = st?.enterpriseScope || '';
+            if (entScope === 'lan' || entScope === 'domain') {
+                const hostLbl = st?.targetHost || (entScope === 'lan' ? 'LAN' : 'domain');
+                const isLan = entScope === 'lan';
+                statusBadge.className = `agy-proxy-status-box ${(isLan || !bad) ? 'is-ok' : 'is-err'}`;
+                statusBadge.textContent = isLan
+                    ? `Enterprise Hub Direct (LAN: ${hostLbl}) — No VPN/Proxy required`
+                    : (bad
+                        ? `Enterprise Hub Direct unreachable (${hostLbl}: ${st?.lastError || 'error'})`
+                        : `Enterprise Hub Direct (${hostLbl}, HTTP ${st?.lastStatusCode || 200}) — No VPN/Proxy required`);
+                tunNote.textContent = 'Active Enterprise Hub connects directly; proxy settings below apply only to Google accounts & international endpoints.';
+                tunNote.style.display = 'block';
+                return;
+            }
             const isDns = st?.config?.mode === 'dns' || st?.mode === 'dns';
             const dnsSum = st?.config?.dns_summary || '';
             const hasProxy = st?.activeProxy && st.activeProxy !== 'direct' && st.activeProxy !== 'auto';
@@ -847,9 +861,13 @@
         void pollOnce();
     }, 10000);
     if (pollTimer && typeof pollTimer.unref === 'function') pollTimer.unref();
-    const onAccountsUpdated = () => {
+    const onAccountsUpdated = (ev) => {
         dismissedAtDisconnect = false;
         lastBannerSig = '';
+        const det = ev?.detail;
+        if (det && (det.provider === 'enterprise_hub' || det.account?.provider === 'enterprise_hub' || String(det.email || '').startsWith('enterprise-'))) {
+            removeBanner();
+        }
         if (!modalOpen) void pollOnce();
     };
     if (vpnScope) {
@@ -865,9 +883,11 @@
             vpnScope.on(window, 'online', () => { if (!modalOpen) void pollOnce(); });
             vpnScope.on(window, 'focus', () => { if (!modalOpen) void pollOnce(); });
             vpnScope.on(window, 'antigravity:accounts-updated', onAccountsUpdated);
+            vpnScope.on(window, 'antigravity:account-switched', onAccountsUpdated);
             window.addEventListener('pagehide', () => vpnScope.dispose(), { once: true });
         }
     } else if (typeof window.addEventListener === 'function') {
         window.addEventListener('antigravity:accounts-updated', onAccountsUpdated);
+        window.addEventListener('antigravity:account-switched', onAccountsUpdated);
     }
 })();

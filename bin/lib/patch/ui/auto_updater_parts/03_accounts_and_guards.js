@@ -290,6 +290,22 @@ function renderAccountsTab(turboState, nodes) {
         refOneBtn.addEventListener('click', async () => {
             refOneBtn.disabled = true;
             refOneBtn.textContent = 'Refreshing...';
+            if (prov === 'enterprise_hub') {
+                const entRes = await agyFetch(getRouterBase() + '/api/enterprise/client/refresh', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email: a.email }),
+                }).then(async (x) => {
+                    const body = await x.json().catch(() => ({}));
+                    return { ok: x.ok && body?.ok !== false, error: body?.error || (x.ok ? '' : `HTTP ${x.status}`) };
+                }).catch((e) => ({ ok: false, error: e?.message || 'Refresh failed' }));
+                if (!entRes.ok) {
+                    refOneBtn.disabled = false;
+                    refOneBtn.textContent = '↻ Refresh';
+                    showToast(entRes.error || `Could not refresh ${shownName}`, 'err');
+                    return;
+                }
+            }
             const res = await agyFetch(getRouterBase() + `/api/multi-account/state?refresh=1&wait=1&force=1&email=${encodeURIComponent(a.email)}`).then((x) => x.json()).catch(() => null);
             refOneBtn.disabled = false;
             refOneBtn.textContent = '↻ Refresh';
@@ -322,7 +338,7 @@ function renderAccountsTab(turboState, nodes) {
             await fetchCheck(false);
         });
 
-        const provPill = prov === 'codex_oauth' ? 'CODEX' : (prov === 'gemini_api_key' ? 'GEMINI KEY' : (prov === 'custom_endpoint' ? 'CUSTOM' : (prov === 'openai_api_key' ? 'OPENAI KEY' : 'GOOGLE')));
+        const provPill = prov === 'enterprise_hub' ? 'ENTERPRISE' : (prov === 'codex_oauth' ? 'CODEX' : (prov === 'gemini_api_key' ? 'GEMINI KEY' : (prov === 'custom_endpoint' ? 'CUSTOM' : (prov === 'openai_api_key' ? 'OPENAI KEY' : 'GOOGLE'))));
         const rmBtn = confirmTwiceBtn('acc-rm:' + a.email, 'Remove', 'Confirm Remove?', 'tb-btn sec', async () => {
             const r = await postMultiAccount('remove', { email: a.email });
             if (r?.ok) {
@@ -352,7 +368,7 @@ function renderAccountsTab(turboState, nodes) {
                 domEl('span', { className: 'tb-badge', text: stText, style: `color:${badgeClr};` }),
             ]),
             (a.license_message || a.rate_limit_error?.message) ? domEl('div', { text: a.rate_limit_error?.message || a.license_message, style: 'font-size:12.5px;color:var(--tb-red);' }) : null,
-            domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;' }, [...scopeBtns, (prov === 'google_oauth' || prov === 'codex_oauth') ? refOneBtn : null, prov === 'google_oauth' ? primBtn : null, upBtn, dnBtn, rmBtn]),
+            domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;' }, [...scopeBtns, (prov === 'google_oauth' || prov === 'codex_oauth' || prov === 'enterprise_hub') ? refOneBtn : null, prov === 'google_oauth' ? primBtn : null, upBtn, dnBtn, rmBtn]),
         ]));
     });
 }

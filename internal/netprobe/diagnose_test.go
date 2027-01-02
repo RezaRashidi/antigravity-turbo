@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/binary"
 	"net"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -176,4 +178,97 @@ func TestDNSQueryPacketAndLoopbackExtractor(t *testing.T) {
 	if _, ok := extractLoopbackProxyHostPort("direct"); ok {
 		t.Fatal("expected direct rejected by loopback extractor")
 	}
+}
+
+func TestDiagnoseConnectivity_EnterpriseDomainSkipsExternalWAN(t *testing.T) {
+	ResetDiagCache()
+	defer ResetDiagCache()
+
+	lanUp := physicalNICInfo{IfName: "eth0", IfIndex: 2, IPv4: net.IPv4(192, 168, 10, 20), LANUp: true, DefaultRoute: true, HasUnicastAddr: true}
+	airGapNIC := physicalNICInfo{IfName: "eth0", IfIndex: 2, IPv4: net.IPv4(192, 168, 10, 20), LANUp: false, DefaultRoute: false, HasUnicastAddr: true}
+	lanDown := physicalNICInfo{LANUp: false, HasUnicastAddr: false}
+
+	t.Run("enterprise_skips_wan_and_never_google_blocked", func(t *testing.T) {
+		var wanCalls atomic.Int32
+		res := diagnoseWithDeps(context.Background(), DiagInput{
+			Mode:            "direct",
+			ActiveProxy:     "direct",
+			SkipExternalWAN: true,
+			UpstreamError:   "i/o timeout",
+		}, diagProberDeps{
+			checkLAN:   func() physicalNICInfo { return lanUp },
+			checkProxy: func(string) bool { return false },
+			probeWAN: func(context.Context, physicalNICInfo, bool) (bool, string) {
+				wanCalls.Add(1)
+				return false, ""
+			},
+		})
+		if wanCalls.Load() != 0 {
+			t.Fatalf("expected 0 external WAN probes for enterprise, got %d", wanCalls.Load())
+		}
+		if res.State == DiagGoogleBlocked {
+			t.Fatalf("SkipExternalWAN=true must NEVER classify as DiagGoogleBlocked: %+v", res)
+		}
+		if res.State != DiagInternetDown || res.SubReason != "enterprise_hub_unreachable" || !strings.Contains(res.Summary, "Enterprise Hub unreachable") {
+			t.Fatalf("unexpected enterprise diagnosis: %+v", res)
+		}
+	})
+
+	t.Run("airgapped_lan_without_default_gateway_treats_lan_up", func(t *testing.T) {
+		resEnt := diagnoseWithDeps(context.Background(), DiagInput{
+			Mode:            "direct",
+			SkipExternalWAN: true,
+		}, diagProberDeps{
+			checkLAN: func() physicalNICInfo { return airGapNIC },
+			probeWAN: func(context.Context, physicalNICInfo, bool) (bool, string) {
+				t.Fatal("probeWAN must not be called when SkipExternalWAN=true")
+				return false, ""
+			},
+		})
+		if !resEnt.LANUp || resEnt.State == DiagLocalNetworkDown || resEnt.State == DiagGoogleBlocked {
+			t.Fatalf("expected air-gapped unicast NIC treated as LANUp=true under SkipExternalWAN, got %+v", resEnt)
+		}
+
+		// With checkAirGapNIC fallback when checkLAN returned no physical NIC:
+		resFallback := diagnoseWithDeps(context.Background(), DiagInput{
+			Mode:            "direct",
+			SkipExternalWAN: true,
+		}, diagProberDeps{
+			checkLAN:       func() physicalNICInfo { return lanDown },
+			checkAirGapNIC: func() bool { return true },
+		})
+		if !resFallback.LANUp || resFallback.State != DiagInternetDown {
+			t.Fatalf("expected checkAirGapNIC fallback to set LANUp=true, got %+v", resFallback)
+		}
+
+		// Normal non-Enterprise mode without default gateway still classifies DiagLocalNetworkDown.
+		resNormal := diagnoseWithDeps(context.Background(), DiagInput{
+			Mode:            "direct",
+			SkipExternalWAN: false,
+		}, diagProberDeps{
+			checkLAN: func() physicalNICInfo { return airGapNIC },
+		})
+		if resNormal.State != DiagLocalNetworkDown {
+			t.Fatalf("expected DiagLocalNetworkDown for non-enterprise without default route, got %+v", resNormal)
+		}
+	})
+
+	t.Run("cache_key_separates_skip_external_wan", func(t *testing.T) {
+		origDeps := defaultDiagDeps
+		t.Cleanup(func() {
+			defaultDiagDeps = origDeps
+			ResetDiagCache()
+		})
+		defaultDiagDeps = diagProberDeps{
+			checkLAN:   func() physicalNICInfo { return lanUp },
+			checkProxy: func(string) bool { return false },
+			probeWAN:   func(context.Context, physicalNICInfo, bool) (bool, string) { return true, "mock_wan" },
+		}
+		ResetDiagCache()
+		rGoogle := DiagnoseConnectivity(context.Background(), DiagInput{Mode: "direct", SkipExternalWAN: false})
+		rEnt := DiagnoseConnectivity(context.Background(), DiagInput{Mode: "direct", SkipExternalWAN: true})
+		if rGoogle.State != DiagGoogleBlocked || rEnt.State != DiagInternetDown || rEnt.SubReason != "enterprise_hub_unreachable" {
+			t.Fatalf("cache key collided across SkipExternalWAN: google=%+v ent=%+v", rGoogle, rEnt)
+		}
+	})
 }

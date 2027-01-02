@@ -325,28 +325,44 @@ func buildEnterpriseTLSConfig(pin string, isLAN bool) *tls.Config {
 	return tlsCfg
 }
 
-// safeEnterpriseLANDialContext dials loopback and RFC1918 LAN targets only,
-// blocking cloud metadata (169.254.0.0/16), unspecified, multicast, and public IPs at dial time.
-func safeEnterpriseLANDialContext(timeout time.Duration) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	if timeout <= 0 {
-		timeout = 10 * time.Second
+var enterpriseHostLookup = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
+}
+
+func checkEnterpriseDialIP(ip net.IP, isLAN bool) error {
+	if ip == nil {
+		return errors.New("nil IP")
 	}
-	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
-	checkLANIP := func(ip net.IP) error {
-		if ip == nil {
-			return errors.New("nil IP")
+	if ip4 := ip.To4(); ip4 != nil {
+		ip = ip4
+		if ip4[0] == 0 || ip4.Equal(net.IPv4bcast) {
+			return fmt.Errorf("refusing enterprise dial to disallowed IP %s", ip.String())
 		}
-		if ip4 := ip.To4(); ip4 != nil {
-			ip = ip4
-		}
-		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
-			return fmt.Errorf("refusing LAN dial to disallowed IP %s", ip.String())
-		}
+	}
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return fmt.Errorf("refusing enterprise dial to disallowed IP %s", ip.String())
+	}
+	if isLAN {
 		if ip.IsLoopback() || ip.IsPrivate() {
 			return nil
 		}
 		return fmt.Errorf("refusing LAN dial to non-LAN IP %s", ip.String())
 	}
+	if ip.IsLoopback() {
+		return fmt.Errorf("refusing enterprise dial to loopback IP %s", ip.String())
+	}
+	// Public IPs and RFC1918/ULA private IPs (corporate intranet HTTPS hubs) are permitted.
+	return nil
+}
+
+// safeEnterpriseDialContext enforces dial-time IP policy for Enterprise Hubs using OS DNS:
+// LAN mode restricts to loopback + RFC1918; HTTPS domain mode allows public + RFC1918 intranet IPs
+// while always blocking cloud metadata (169.254.0.0/16), loopback (unless isLAN), unspecified, and multicast.
+func safeEnterpriseDialContext(timeout time.Duration, isLAN bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
@@ -359,13 +375,16 @@ func safeEnterpriseLANDialContext(timeout time.Duration) func(ctx context.Contex
 		if cleanHost == "" {
 			return nil, fmt.Errorf("empty dial host")
 		}
+		if !isLAN && (cleanHost == "localhost" || strings.HasSuffix(cleanHost, ".localhost") || strings.HasSuffix(cleanHost, ".local") || strings.HasSuffix(cleanHost, ".internal")) {
+			return nil, fmt.Errorf("refusing local/internal hostname %q", host)
+		}
 		if ip := net.ParseIP(cleanHost); ip != nil {
-			if err := checkLANIP(ip); err != nil {
+			if err := checkEnterpriseDialIP(ip, isLAN); err != nil {
 				return nil, err
 			}
 			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
 		}
-		addrs, err := net.DefaultResolver.LookupIPAddr(ctx, cleanHost)
+		addrs, err := enterpriseHostLookup(ctx, cleanHost)
 		if err != nil {
 			return nil, fmt.Errorf("resolve %q: %w", host, err)
 		}
@@ -373,8 +392,8 @@ func safeEnterpriseLANDialContext(timeout time.Duration) func(ctx context.Contex
 			return nil, fmt.Errorf("no IP addresses for %q", host)
 		}
 		for _, a := range addrs {
-			if err := checkLANIP(a.IP); err != nil {
-				return nil, fmt.Errorf("LAN host %q resolved to blocked IP: %w", host, err)
+			if err := checkEnterpriseDialIP(a.IP, isLAN); err != nil {
+				return nil, fmt.Errorf("enterprise host %q resolved to blocked IP: %w", host, err)
 			}
 		}
 		var lastErr error
@@ -412,15 +431,7 @@ func enterpriseHTTPTransport(tlsPinSHA256 string, isLAN bool) *http.Transport {
 		ExpectContinueTimeout: 1 * time.Second,
 		ResponseHeaderTimeout: 300 * time.Second,
 		ForceAttemptHTTP2:     pin == "",
-	}
-	if isLAN {
-		tr.DialContext = safeEnterpriseLANDialContext(10 * time.Second)
-	} else {
-		tr.DialContext = netprobe.NewSafeDialContext(netprobe.SafeDialOptions{
-			Timeout:         10 * time.Second,
-			AllowLoopback:   false,
-			BypassCustomDNS: true,
-		})
+		DialContext:           safeEnterpriseDialContext(10*time.Second, isLAN),
 	}
 	if pin == "" {
 		if h2t, err := http2.ConfigureTransports(tr); err == nil && h2t != nil {
