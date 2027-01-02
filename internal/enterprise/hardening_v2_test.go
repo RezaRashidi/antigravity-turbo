@@ -566,6 +566,21 @@ func TestUsageSummaryTurnsUltraBurnAndFilteredAuditLog(t *testing.T) {
 		t.Fatalf("/usage/turns failed: %d %s", wTurns.Code, wTurns.Body.String())
 	}
 
+	// Verify range=today with Tehran tz_offset=-210 (UTC+03:30), UTC tz_offset=0, and fail-closed invalid offset.
+	nowRef := time.Date(2027, 1, 1, 21, 0, 0, 0, time.UTC) // 2027-01-02 00:30:00 +03:30
+	reqTehran := httptest.NewRequest(http.MethodGet, "/enterprise/api/admin/usage/summary?range=today&tz_offset=-210", nil)
+	fTehran := parseUsageFilterAt(reqTehran, nowRef)
+	wantTehranFrom := time.Date(2027, 1, 1, 20, 30, 0, 0, time.UTC) // 2027-01-02 00:00:00 +03:30
+	if fTehran.RangeLabel != "today" || !fTehran.From.Equal(wantTehranFrom) || !fTehran.To.Equal(nowRef) {
+		t.Fatalf("unexpected today filter for UTC+03:30: from=%s to=%s wantFrom=%s", fTehran.From, fTehran.To, wantTehranFrom)
+	}
+	reqInvalid := httptest.NewRequest(http.MethodGet, "/enterprise/api/admin/usage/summary?range=today&tz_offset=9999", nil)
+	fInvalid := parseUsageFilterAt(reqInvalid, nowRef)
+	wantUTCFrom := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	if !fInvalid.From.Equal(wantUTCFrom) {
+		t.Fatalf("out-of-range tz_offset must fall back to UTC midnight: got %s want %s", fInvalid.From, wantUTCFrom)
+	}
+
 	wAud := getAdmin("/enterprise/api/admin/audit?action=user_create")
 	if wAud.Code != http.StatusOK || !strings.Contains(wAud.Body.String(), `"action":"user_create"`) {
 		t.Fatalf("/audit filter failed: %d %s", wAud.Code, wAud.Body.String())

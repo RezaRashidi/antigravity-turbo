@@ -26,8 +26,12 @@ type usageQueryFilter struct {
 }
 
 func parseUsageFilter(r *http.Request) usageQueryFilter {
+	return parseUsageFilterAt(r, time.Now().UTC())
+}
+
+func parseUsageFilterAt(r *http.Request, now time.Time) usageQueryFilter {
 	q := r.URL.Query()
-	now := time.Now().UTC()
+	now = now.UTC()
 	rng := strings.ToLower(strings.TrimSpace(q.Get("range")))
 	if rng == "" {
 		if days, err := strconv.Atoi(q.Get("days")); err == nil && days > 0 {
@@ -43,6 +47,16 @@ func parseUsageFilter(r *http.Request) usageQueryFilter {
 		from = now.Add(-1 * time.Hour)
 	case "5h":
 		from = now.Add(-5 * time.Hour)
+	case "today":
+		loc := time.UTC
+		if rawOff := strings.TrimSpace(q.Get("tz_offset")); rawOff != "" {
+			if offMin, err := strconv.Atoi(rawOff); err == nil && offMin >= -840 && offMin <= 840 {
+				// JS Date.getTimezoneOffset() is (UTC - local) in minutes (e.g. -210 for UTC+03:30).
+				loc = time.FixedZone("client", -offMin*60)
+			}
+		}
+		localNow := now.In(loc)
+		from = time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, loc).UTC()
 	case "24h", "1d":
 		from = now.Add(-24 * time.Hour)
 	case "30d":

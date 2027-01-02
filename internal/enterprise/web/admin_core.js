@@ -9,7 +9,7 @@
     orgName: 'Antigravity Enterprise',
     adminTotpEnabled: false,
     tab: 'overview',
-    theme: localStorage.getItem('ent_theme') || 'dark',
+    theme: localStorage.getItem('ent_theme') || 'light',
     msg: '',
     msgErr: false,
     overview: null,
@@ -559,6 +559,9 @@
     const f = state.usageFilters;
     const qs = new URLSearchParams();
     if (f.range) qs.set('range', f.range);
+    if (f.range === 'today') {
+      qs.set('tz_offset', String(new Date().getTimezoneOffset()));
+    }
     if (f.range === 'custom') {
       if (f.from) qs.set('from', f.from);
       if (f.to) qs.set('to', f.to);

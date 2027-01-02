@@ -124,6 +124,7 @@
     }, [
       ['1h', 'Last 1h'],
       ['5h', 'Last 5h'],
+      ['today', 'Today'],
       ['24h', 'Last 24h'],
       ['7d', 'Last 7d'],
       ['30d', 'Last 30d'],
@@ -351,25 +352,29 @@
 
     const byModelRows = (s.by_model || []).map((r) => el('tr', {}, [
       el('td', { className: 'ent-mono', text: r.key || r.model_id || '-' }),
-      el('td', { text: String(r.requests || 0) }),
-      el('td', { text: fmtTok(r.input_tokens || 0) }),
-      el('td', { text: Number(r.cache_hit_pct || 0).toFixed(1) + '%' }),
-      el('td', { className: 'ent-muted', text: r.p50_ttft_ms ? `${Math.round(Number(r.p50_ttft_ms))}ms` : '-' }),
-      el('td', { className: 'ent-muted', text: r.e2e_tok_per_sec ? `${Number(r.e2e_tok_per_sec).toFixed(1)}t/s` : '-' }),
-      el('td', { text: fmtM(r.effective_tokens || 0) }),
-      el('td', { text: '$' + Number(r.cache_savings_usd || 0).toFixed(2) }),
+      el('td', { className: 'ent-num', text: String(r.requests || 0) }),
+      el('td', { className: 'ent-num', text: fmtTok(r.input_tokens || 0) }),
+      el('td', { className: 'ent-num', text: Number(r.cache_hit_pct || 0).toFixed(1) + '%' }),
+      el('td', { className: 'ent-num ent-muted', text: r.p50_ttft_ms ? `${Math.round(Number(r.p50_ttft_ms))}ms` : '-' }),
+      el('td', { className: 'ent-num ent-muted', text: r.e2e_tok_per_sec ? `${Number(r.e2e_tok_per_sec).toFixed(1)}t/s` : '-' }),
+      el('td', { className: 'ent-num', text: fmtM(r.effective_tokens || 0) }),
+      el('td', { className: 'ent-num', text: '$' + Number(r.cache_savings_usd || 0).toFixed(2) }),
     ]));
 
-    const byUpRows = (s.by_upstream || []).map((r) => el('tr', {}, [
-      el('td', { text: r.key || r.upstream_account || r.email || '-' }),
-      el('td', { text: String(r.requests || 0) }),
-      el('td', { text: fmtTok(r.input_tokens || 0) }),
-      el('td', { text: Number(r.cache_hit_pct || 0).toFixed(1) + '%' }),
-      el('td', { className: 'ent-muted', text: r.p50_ttft_ms ? `${Math.round(Number(r.p50_ttft_ms))}ms` : '-' }),
-      el('td', { className: 'ent-muted', text: r.e2e_tok_per_sec ? `${Number(r.e2e_tok_per_sec).toFixed(1)}t/s` : '-' }),
-      el('td', { text: fmtM(r.effective_tokens || 0) }),
-      el('td', { text: '$' + Number(r.cache_savings_usd || 0).toFixed(2) }),
-    ]));
+    const byUpRows = (s.by_upstream || []).map((r) => {
+      const acct = String(r.key || r.upstream_account || r.email || '').trim();
+      const isUnassigned = !acct || acct === '-';
+      return el('tr', {}, [
+        el('td', { className: isUnassigned ? 'ent-cell-nowrap ent-muted' : 'ent-cell-nowrap', text: isUnassigned ? 'Unassigned / Failed' : acct }),
+        el('td', { className: 'ent-num', text: String(r.requests || 0) }),
+        el('td', { className: 'ent-num', text: fmtTok(r.input_tokens || 0) }),
+        el('td', { className: 'ent-num', text: Number(r.cache_hit_pct || 0).toFixed(1) + '%' }),
+        el('td', { className: 'ent-num ent-muted', text: r.p50_ttft_ms ? `${Math.round(Number(r.p50_ttft_ms))}ms` : '-' }),
+        el('td', { className: 'ent-num ent-muted', text: r.e2e_tok_per_sec ? `${Number(r.e2e_tok_per_sec).toFixed(1)}t/s` : '-' }),
+        el('td', { className: 'ent-num', text: fmtM(r.effective_tokens || 0) }),
+        el('td', { className: 'ent-num', text: '$' + Number(r.cache_savings_usd || 0).toFixed(2) }),
+      ]);
+    });
 
     return el('div', { className: 'ent-col' }, [
       renderUsageFilterBar(fetchUsageSummary),
@@ -425,32 +430,30 @@
           ]),
         ]),
       ]),
-      el('div', { className: 'ent-grid2' }, [
-        el('div', { className: 'ent-card' }, [
-          el('h3', { text: 'Breakdown by Model' }),
-          el('div', { className: 'ent-table-wrap' }, [
-            el('table', { className: 'ent-table' }, [
-              el('thead', {}, [el('tr', {}, [
-                el('th', { text: 'Model' }), el('th', { text: 'Reqs' }),
-                el('th', { text: 'Input' }), el('th', { text: 'Cache %' }),
-                el('th', { text: 'TTFT p50' }), el('th', { text: 'Speed e2e' }),
-                el('th', { text: 'Effective' }), el('th', { text: 'Cache Savings' }),
-              ])]),
-              el('tbody', {}, byModelRows.length ? byModelRows : [el('tr', {}, [el('td', { colspan: 8, className: 'ent-muted', text: 'No model usage in this period.' })])]),
-            ]),
+      el('div', { className: 'ent-card' }, [
+        el('h3', { text: 'Breakdown by Model' }),
+        el('div', { className: 'ent-table-wrap' }, [
+          el('table', { className: 'ent-table' }, [
+            el('thead', {}, [el('tr', {}, [
+              el('th', { text: 'Model' }), el('th', { className: 'ent-num', text: 'Reqs' }),
+              el('th', { className: 'ent-num', text: 'Input' }), el('th', { className: 'ent-num', text: 'Cache %' }),
+              el('th', { className: 'ent-num', text: 'TTFT p50' }), el('th', { className: 'ent-num', text: 'Speed e2e' }),
+              el('th', { className: 'ent-num', text: 'Effective' }), el('th', { className: 'ent-num', text: 'Cache Savings' }),
+            ])]),
+            el('tbody', {}, byModelRows.length ? byModelRows : [el('tr', {}, [el('td', { colspan: 8, className: 'ent-muted', text: 'No model usage in this period.' })])]),
           ]),
         ]),
-        el('div', { className: 'ent-card' }, [
-          el('h3', { text: 'Breakdown by Upstream Account' }),
-          el('div', { className: 'ent-table-wrap' }, [
-            el('table', { className: 'ent-table' }, [
-              el('thead', {}, [el('tr', {}, [
-                el('th', { text: 'Account' }), el('th', { text: 'Reqs' }), el('th', { text: 'Input' }),
-                el('th', { text: 'Cache %' }), el('th', { text: 'TTFT p50' }), el('th', { text: 'Speed e2e' }),
-                el('th', { text: 'Effective' }), el('th', { text: 'Cache Savings' }),
-              ])]),
-              el('tbody', {}, byUpRows.length ? byUpRows : [el('tr', {}, [el('td', { colspan: 8, className: 'ent-muted', text: 'No upstream usage in this period.' })])]),
-            ]),
+      ]),
+      el('div', { className: 'ent-card' }, [
+        el('h3', { text: 'Breakdown by Upstream Account' }),
+        el('div', { className: 'ent-table-wrap' }, [
+          el('table', { className: 'ent-table' }, [
+            el('thead', {}, [el('tr', {}, [
+              el('th', { text: 'Account' }), el('th', { className: 'ent-num', text: 'Reqs' }), el('th', { className: 'ent-num', text: 'Input' }),
+              el('th', { className: 'ent-num', text: 'Cache %' }), el('th', { className: 'ent-num', text: 'TTFT p50' }), el('th', { className: 'ent-num', text: 'Speed e2e' }),
+              el('th', { className: 'ent-num', text: 'Effective' }), el('th', { className: 'ent-num', text: 'Cache Savings' }),
+            ])]),
+            el('tbody', {}, byUpRows.length ? byUpRows : [el('tr', {}, [el('td', { colspan: 8, className: 'ent-muted', text: 'No upstream usage in this period.' })])]),
           ]),
         ]),
       ]),

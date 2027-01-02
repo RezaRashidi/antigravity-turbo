@@ -468,6 +468,56 @@ describe('Enterprise Web UI & Antigravity Patch UI Hardening', () => {
         assert.ok(adminCoreSrc.includes('/enterprise/api/auth/logout?role=admin'), 'admin_core.js must logout role=admin only');
     });
 
+    test('enterprise UI defaults to light theme, centers ultrawide layout, stacks breakdown tables cleanly, and supports Today range', () => {
+        const css = fs.readFileSync(path.join(ENT_WEB_DIR, 'enterprise.css'), 'utf8');
+        const adminHtml = fs.readFileSync(path.join(ENT_WEB_DIR, 'admin.html'), 'utf8');
+        const portalHtml = fs.readFileSync(path.join(ENT_WEB_DIR, 'portal.html'), 'utf8');
+        const adminCore = fs.readFileSync(path.join(ENT_WEB_DIR, 'admin_core.js'), 'utf8');
+        const portalSrc = fs.readFileSync(path.join(ENT_WEB_DIR, 'portal.js'), 'utf8');
+        const opsSec = fs.readFileSync(path.join(ENT_WEB_DIR, 'admin_ops_security.js'), 'utf8');
+
+        assert.match(adminHtml, /<body data-theme="light">/);
+        assert.match(portalHtml, /<body data-theme="light">/);
+        assert.match(adminCore, /localStorage\.getItem\('ent_theme'\)\s*\|\|\s*'light'/);
+        assert.match(portalSrc, /localStorage\.getItem\('ent_theme'\)\s*\|\|\s*'light'/);
+        assert.match(css, /\.ent-main\s*\{[\s\S]*?max-width:\s*1680px;[\s\S]*?margin-inline:\s*auto;/);
+        assert.match(css, /@media\s*\(min-width:\s*1800px\)/);
+        assert.match(css, /\.ent-table td\.ent-mono[\s\S]*?white-space:\s*nowrap;/);
+        assert.match(css, /\.ent-table th\.ent-num,\s*\.ent-table td\.ent-num[\s\S]*?tabular-nums;/);
+        assert.doesNotMatch(opsSec, /ent-grid2[\s\S]{0,160}Breakdown by Model/);
+        assert.match(opsSec, /\['today',\s*'Today'\]/);
+        assert.match(adminCore, /if \(f\.range === 'today'\)[\s\S]*?tz_offset/);
+
+        // Behavioral check: empty localStorage boots admin in light theme and attaches tz_offset for Today range.
+        const saved = {};
+        const lightCtx = vm.createContext({
+            window: {},
+            document: {
+                readyState: 'loading',
+                body: { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } },
+                getElementById: () => makeMiniNode('div'),
+                createElement: (t) => makeMiniNode(t),
+                createTextNode: (t) => ({ textContent: String(t) }),
+                addEventListener: () => {},
+            },
+            localStorage: { getItem: (k) => saved[k] || null, setItem: (k, v) => { saved[k] = v; } },
+            URL, URLSearchParams, Date, Math, Number, String, Boolean, Array, Object, JSON, Promise,
+            setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
+            fetch: async () => ({ status: 200, json: async () => ({ ok: true }) }),
+        });
+        lightCtx.window = lightCtx;
+        lightCtx.window.location = { hash: '', pathname: '/enterprise/admin', search: '', origin: 'http://127.0.0.1' };
+        lightCtx.window.history = { replaceState: () => {} };
+        lightCtx.window.addEventListener = () => {};
+        vm.runInContext(adminCore, lightCtx);
+        assert.equal(lightCtx.window.__agyEntAdmin.state.theme, 'light', 'empty localStorage must default to light theme');
+        assert.equal(lightCtx.document.body.attrs['data-theme'], 'light');
+        lightCtx.window.__agyEntAdmin.state.usageFilters.range = 'today';
+        const qs = lightCtx.window.__agyEntAdmin.buildUsageQueryParams(false);
+        assert.equal(qs.get('range'), 'today');
+        assert.ok(qs.get('tz_offset') !== null && qs.get('tz_offset') !== '', 'today range must include tz_offset');
+    });
+
     test('03_accounts_and_guards.js does not pollute window.__agyEntLoginUI and patch UI adheres to security & privacy contracts', () => {
         const accountsGuardsSrc = fs.readFileSync(path.join(PATCH_UI_DIR, 'auto_updater_parts', '03_accounts_and_guards.js'), 'utf8');
         assert.equal(accountsGuardsSrc.includes('__agyEntLoginUI'), false, '03_accounts_and_guards.js must not touch window.__agyEntLoginUI');

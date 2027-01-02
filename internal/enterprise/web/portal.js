@@ -7,7 +7,7 @@
     csrf: '',
     username: '',
     orgName: 'Antigravity Enterprise',
-    theme: localStorage.getItem('ent_theme') || 'dark',
+    theme: localStorage.getItem('ent_theme') || 'light',
     msg: '',
     msgErr: false,
     quota: null,
