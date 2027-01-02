@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 )
 
 func TestDownloadSegmentedAndSingleFallback(t *testing.T) {
@@ -151,7 +152,7 @@ func TestResolveTargetDowngradeCacheFallback(t *testing.T) {
 	case "windows":
 		ext = ".exe"
 	case "darwin":
-		ext = ".zip"
+		ext = "-" + darwinCacheArch(paths.HostArch()) + ".zip"
 	}
 	_ = os.WriteFile(filepath.Join(cacheDir, "Antigravity-App-0.0.2"+ext), []byte("a"), 0o600)
 	_ = os.WriteFile(filepath.Join(cacheDir, "Antigravity-App-0.0.1"+ext), []byte("b"), 0o600)

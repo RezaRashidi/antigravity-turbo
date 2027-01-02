@@ -28,10 +28,16 @@ turbo_release_arch() {
     m="$(uname -m 2>/dev/null || echo x86_64)"
     case "$os" in
         Darwin)
-            case "$m" in
-                arm64|aarch64) echo "darwin-arm64" ;;
-                *) echo "darwin-amd64" ;;
-            esac
+            # Detect Apple Silicon hardware even when running inside a Rosetta 2 (x86_64) shell.
+            if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = "1" ] \
+                || [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = "1" ]; then
+                echo "darwin-arm64"
+            else
+                case "$m" in
+                    arm64|aarch64) echo "darwin-arm64" ;;
+                    *) echo "darwin-amd64" ;;
+                esac
+            fi
             ;;
         *)
             case "$m" in

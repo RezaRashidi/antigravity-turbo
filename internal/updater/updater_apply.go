@@ -335,7 +335,7 @@ func ApplySelfWithProgress(ctx context.Context, onProgress ProgressFn) (*SelfChe
 	releaseUpToDate := false
 	if srcErr == nil {
 		validator := &selfupdate.ChecksumValidator{UniqueFilename: "SHA256SUMS.txt"}
-		if up, err := selfupdate.NewUpdater(selfupdate.Config{Source: src, Validator: validator}); err == nil {
+		if up, err := selfupdate.NewUpdater(newSelfUpdateConfig(src, validator)); err == nil {
 			rel, found, detErr := up.DetectLatest(ctx, selfupdate.ParseSlug(RepoSlug))
 			if detErr == nil {
 				detectChecked = true
@@ -456,10 +456,7 @@ func ApplySelfWithProgress(ctx context.Context, onProgress ProgressFn) (*SelfChe
 			Reason:          "Already up to date",
 		}, nil
 	}
-	up, err := selfupdate.NewUpdater(selfupdate.Config{
-		Source:    src,
-		Validator: &selfupdate.ChecksumValidator{UniqueFilename: "SHA256SUMS.txt"},
-	})
+	up, err := selfupdate.NewUpdater(newSelfUpdateConfig(src, &selfupdate.ChecksumValidator{UniqueFilename: "SHA256SUMS.txt"}))
 	if err != nil {
 		return nil, err
 	}

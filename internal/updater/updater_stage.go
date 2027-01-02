@@ -69,7 +69,7 @@ func DownloadVerifiedReleaseBinary(ctx context.Context, opts Options, dstPath st
 	report(6, "Checking latest GitHub Release...")
 	src := newSafeGitHubSourceWithProxy(opts.ProxyURL)
 	validator := &selfupdate.ChecksumValidator{UniqueFilename: "SHA256SUMS.txt"}
-	up, err := selfupdate.NewUpdater(selfupdate.Config{Source: src, Validator: validator})
+	up, err := selfupdate.NewUpdater(newSelfUpdateConfig(src, validator))
 	if err != nil {
 		return nil, fmt.Errorf("init updater: %w", err)
 	}

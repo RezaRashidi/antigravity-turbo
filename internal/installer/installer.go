@@ -49,8 +49,15 @@ type rawReleaseItem struct {
 	ExecutionID string `json:"execution_id"`
 }
 
+func darwinCacheArch(goarch string) string {
+	if goarch == "arm64" {
+		return "darwin-arm64"
+	}
+	return "darwin-x64"
+}
+
 func buildDownloadURL(target, ver, eid string) (dlURL, filename string) {
-	return buildDownloadURLFor(runtime.GOOS, runtime.GOARCH, target, ver, eid)
+	return buildDownloadURLFor(runtime.GOOS, paths.HostArch(), target, ver, eid)
 }
 
 func buildDownloadURLFor(goos, goarch, target, ver, eid string) (dlURL, filename string) {
@@ -59,12 +66,13 @@ func buildDownloadURLFor(goos, goarch, target, ver, eid string) (dlURL, filename
 		if goarch == "arm64" {
 			archSlug = "darwin-arm"
 		}
+		cacheArch := darwinCacheArch(goarch)
 		if target == "ide" {
 			return fmt.Sprintf("https://edgedl.me.gvt1.com/edgedl/release2/j0qc3/antigravity/stable/%s-%s/%s/Antigravity%%20IDE.zip", ver, eid, archSlug),
-				fmt.Sprintf("Antigravity-IDE-%s.zip", ver)
+				fmt.Sprintf("Antigravity-IDE-%s-%s.zip", ver, cacheArch)
 		}
 		return fmt.Sprintf("https://storage.googleapis.com/antigravity-public/antigravity-hub/%s-%s/%s/Antigravity.zip", ver, eid, archSlug),
-			fmt.Sprintf("Antigravity-App-%s.zip", ver)
+			fmt.Sprintf("Antigravity-App-%s-%s.zip", ver, cacheArch)
 	}
 	isWin := goos == "windows"
 	if target == "ide" {
@@ -202,7 +210,8 @@ func FetchReleases(ctx context.Context, target string) ([]Release, error) {
 	case "windows":
 		ext = ".exe"
 	case "darwin":
-		ext = ".zip"
+		// Match only archives tagged for this Mac's real CPU architecture so Rosetta/Intel and Apple Silicon caches never cross-contaminate.
+		ext = "-" + darwinCacheArch(paths.HostArch()) + ".zip"
 	}
 	verRe := regexp.MustCompile(regexp.QuoteMeta(pkgPrefix) + `([0-9]+\.[0-9]+(?:\.[0-9]+)*)` + regexp.QuoteMeta(ext) + `$`)
 	if entries, err := os.ReadDir(cacheDir); err == nil {
@@ -279,11 +288,22 @@ func ResolveTarget(ctx context.Context, target, versionOrURL, currentVer string)
 		if target == "ide" {
 			prefix = "Antigravity-IDE-"
 		}
+		archTag := ""
+		if runtime.GOOS == "darwin" && (ext == ".zip" || ext == ".dmg") {
+			switch {
+			case strings.Contains(lowURL, "/darwin-arm/") || strings.Contains(lowURL, "darwin-arm64"):
+				archTag = "-darwin-arm64"
+			case strings.Contains(lowURL, "/darwin-x64/") || strings.Contains(lowURL, "darwin-amd64"):
+				archTag = "-darwin-x64"
+			default:
+				archTag = "-" + darwinCacheArch(paths.HostArch())
+			}
+		}
 		return &Release{
 			Target:   target,
 			Version:  ver,
 			URL:      v,
-			Filename: fmt.Sprintf("%s%s%s", prefix, ver, ext),
+			Filename: fmt.Sprintf("%s%s%s%s", prefix, ver, archTag, ext),
 		}, nil
 	}
 

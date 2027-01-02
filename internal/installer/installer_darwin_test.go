@@ -3,24 +3,64 @@ package installer
 import (
 	"archive/zip"
 	"context"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
+func buildMinimalThinMachO(cpuType uint32) []byte {
+	buf := make([]byte, 32)
+	binary.LittleEndian.PutUint32(buf[0:4], 0xfeedfacf) // MH_MAGIC_64
+	binary.LittleEndian.PutUint32(buf[4:8], cpuType)
+	binary.LittleEndian.PutUint32(buf[12:16], 2) // MH_EXECUTE
+	return buf
+}
+
 func TestBuildDownloadURLForDarwin(t *testing.T) {
 	appArm, appFn := buildDownloadURLFor("darwin", "arm64", "app", "2.43.1", "4643048328658944")
-	if !strings.Contains(appArm, "/darwin-arm/Antigravity.zip") || appFn != "Antigravity-App-2.43.1.zip" {
+	if !strings.Contains(appArm, "/darwin-arm/Antigravity.zip") || appFn != "Antigravity-App-2.43.1-darwin-arm64.zip" {
 		t.Fatalf("unexpected darwin/arm64 app URL: %s (%s)", appArm, appFn)
 	}
-	appX64, _ := buildDownloadURLFor("darwin", "amd64", "app", "2.43.1", "4643048328658944")
-	if !strings.Contains(appX64, "/darwin-x64/Antigravity.zip") {
-		t.Fatalf("unexpected darwin/amd64 app URL: %s", appX64)
+	appX64, appX64Fn := buildDownloadURLFor("darwin", "amd64", "app", "2.43.1", "4643048328658944")
+	if !strings.Contains(appX64, "/darwin-x64/Antigravity.zip") || appX64Fn != "Antigravity-App-2.43.1-darwin-x64.zip" {
+		t.Fatalf("unexpected darwin/amd64 app URL: %s (%s)", appX64, appX64Fn)
 	}
 	ideArm, ideFn := buildDownloadURLFor("darwin", "arm64", "ide", "2.10.0", "5643617398816768")
-	if !strings.Contains(ideArm, "/darwin-arm/Antigravity%20IDE.zip") || ideFn != "Antigravity-IDE-2.10.0.zip" {
+	if !strings.Contains(ideArm, "/darwin-arm/Antigravity%20IDE.zip") || ideFn != "Antigravity-IDE-2.10.0-darwin-arm64.zip" {
 		t.Fatalf("unexpected darwin/arm64 ide URL: %s (%s)", ideArm, ideFn)
+	}
+}
+
+func TestVerifyMacOSBundleArch(t *testing.T) {
+	tmp := t.TempDir()
+	armApp := filepath.Join(tmp, "Arm.app")
+	if err := os.MkdirAll(filepath.Join(armApp, "Contents", "MacOS"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(armApp, "Contents", "MacOS", "Antigravity"), buildMinimalThinMachO(0x0100000c), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyMacOSBundleArch(armApp, "arm64"); err != nil {
+		t.Fatalf("expected arm64 bundle to pass arm64 check: %v", err)
+	}
+	if err := verifyMacOSBundleArch(armApp, "amd64"); err == nil {
+		t.Fatal("expected arm64 bundle to fail amd64 check")
+	}
+
+	x64App := filepath.Join(tmp, "Intel.app")
+	if err := os.MkdirAll(filepath.Join(x64App, "Contents", "MacOS"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(x64App, "Contents", "MacOS", "Antigravity"), buildMinimalThinMachO(0x01000007), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyMacOSBundleArch(x64App, "amd64"); err != nil {
+		t.Fatalf("expected x86_64 bundle to pass amd64 check: %v", err)
+	}
+	if err := verifyMacOSBundleArch(x64App, "arm64"); err == nil {
+		t.Fatal("expected x86_64-only bundle to fail arm64 check")
 	}
 }
 

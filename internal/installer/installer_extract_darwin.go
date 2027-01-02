@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 )
 
 func installMacOSZipWithDitto(ctx context.Context, dittoBin, target, archivePath, destDir string, cb ProgressCallback) error {
@@ -29,6 +31,9 @@ func installMacOSZipWithDitto(ctx context.Context, dittoBin, target, archivePath
 	srcBundle := findStagedAppBundle(stageDir)
 	if srcBundle == "" {
 		return fmt.Errorf("no .app bundle found inside %s", filepath.Base(archivePath))
+	}
+	if err := verifyMacOSBundleArch(srcBundle, paths.HostArch()); err != nil {
+		return err
 	}
 	if err := swapMacOSAppBundle(srcBundle, destDir); err != nil {
 		return err
@@ -69,6 +74,9 @@ func installMacOSDMG(ctx context.Context, target, archivePath, destDir string, c
 	srcBundle := findStagedAppBundle(mountDir)
 	if srcBundle == "" {
 		return fmt.Errorf("no .app bundle found inside DMG %s", filepath.Base(archivePath))
+	}
+	if err := verifyMacOSBundleArch(srcBundle, paths.HostArch()); err != nil {
+		return err
 	}
 	parentDir := filepath.Dir(destDir)
 	if err := os.MkdirAll(parentDir, 0o755); err != nil {

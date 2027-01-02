@@ -155,6 +155,15 @@ type SelfCheckResult struct {
 	Error            string `json:"error,omitempty"`
 }
 
+func newSelfUpdateConfig(src selfupdate.Source, validator selfupdate.Validator) selfupdate.Config {
+	return selfupdate.Config{
+		Source:    src,
+		Validator: validator,
+		Arch:      paths.HostArch(),
+		Filters:   []string{`^antigravity-turbo-`},
+	}
+}
+
 // CheckSelf checks GitHub Releases, GitHub main/VERSION, remote patch registry, and local git commits.
 func CheckSelf(ctx context.Context) SelfCheckResult {
 	return CheckSelfWithOptions(ctx, Options{})
@@ -180,7 +189,7 @@ func CheckSelfWithOptions(ctx context.Context, opts Options) SelfCheckResult {
 			return
 		}
 		src := newSafeGitHubSourceWithProxy(opts.ProxyURL)
-		up, err := selfupdate.NewUpdater(selfupdate.Config{Source: src})
+		up, err := selfupdate.NewUpdater(newSelfUpdateConfig(src, nil))
 		if err != nil {
 			relErr = err
 			return
